@@ -1,0 +1,288 @@
+/**
+ * Fixed-capacity effect pools. Everything is pre-allocated at construction:
+ * 32 tracers (1 draw call), 64 sparks (1), 48 decals (1).
+ */
+import * as THREE from '../three';
+import { MAX_DECALS, MAX_SPARKS, MAX_TRACERS, TRACER_LIFE } from '../constants';
+import type { V3 } from '../math/pool';
+import type { TextureSet } from './textures';
+
+interface Spark {
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  life: number;
+  max: number;
+}
+
+/* pre-allocated scratch — no per-shot / per-frame allocation */
+const scratchColor = new THREE.Color();
+const scratchColor2 = new THREE.Color();
+const scratchNormalVec = new THREE.Vector3();
+const scratchUp = new THREE.Vector3(0, 0, 1);
+const scratchMatrix = new THREE.Matrix4();
+
+export class EffectsPool {
+  readonly group = new THREE.Group();
+
+  private tracerGeo: THREE.BufferGeometry;
+  private tracerPos: Float32Array;
+  private tracerCol: Float32Array;
+  private tracerLife = new Float32Array(MAX_TRACERS);
+  private tracerBase = new Float32Array(MAX_TRACERS * 3);
+  private tracerCursor = 0;
+  private tracers: THREE.LineSegments;
+
+  private sparkGeo: THREE.BufferGeometry;
+  private sparkPos: Float32Array;
+  private sparkCol: Float32Array;
+  private sparks: Spark[] = [];
+  private sparkCursor = 0;
+  private sparkPoints: THREE.Points;
+
+  private decalMesh: THREE.InstancedMesh;
+  private decalCursor = 0;
+  private decalMat: THREE.Matrix4;
+  private decalQuat: THREE.Quaternion;
+  private decalScale: THREE.Vector3;
+  private decalPos: THREE.Vector3;
+
+  private textures: TextureSet;
+
+  constructor(textures: TextureSet) {
+    this.textures = textures;
+
+    /* ------------------------------------------------------- tracers */
+    this.tracerPos = new Float32Array(MAX_TRACERS * 2 * 3);
+    this.tracerCol = new Float32Array(MAX_TRACERS * 2 * 3);
+    this.tracerGeo = new THREE.BufferGeometry();
+    this.tracerGeo.setAttribute('position', new THREE.BufferAttribute(this.tracerPos, 3));
+    this.tracerGeo.setAttribute('color', new THREE.BufferAttribute(this.tracerCol, 3));
+    this.tracerGeo.setDrawRange(0, MAX_TRACERS * 2);
+    const tracerMat = new THREE.LineBasicMaterial({
+      vertexColors: true,
+      transparent: true,
+      opacity: 1,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    this.tracers = new THREE.LineSegments(this.tracerGeo, tracerMat);
+    this.tracers.frustumCulled = false;
+    this.tracers.renderOrder = 4;
+    this.group.add(this.tracers);
+
+    /* -------------------------------------------------------- sparks */
+    this.sparkPos = new Float32Array(MAX_SPARKS * 3);
+    this.sparkCol = new Float32Array(MAX_SPARKS * 3);
+    for (let i = 0; i < MAX_SPARKS; i++) {
+      this.sparkPos[i * 3 + 1] = -999;
+      this.sparks.push({ x: 0, y: -999, z: 0, vx: 0, vy: 0, vz: 0, life: 0, max: 1 });
+    }
+    this.sparkGeo = new THREE.BufferGeometry();
+    this.sparkGeo.setAttribute('position', new THREE.BufferAttribute(this.sparkPos, 3));
+    this.sparkGeo.setAttribute('color', new THREE.BufferAttribute(this.sparkCol, 3));
+    const sparkMat = new THREE.PointsMaterial({
+      size: 0.075,
+      map: textures.muzzle,
+      vertexColors: true,
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      sizeAttenuation: true,
+    });
+    this.sparkPoints = new THREE.Points(this.sparkGeo, sparkMat);
+    this.sparkPoints.frustumCulled = false;
+    this.sparkPoints.renderOrder = 5;
+    this.group.add(this.sparkPoints);
+
+    /* -------------------------------------------------------- decals */
+    const dGeo = new THREE.PlaneGeometry(1, 1);
+    const dMat = new THREE.MeshBasicMaterial({
+      map: textures.hole,
+      transparent: true,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -4,
+      opacity: 0.9,
+    });
+    this.decalMesh = new THREE.InstancedMesh(dGeo, dMat, MAX_DECALS);
+    this.decalMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.decalMesh.frustumCulled = false;
+    this.decalMat = new THREE.Matrix4();
+    this.decalQuat = new THREE.Quaternion();
+    this.decalScale = new THREE.Vector3(1, 1, 1);
+    this.decalPos = new THREE.Vector3();
+    // hide all initially
+    const zero = new THREE.Matrix4().makeScale(0, 0, 0);
+    for (let i = 0; i < MAX_DECALS; i++) this.decalMesh.setMatrixAt(i, zero);
+    this.decalMesh.instanceMatrix.needsUpdate = true;
+    this.group.add(this.decalMesh);
+  }
+
+  /* --------------------------------------------------------- emitters */
+
+  spawnTracer(ox: number, oy: number, oz: number, tx: number, ty: number, tz: number, color: number): void {
+    const i = this.tracerCursor;
+    this.tracerCursor = (this.tracerCursor + 1) % MAX_TRACERS;
+    const p = i * 6;
+    this.tracerPos[p] = ox;
+    this.tracerPos[p + 1] = oy;
+    this.tracerPos[p + 2] = oz;
+    this.tracerPos[p + 3] = tx;
+    this.tracerPos[p + 4] = ty;
+    this.tracerPos[p + 5] = tz;
+    scratchColor.setHex(color);
+    scratchColor2.copy(scratchColor).multiplyScalar(0.25);
+    this.tracerCol[p] = scratchColor2.r;
+    this.tracerCol[p + 1] = scratchColor2.g;
+    this.tracerCol[p + 2] = scratchColor2.b;
+    this.tracerCol[p + 3] = scratchColor.r;
+    this.tracerCol[p + 4] = scratchColor.g;
+    this.tracerCol[p + 5] = scratchColor.b;
+    this.tracerLife[i] = TRACER_LIFE;
+    this.tracerBase[i * 3] = scratchColor.r;
+    this.tracerBase[i * 3 + 1] = scratchColor.g;
+    this.tracerBase[i * 3 + 2] = scratchColor.b;
+    this.tracerGeo.attributes.position.needsUpdate = true;
+    this.tracerGeo.attributes.color.needsUpdate = true;
+  }
+
+  spawnImpact(
+    x: number,
+    y: number,
+    z: number,
+    nx: number,
+    ny: number,
+    nz: number,
+    kind: 'stone' | 'brick',
+  ): void {
+    const count = kind === 'brick' ? 9 : 7;
+    for (let k = 0; k < count; k++) {
+      const idx = this.sparkCursor;
+      this.sparkCursor = (this.sparkCursor + 1) % MAX_SPARKS;
+      const s = this.sparks[idx];
+      s.x = x + nx * 0.02;
+      s.y = y + ny * 0.02;
+      s.z = z + nz * 0.02;
+      const spread = 2.2;
+      s.vx = nx * 1.6 + (Math.random() - 0.5) * spread;
+      s.vy = ny * 1.6 + Math.random() * 2.0 + 0.4;
+      s.vz = nz * 1.6 + (Math.random() - 0.5) * spread;
+      s.max = 0.28 + Math.random() * 0.42;
+      s.life = s.max;
+      const i3 = idx * 3;
+      if (kind === 'brick') {
+        this.sparkCol[i3] = 1.0;
+        this.sparkCol[i3 + 1] = 0.42 + Math.random() * 0.25;
+        this.sparkCol[i3 + 2] = 0.2;
+      } else {
+        this.sparkCol[i3] = 1.0;
+        this.sparkCol[i3 + 1] = 0.78;
+        this.sparkCol[i3 + 2] = 0.42;
+      }
+    }
+    this.sparkGeo.attributes.color.needsUpdate = true;
+  }
+
+  spawnDecal(x: number, y: number, z: number, nx: number, ny: number, nz: number): void {
+    const i = this.decalCursor;
+    this.decalCursor = (this.decalCursor + 1) % MAX_DECALS;
+    this.decalPos.set(x + nx * 0.012, y + ny * 0.012, z + nz * 0.012);
+    scratchNormalVec.set(nx, ny, nz);
+    this.decalQuat.setFromUnitVectors(scratchUp, scratchNormalVec);
+    const s = 0.12 + Math.random() * 0.09;
+    this.decalScale.set(s, s, s);
+    this.decalMat.compose(this.decalPos, this.decalQuat, this.decalScale);
+    this.decalMesh.setMatrixAt(i, this.decalMat);
+    this.decalMesh.instanceMatrix.needsUpdate = true;
+  }
+
+  /* ----------------------------------------------------------- update */
+  update(dt: number): void {
+    /* tracers */
+    let tracerDirty = false;
+    for (let i = 0; i < MAX_TRACERS; i++) {
+      if (this.tracerLife[i] <= 0) continue;
+      this.tracerLife[i] -= dt;
+      const t = Math.max(0, this.tracerLife[i] / TRACER_LIFE);
+      const p = i * 6;
+      const r = this.tracerBase[i * 3] * t;
+      const g = this.tracerBase[i * 3 + 1] * t;
+      const b = this.tracerBase[i * 3 + 2] * t;
+      this.tracerCol[p + 3] = r;
+      this.tracerCol[p + 4] = g;
+      this.tracerCol[p + 5] = b;
+      this.tracerCol[p] = r * 0.2;
+      this.tracerCol[p + 1] = g * 0.2;
+      this.tracerCol[p + 2] = b * 0.2;
+      tracerDirty = true;
+    }
+    if (tracerDirty) this.tracerGeo.attributes.color.needsUpdate = true;
+
+    /* sparks */
+    let sparkDirty = false;
+    for (let i = 0; i < MAX_SPARKS; i++) {
+      const s = this.sparks[i];
+      if (s.life <= 0) continue;
+      s.life -= dt;
+      s.vy -= 9.5 * dt;
+      s.x += s.vx * dt;
+      s.y += s.vy * dt;
+      s.z += s.vz * dt;
+      if (s.y < 0.02) {
+        s.y = 0.02;
+        s.vy *= -0.32;
+        s.vx *= 0.6;
+        s.vz *= 0.6;
+      }
+      const i3 = i * 3;
+      if (s.life <= 0) {
+        this.sparkPos[i3 + 1] = -999;
+        this.sparkCol[i3] = 0;
+        this.sparkCol[i3 + 1] = 0;
+        this.sparkCol[i3 + 2] = 0;
+      } else {
+        const f = s.life / s.max;
+        this.sparkPos[i3] = s.x;
+        this.sparkPos[i3 + 1] = s.y;
+        this.sparkPos[i3 + 2] = s.z;
+        this.sparkCol[i3] *= 0.985;
+        this.sparkCol[i3 + 1] *= 0.97 + f * 0.02;
+        this.sparkCol[i3 + 2] *= 0.96;
+      }
+      sparkDirty = true;
+    }
+    if (sparkDirty) {
+      this.sparkGeo.attributes.position.needsUpdate = true;
+      this.sparkGeo.attributes.color.needsUpdate = true;
+    }
+  }
+
+  reset(): void {
+    this.tracerLife.fill(0);
+    this.tracerCol.fill(0);
+    this.tracerGeo.attributes.color.needsUpdate = true;
+    for (let i = 0; i < MAX_SPARKS; i++) {
+      this.sparks[i].life = 0;
+      this.sparkPos[i * 3 + 1] = -999;
+    }
+    this.sparkGeo.attributes.position.needsUpdate = true;
+    const zero = scratchMatrix.makeScale(0, 0, 0);
+    for (let i = 0; i < MAX_DECALS; i++) this.decalMesh.setMatrixAt(i, zero);
+    this.decalMesh.instanceMatrix.needsUpdate = true;
+    void this.textures;
+  }
+
+  dispose(): void {
+    this.tracerGeo.dispose();
+    (this.tracers.material as THREE.Material).dispose();
+    this.sparkGeo.dispose();
+    (this.sparkPoints.material as THREE.Material).dispose();
+    this.decalMesh.geometry.dispose();
+    (this.decalMesh.material as THREE.Material).dispose();
+    this.group.clear();
+  }
+}

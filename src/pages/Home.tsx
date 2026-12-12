@@ -1,0 +1,443 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { GameEngine } from '../game/engine/game-engine';
+import { DEFAULT_SETTINGS, type MatchSettings } from '../game/types';
+import { Lobby } from '../components/Lobby';
+import { Hud } from '../components/Hud';
+import { PauseMenu } from '../components/PauseMenu';
+import { TouchControls } from '../components/TouchControls';
+import { TouchLayoutEditor } from '../components/TouchLayoutEditor';
+import { isPortrait, isTouchDevice, requestImmersive } from '../game/input/touch-input';
+import { gyro } from '../game/input/gyro';
+import {
+  LAYOUT_KEY,
+  loadLayout,
+  saveLayout as persistLayout,
+  type TouchLayout,
+} from '../game/input/touch-layout';
+import { Crosshair, RotateCw } from 'lucide-react';
+
+const STORAGE_KEY = 'strike1000.settings.v1';
+
+function mobileDefaults(force = false): MatchSettings {
+  if (!force && !isTouchDevice()) return DEFAULT_SETTINGS;
+  return {
+    ...DEFAULT_SETTINGS,
+    touchControls: true,
+    graphics: 'turbo',
+    botCount: 5,
+    sensitivity: 2.6,
+    /* Thumb aiming is far less precise than a mouse — a little cone snap and a
+       floating stick are what make this playable out of the box. */
+    stickMode: 'floating',
+    aimAssist: 'low',
+    touchSens: 4.2,
+  };
+}
+
+function loadSettings(): MatchSettings {
+  // `?touch=1` has to behave exactly like a real handset, mobile defaults included.
+  const base = mobileDefaults(readTouchOverride() === true);
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return base;
+    const parsed = JSON.parse(raw) as Partial<MatchSettings>;
+    // Merge, so settings added in a later build fall back to their defaults.
+    return { ...base, ...parsed };
+  } catch {
+    return base;
+  }
+}
+
+/**
+ * `?touch=1` / `?touch=0` forces the control scheme. Detection misses some
+ * convertible laptops and locked-down browsers, so this is the escape hatch.
+ */
+function readTouchOverride(): boolean | null {
+  /* `?reset=1` wipes the saved layout and settings — the only recovery path for
+     a layout dragged into an unusable state, or one from an older schema. */
+  try {
+    if (new URLSearchParams(window.location.search).get('reset') === '1') {
+      localStorage.removeItem(LAYOUT_KEY);
+      localStorage.removeItem(STORAGE_KEY);
+    }
+  } catch {
+    /* storage may be unavailable */
+  }
+  try {
+    const p = new URLSearchParams(window.location.search).get('touch');
+    if (p === '1' || p === 'on') return true;
+    if (p === '0' || p === 'off') return false;
+  } catch {
+    /* no location access */
+  }
+  return null;
+}
+
+/** `?gyro=sim` drives the sensor path with synthetic rotation for testing. */
+function readGyroSim(): boolean {
+  try {
+    return new URLSearchParams(window.location.search).get('gyro') === 'sim';
+  } catch {
+    return false;
+  }
+}
+
+export default function Home() {
+  const [phase, setPhase] = useState<'lobby' | 'match'>('lobby');
+  const [settings, setSettings] = useState<MatchSettings>(loadSettings);
+  const [layout, setLayout] = useState<TouchLayout>(loadLayout);
+  const [editing, setEditing] = useState(false);
+  const [touchOverride] = useState(readTouchOverride);
+
+  const touch = touchOverride ?? settings.touchControls;
+  const effective = useMemo(
+    () => (touch === settings.touchControls ? settings : { ...settings, touchControls: touch }),
+    [settings, touch],
+  );
+
+  useEffect(() => {
+    // A forced scheme is a session-only view — never persist it over the user's choice.
+    if (touchOverride !== null) return;
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
+    } catch {
+      /* storage may be unavailable */
+    }
+  }, [settings, touchOverride]);
+
+  const saveLayoutAndClose = (next: TouchLayout): void => {
+    persistLayout(next);
+    setLayout(next);
+    setEditing(false);
+  };
+
+  const openEditor = (): void => setEditing(true);
+
+  if (phase === 'lobby') {
+    return (
+      <>
+        <Lobby
+          settings={effective}
+          onChange={setSettings}
+          onDeploy={() => setPhase('match')}
+          onCustomizeControls={openEditor}
+          layoutPreset={layout.preset}
+        />
+        {editing && (
+          <TouchLayoutEditor
+            initial={layout}
+            onSave={saveLayoutAndClose}
+            onCancel={() => setEditing(false)}
+          />
+        )}
+      </>
+    );
+  }
+
+  return (
+    <GameScreen
+      settings={effective}
+      layout={layout}
+      editing={editing}
+      onOpenEditor={openEditor}
+      onCloseEditor={() => setEditing(false)}
+      onSaveLayout={saveLayoutAndClose}
+      onSettingsChange={setSettings}
+      onQuit={() => setPhase('lobby')}
+    />
+  );
+}
+
+function GameScreen({
+  settings,
+  layout,
+  editing,
+  onOpenEditor,
+  onCloseEditor,
+  onSaveLayout,
+  onSettingsChange,
+  onQuit,
+}: {
+  settings: MatchSettings;
+  layout: TouchLayout;
+  editing: boolean;
+  onOpenEditor: () => void;
+  onCloseEditor: () => void;
+  onSaveLayout: (l: TouchLayout) => void;
+  onSettingsChange: (s: MatchSettings) => void;
+  onQuit: () => void;
+}) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const engineRef = useRef<GameEngine | null>(null);
+  const settingsRef = useRef(settings);
+  const [engine, setEngine] = useState<GameEngine | null>(null);
+  const [paused, setPaused] = useState(false);
+  const [engaged, setEngaged] = useState(false);
+  const [result, setResult] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [portrait, setPortrait] = useState(() => isPortrait());
+  const [portraitDismissed, setPortraitDismissed] = useState(false);
+  const [look, setLook] = useState({ yaw: 0, pitch: 0 });
+  const gyroSim = useMemo(readGyroSim, []);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    let eng: GameEngine | null = null;
+    try {
+      eng = new GameEngine({
+        canvas,
+        settings: settingsRef.current,
+        onPause: () => setPaused(true),
+        onMatchOver: (winner) => setResult(winner),
+      });
+      engineRef.current = eng;
+      setEngine(eng);
+      eng.start();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'WebGL initialisation failed');
+    }
+    return () => {
+      if (eng) eng.dispose();
+      engineRef.current = null;
+      setEngine(null);
+    };
+  }, []);
+
+  useEffect(() => {
+    engineRef.current?.applySettings(settings);
+  }, [settings]);
+
+  useEffect(() => {
+    engineRef.current?.setTouchMode(settings.touchControls);
+  }, [settings.touchControls]);
+
+  /* ------------------------------------------------------------- gyro */
+  useEffect(() => {
+    gyro.setConfig({
+      // `?gyro=sim` implies gyro-on so the synthetic path needs no setup.
+      mode: gyroSim ? 'always' : settings.gyro,
+      sens: settings.gyroSens,
+      scopeSens: settings.gyroSensScope,
+      smooth: settings.gyroSmooth,
+    });
+  }, [settings.gyro, settings.gyroSens, settings.gyroSensScope, settings.gyroSmooth, gyroSim]);
+
+  useEffect(() => {
+    if (!engine) return;
+    gyro.scopedFn = () => engine.isScopedNow();
+    gyro.pausedFn = () => engine.isPaused();
+    gyro.attach((yaw, pitch) => engine.addGyroLook(yaw, pitch));
+    return () => {
+      gyro.scopedFn = null;
+      gyro.pausedFn = null;
+      gyro.detach();
+    };
+  }, [engine]);
+
+  useEffect(() => {
+    if (gyroSim && engaged && !paused) gyro.startSim();
+    else gyro.stopSim();
+    return () => gyro.stopSim();
+  }, [gyroSim, engaged, paused]);
+
+  useEffect(() => {
+    if (!gyroSim || !engine) return;
+    const id = window.setInterval(() => setLook(engine.getLookAngles()), 200);
+    return () => window.clearInterval(id);
+  }, [gyroSim, engine]);
+
+  useEffect(() => {
+    const update = (): void => setPortrait(isPortrait());
+    window.addEventListener('resize', update);
+    window.addEventListener('orientationchange', update);
+    return () => {
+      window.removeEventListener('resize', update);
+      window.removeEventListener('orientationchange', update);
+    };
+  }, []);
+
+  const engage = (): void => {
+    const eng = engineRef.current;
+    if (!eng) return;
+    // iOS gates the sensor behind a gesture-scoped prompt — this must be the
+    // first thing that happens, before any await or state update.
+    if (settings.gyro !== 'off') void gyro.requestPermission();
+    if (settings.touchControls && rootRef.current) requestImmersive(rootRef.current);
+    eng.resume();
+    setEngaged(true);
+    setPaused(false);
+  };
+
+  const resume = (): void => {
+    const eng = engineRef.current;
+    if (!eng) return;
+    gyro.recenter();
+    eng.resume();
+    setPaused(false);
+  };
+
+  const restart = (): void => {
+    const eng = engineRef.current;
+    if (!eng) return;
+    gyro.recenter();
+    eng.restart();
+    setResult(null);
+    setPaused(false);
+    setEngaged(true);
+  };
+
+  const openEditor = (): void => {
+    engineRef.current?.pause();
+    setPaused(true);
+    onOpenEditor();
+  };
+
+  const touch = settings.touchControls;
+  const showGate = touch && portrait && !portraitDismissed && !result && engaged;
+
+  return (
+    <div
+      ref={rootRef}
+      data-testid="game-root"
+      className="fixed inset-0 overflow-hidden bg-black"
+      style={{ touchAction: 'none', userSelect: 'none', WebkitUserSelect: 'none' }}
+    >
+      <canvas ref={canvasRef} data-testid="game-canvas" className="absolute inset-0 block h-full w-full" />
+
+      {engine && <Hud engine={engine} compact={touch} />}
+
+      {engine && touch && engaged && !paused && !result && (
+        <TouchControls
+          engine={engine}
+          onPause={() => engine.pause()}
+          layout={layout}
+          settings={settings}
+        />
+      )}
+
+      {gyroSim && engaged && (
+        <div
+          data-testid="gyro-debug"
+          className="pointer-events-none absolute left-1/2 top-1 z-30 -translate-x-1/2 border border-[var(--orunk-border-strong)] bg-[rgba(6,5,4,0.8)] px-2 py-0.5"
+        >
+          <span className="hud-caption text-[8px]">
+            GYRO SIM · yaw {look.yaw.toFixed(3)} · pitch {look.pitch.toFixed(3)} ·{' '}
+            {gyro.getSamples()} ev
+          </span>
+        </div>
+      )}
+
+      {error && (
+        <div className="absolute inset-0 z-40 flex items-center justify-center bg-[rgba(6,5,4,0.92)]">
+          <div className="panel max-w-md p-6 text-center">
+            <div className="hud-caption text-[#ff6b4a]">RENDERER UNAVAILABLE</div>
+            <p className="mt-2 text-[12px] leading-relaxed text-[var(--orunk-muted)]">
+              {error}. STRIKE 1000 needs WebGL 2 — enable hardware acceleration in your browser and
+              reload.
+            </p>
+            <button onClick={onQuit} className="tactical-btn mt-4 w-full py-2 text-[11px]">
+              BACK TO LOBBY
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* initial capture prompt */}
+      {!engaged && !result && (
+        <div className="absolute inset-0 z-20 flex items-center justify-center bg-[rgba(6,5,4,0.78)] px-4">
+          <button
+            onClick={engage}
+            data-testid="engage"
+            className="panel group flex flex-col items-center gap-3 px-8 py-7 transition-colors hover:border-[var(--orunk-accent)]"
+          >
+            <Crosshair
+              size={34}
+              className="text-[var(--orunk-accent)] transition-transform group-hover:scale-110"
+            />
+            <span className="font-heading text-center text-xl tracking-[0.22em] text-[var(--orunk-fg)] sm:text-2xl">
+              {touch ? 'TAP TO DEPLOY' : 'CLICK TO ENGAGE'}
+            </span>
+            <span className="hud-caption text-center">
+              {touch
+                ? settings.gyro !== 'off'
+                  ? 'STICK MOVE · DRAG + GYRO AIM · DUAL FIRE'
+                  : 'LEFT STICK MOVE · DRAG TO AIM · FIRE BUTTON'
+                : 'POINTER LOCK · WASD · LMB FIRE · RMB ZOOM'}
+            </span>
+          </button>
+        </div>
+      )}
+
+      {/* pause */}
+      {paused && !result && engaged && !editing && (
+        <PauseMenu
+          settings={settings}
+          onChange={onSettingsChange}
+          onResume={resume}
+          onRestart={restart}
+          onQuit={onQuit}
+          onCustomizeControls={openEditor}
+          layoutPreset={layout.preset}
+        />
+      )}
+
+      {/* layout editor — engine stays paused underneath */}
+      {editing && (
+        <TouchLayoutEditor
+          initial={layout}
+          onSave={onSaveLayout}
+          onCancel={onCloseEditor}
+        />
+      )}
+
+      {/* match result */}
+      {result && (
+        <div className="absolute inset-0 z-30 flex items-center justify-center bg-[rgba(6,5,4,0.86)] px-4">
+          <div className="panel w-[min(520px,92vw)] p-6 text-center">
+            <div className="hud-caption text-[var(--orunk-accent)]">MATCH COMPLETE</div>
+            <div className="font-heading mt-1 text-3xl tracking-[0.16em] text-[var(--orunk-fg)] sm:text-4xl">
+              {result} WIN
+            </div>
+            <div className="mt-4 flex flex-col gap-2">
+              <button onClick={restart} className="deploy-btn py-2.5 text-[13px]">
+                REMATCH
+              </button>
+              <button onClick={onQuit} className="tactical-btn py-2.5 text-[12px]">
+                RETURN TO LOBBY
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* portrait gate — only once the match is live, so it can never eat the
+          deploy tap. `PLAY ANYWAY` and `EXIT` both stay reachable. */}
+      {showGate && (
+        <div className="absolute inset-0 z-[60] flex flex-col items-center justify-center gap-4 bg-[rgba(6,5,4,0.94)] px-6 text-center">
+          <RotateCw size={40} className="torch-glow text-[var(--orunk-accent)]" />
+          <div className="font-heading text-2xl tracking-[0.18em] text-[var(--orunk-fg)]">
+            ROTATE TO LANDSCAPE
+          </div>
+          <p className="max-w-xs text-[12px] leading-relaxed text-[var(--orunk-muted)]">
+            $1000$ is a wide-format arena — the thumb controls need the horizontal room to stay out
+            of your sightline.
+          </p>
+          <div className="mt-1 flex gap-2">
+            <button
+              data-testid="portrait-dismiss"
+              onClick={() => setPortraitDismissed(true)}
+              className="tactical-btn px-5 py-2 text-[11px]"
+            >
+              PLAY ANYWAY
+            </button>
+            <button onClick={onQuit} className="tactical-btn px-5 py-2 text-[11px] text-[#e8a08f]">
+              EXIT MATCH
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

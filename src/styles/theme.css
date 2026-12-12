@@ -1,0 +1,529 @@
+@import "tailwindcss";
+@import url('https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@400;500;600;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap');
+
+/* Orunk Theme: strike-obsidian */
+
+:root {
+  --orunk-bg: #0b0a09;
+  --orunk-surface: #141110;
+  --orunk-surface-2: #1d1815;
+  --orunk-fg: #f0e7d9;
+  --orunk-muted: #9b8d7b;
+  --orunk-border: #2b231c;
+  --orunk-border-strong: #423628;
+  --orunk-accent: #f97316;
+  --orunk-accent-fg: #1a0d04;
+  --orunk-accent-soft: rgba(249, 115, 22, 0.12);
+  --orunk-radius: 3px;
+  --orunk-font-heading: 'Barlow Condensed', system-ui, sans-serif;
+  --orunk-font-body: 'Inter', system-ui, sans-serif;
+  --orunk-font-mono: 'JetBrains Mono', ui-monospace, monospace;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  background: var(--orunk-bg);
+  color: var(--orunk-fg);
+  font-family: var(--orunk-font-body);
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+* {
+  -webkit-tap-highlight-color: transparent;
+}
+
+.font-heading {
+  font-family: var(--orunk-font-heading);
+  letter-spacing: 0.02em;
+}
+.font-mono-t {
+  font-family: var(--orunk-font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------------------------------------------------------------- lobby */
+.lobby-shell {
+  background:
+    radial-gradient(circle at 50% -10%, rgba(249, 115, 22, 0.09), transparent 55%),
+    radial-gradient(circle at 12% 110%, rgba(120, 80, 40, 0.16), transparent 50%),
+    var(--orunk-bg);
+}
+
+.blueprint-grid {
+  background-image:
+    linear-gradient(rgba(120, 140, 170, 0.075) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(120, 140, 170, 0.075) 1px, transparent 1px);
+  background-size: 26px 26px;
+}
+
+.panel {
+  background: linear-gradient(180deg, rgba(29, 24, 21, 0.92), rgba(18, 15, 13, 0.94));
+  border: 1px solid var(--orunk-border);
+  border-radius: var(--orunk-radius);
+  backdrop-filter: blur(6px);
+}
+
+.panel-title {
+  font-family: var(--orunk-font-heading);
+  text-transform: uppercase;
+  letter-spacing: 0.16em;
+  font-size: 11px;
+  color: var(--orunk-muted);
+}
+
+.tactical-btn {
+  font-family: var(--orunk-font-heading);
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+  border: 1px solid var(--orunk-border-strong);
+  background: rgba(29, 24, 21, 0.7);
+  color: var(--orunk-fg);
+  border-radius: var(--orunk-radius);
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease, transform 80ms ease;
+  cursor: pointer;
+}
+.tactical-btn:hover {
+  border-color: var(--orunk-accent);
+  background: rgba(249, 115, 22, 0.1);
+}
+.tactical-btn:active {
+  transform: translateY(1px);
+}
+.tactical-btn[data-active='true'] {
+  background: var(--orunk-accent);
+  border-color: var(--orunk-accent);
+  color: var(--orunk-accent-fg);
+  font-weight: 600;
+}
+
+.deploy-btn {
+  font-family: var(--orunk-font-heading);
+  text-transform: uppercase;
+  letter-spacing: 0.22em;
+  background: linear-gradient(180deg, #fb8c2c, #e2660c);
+  color: #180c03;
+  border: 1px solid #ffa657;
+  border-radius: var(--orunk-radius);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.6), 0 10px 30px -12px rgba(249, 115, 22, 0.9);
+  cursor: pointer;
+  transition: filter 140ms ease, transform 90ms ease;
+}
+.deploy-btn:hover {
+  filter: brightness(1.09);
+}
+.deploy-btn:active {
+  transform: translateY(1px);
+}
+
+input[type='range'] {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 3px;
+  background: var(--orunk-border-strong);
+  border-radius: 2px;
+  outline: none;
+}
+input[type='range']::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 13px;
+  height: 13px;
+  border-radius: 1px;
+  background: var(--orunk-accent);
+  border: 1px solid #ffb066;
+  cursor: pointer;
+  box-shadow: 0 0 8px rgba(249, 115, 22, 0.6);
+}
+input[type='range']::-moz-range-thumb {
+  width: 13px;
+  height: 13px;
+  border-radius: 1px;
+  background: var(--orunk-accent);
+  border: 1px solid #ffb066;
+  cursor: pointer;
+}
+
+/* ------------------------------------------------------------------ hud */
+.hud-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  user-select: none;
+  font-family: var(--orunk-font-mono);
+}
+
+.hud-plate {
+  background: linear-gradient(180deg, rgba(12, 10, 9, 0.82), rgba(12, 10, 9, 0.55));
+  border: 1px solid rgba(249, 115, 22, 0.22);
+  border-radius: 2px;
+  backdrop-filter: blur(3px);
+}
+
+.hud-value {
+  font-family: var(--orunk-font-mono);
+  font-variant-numeric: tabular-nums;
+  line-height: 0.9;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.95);
+}
+
+.hud-caption {
+  font-family: var(--orunk-font-heading);
+  text-transform: uppercase;
+  letter-spacing: 0.18em;
+  font-size: 9px;
+  color: rgba(240, 231, 217, 0.5);
+}
+
+.crosshair-line {
+  position: absolute;
+  background: rgba(255, 244, 226, 0.92);
+  box-shadow: 0 0 2px rgba(0, 0, 0, 0.9);
+}
+
+.scope-mask {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(
+    circle at 50% 50%,
+    transparent 0,
+    transparent 36vmin,
+    rgba(0, 0, 0, 0.72) 36.2vmin,
+    #000 38vmin
+  );
+}
+
+@keyframes feedIn {
+  from {
+    opacity: 0;
+    transform: translateX(12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+.feed-row {
+  animation: feedIn 180ms ease-out;
+}
+
+@keyframes pulseHit {
+  0% {
+    opacity: 1;
+    transform: scale(1.3);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1);
+  }
+}
+.hit-marker {
+  animation: pulseHit 220ms ease-out forwards;
+}
+
+@keyframes torchFlicker {
+  0%, 100% { opacity: 0.82; }
+  40% { opacity: 1; }
+  70% { opacity: 0.9; }
+}
+.torch-glow {
+  animation: torchFlicker 2.6s ease-in-out infinite;
+}
+
+@keyframes scan {
+  from { transform: translateY(-100%); }
+  to { transform: translateY(100%); }
+}
+.scanline::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, transparent, rgba(249, 115, 22, 0.12), transparent);
+  animation: scan 5s linear infinite;
+  pointer-events: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  width: 6px;
+}
+.no-scrollbar::-webkit-scrollbar-thumb {
+  background: var(--orunk-border-strong);
+  border-radius: 3px;
+}
+.no-scrollbar::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* ------------------------------------------------------------- touch UI */
+.touch-root {
+  -webkit-user-select: none;
+  user-select: none;
+  touch-action: none;
+  -webkit-touch-callout: none;
+}
+
+.joystick-base {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9999px;
+  background: radial-gradient(circle at 50% 50%, rgba(22, 18, 16, 0.5), rgba(10, 8, 7, 0.26));
+  border: 1px solid rgba(249, 115, 22, 0.2);
+  box-shadow: inset 0 0 26px rgba(0, 0, 0, 0.5);
+}
+
+.joystick-ring {
+  position: absolute;
+  width: 76%;
+  height: 76%;
+  border-radius: 9999px;
+  border: 1px dashed rgba(249, 115, 22, 0.16);
+}
+
+.joystick-knob {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 52%;
+  height: 52%;
+  border-radius: 9999px;
+  background: radial-gradient(circle at 38% 30%, #fb8c2c, #a8460a);
+  border: 1px solid rgba(255, 186, 128, 0.6);
+  box-shadow:
+    0 6px 18px -6px rgba(249, 115, 22, 0.85),
+    inset 0 1px 0 rgba(255, 255, 255, 0.32);
+  transition: transform 40ms linear;
+  will-change: transform;
+}
+
+.joystick-dot {
+  width: 22%;
+  height: 22%;
+  border-radius: 9999px;
+  background: rgba(26, 13, 4, 0.6);
+}
+
+.touch-pad {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  border-radius: 9999px;
+  border: 1px solid rgba(249, 115, 22, 0.3);
+  background: radial-gradient(circle at 50% 28%, rgba(42, 33, 27, 0.84), rgba(11, 9, 8, 0.74));
+  color: rgba(240, 231, 217, 0.88);
+  box-shadow: 0 4px 16px -8px rgba(0, 0, 0, 0.95);
+  transition:
+    transform 70ms ease,
+    background 120ms ease,
+    border-color 120ms ease;
+  touch-action: none;
+  -webkit-touch-callout: none;
+}
+
+.touch-pad[data-tone='fire'] {
+  border-color: rgba(249, 115, 22, 0.62);
+  background: radial-gradient(circle at 50% 28%, rgba(249, 115, 22, 0.34), rgba(32, 15, 4, 0.82));
+  color: #ffd9b2;
+}
+
+.touch-pad[data-tone='zoom'] {
+  border-color: rgba(143, 192, 232, 0.32);
+  color: #b9d6ef;
+}
+
+.touch-pad[data-active='true'] {
+  border-color: var(--orunk-accent);
+  background: radial-gradient(circle at 50% 28%, #fba055, #c95c0d);
+  color: #1a0d04;
+}
+
+.touch-pad[data-held='true'] {
+  transform: scale(0.94);
+}
+
+.touch-pad:disabled {
+  opacity: 0.28;
+}
+
+.touch-pad-glyph {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+}
+
+.touch-pad-label {
+  font-family: var(--orunk-font-heading);
+  font-size: 8px;
+  line-height: 1;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  opacity: 0.68;
+}
+
+.touch-pad-sub {
+  font-family: var(--orunk-font-mono);
+  font-size: 7px;
+  line-height: 1;
+  opacity: 0.7;
+}
+
+.touch-chip {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border-radius: 2px;
+  border: 1px solid rgba(249, 115, 22, 0.24);
+  background: rgba(11, 9, 8, 0.68);
+  font-family: var(--orunk-font-heading);
+  font-size: 8px;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: rgba(240, 231, 217, 0.72);
+  touch-action: none;
+}
+.touch-chip[data-active='true'] {
+  border-color: var(--orunk-accent);
+  background: rgba(249, 115, 22, 0.2);
+  color: var(--orunk-accent);
+}
+
+.touch-slot {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 2px;
+  border: 1px solid rgba(249, 115, 22, 0.22);
+  background: rgba(11, 9, 8, 0.62);
+  color: rgba(240, 231, 217, 0.58);
+  transition:
+    background 120ms ease,
+    border-color 120ms ease,
+    color 120ms ease;
+  touch-action: none;
+}
+.touch-slot[data-active='true'] {
+  border-color: var(--orunk-accent);
+  background: rgba(249, 115, 22, 0.24);
+  color: var(--orunk-accent);
+}
+.touch-slot:disabled {
+  opacity: 0.26;
+}
+.touch-slot-num {
+  font-family: var(--orunk-font-mono);
+  font-size: 7px;
+  line-height: 1.1;
+  opacity: 0.7;
+}
+.touch-slot-name {
+  font-family: var(--orunk-font-heading);
+  font-size: 8px;
+  line-height: 1.1;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.touch-hint {
+  animation: hintFade 4.2s ease forwards;
+  pointer-events: none;
+}
+@keyframes hintFade {
+  0%,
+  58% {
+    opacity: 0.9;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+/* coarse pointers get bigger targets everywhere, not just in-game */
+@media (pointer: coarse) {
+  input[type='range'] {
+    height: 6px;
+  }
+  input[type='range']::-webkit-slider-thumb {
+    width: 21px;
+    height: 21px;
+  }
+  input[type='range']::-moz-range-thumb {
+    width: 21px;
+    height: 21px;
+  }
+  .tactical-btn {
+    min-height: 34px;
+  }
+}
+
+/* ------------------------------------------------------- layout editor */
+html,
+body {
+  overscroll-behavior: none;
+}
+
+.layout-grid {
+  background-image:
+    repeating-linear-gradient(to right, rgba(249, 115, 22, 0.2) 0 1px, transparent 1px 40px),
+    repeating-linear-gradient(to bottom, rgba(249, 115, 22, 0.2) 0 1px, transparent 1px 40px);
+  pointer-events: none;
+}
+
+[data-selected='true'].touch-pad,
+[data-selected='true'].layout-strip {
+  outline: 2px dashed var(--orunk-accent);
+  outline-offset: 2px;
+}
+[data-selected='true'] .joystick-base {
+  outline: 2px dashed var(--orunk-accent);
+  outline-offset: 2px;
+}
+
+.layout-tag {
+  position: absolute;
+  left: 50%;
+  bottom: -15px;
+  transform: translateX(-50%);
+  font-family: var(--orunk-font-heading);
+  font-size: 8px;
+  letter-spacing: 0.14em;
+  color: var(--orunk-accent);
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.layout-strip {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 6px 12px;
+  border-radius: 2px;
+  border: 1px dashed rgba(249, 115, 22, 0.45);
+  background: rgba(11, 9, 8, 0.72);
+  color: rgba(240, 231, 217, 0.8);
+}
+
+/* a control that only exists on another weapon stays put but reads as inert,
+   so the layout never shifts under the player's thumb mid-fight */
+.touch-pad[data-dim='true'] {
+  opacity: 0.28 !important;
+  filter: grayscale(1);
+}
+
+.touch-slider {
+  accent-color: var(--orunk-accent);
+}

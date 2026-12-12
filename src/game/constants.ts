@@ -1,0 +1,101 @@
+/**
+ * STRIKE 1000 — global constants.
+ * Every tunable number in the simulation lives here (see strike-1000-math-and-balance.md).
+ */
+
+/* ---------------------------------------------------------------- loop */
+export const FIXED_DT = 1 / 60;
+export const MAX_DT = 0.05;
+export const MAX_STEPS = 5;
+export const HUD_HZ = 15;
+
+/* ------------------------------------------------------------ geometry */
+export const CEILING_Y = 3.2;
+export const BRICK_HEIGHT = 1.2;
+
+/* -------------------------------------------------------------- player */
+export const EYE_STAND = 1.68;
+export const EYE_CROUCH = 1.04;
+export const H_STAND = 1.75;
+export const H_CROUCH = 1.1;
+export const PLAYER_RADIUS = 0.32;
+
+/* ------------------------------------------------- GoldSrc movement model */
+export const GRAVITY = 21.0;
+export const JUMP_HEIGHT = 1.12;
+export const JUMP_VEL = Math.sqrt(2 * GRAVITY * JUMP_HEIGHT);
+export const STOP_SPEED = 2.6;
+export const FRICTION = 5.2;
+export const GROUND_ACCEL = 10.0;
+export const AIR_ACCEL = 12.0;
+export const AIR_MAX_WISH = 1.1;
+export const CROUCH_SPEED_MULT = 0.52;
+export const SCOPE_SPEED_MULT = 0.58;
+export const WALK_SPEED_MULT = 0.55;
+export const EYE_DAMP = 16;
+
+/* ---------------------------------------------------------------- view */
+export const BASE_FOV = 75;
+export const MIN_FOV = 75;
+export const MAX_FOV = 105;
+export const PITCH_LIMIT = 1.553; // ±89°
+export const NEAR = 0.02;
+export const FAR = 120;
+
+/* ----------------------------------------------------------------- bots */
+export const BOT_RADIUS = 0.34;
+export const BOT_HEIGHT = 1.78;
+export const BOT_CROUCH_HEIGHT = 1.12;
+export const BOT_EYE = 1.62;
+export const BOT_EYE_CROUCH = 1.0;
+export const RESPAWN_TIME = 3.0;
+
+/* ---------------------------------------------------------------- pools */
+export const MAX_TRACERS = 32;
+export const MAX_SPARKS = 64;
+export const MAX_DECALS = 48;
+export const MAX_FLASHES = 8;
+export const TRACER_LIFE = 0.075;
+
+/* ------------------------------------------------------------- lighting */
+export const POINT_LIGHT_COUNT = 5;
+export const AMBIENT_COLOR = 0x2a2119;
+export const HEMI_SKY = 0x4a3a26;
+export const HEMI_GROUND = 0x171310;
+
+/* --------------------------------------------------------------- colors */
+export const TEAM_CT_COLOR = 0x2f4a6b;
+export const TEAM_T_COLOR = 0x5c5230;
+export const ACCENT = 0xf97316;
+
+/* ---------------------------------------------------------------- touch */
+/** Legacy drag lift — superseded by the `touchSens` setting. */
+export const TOUCH_SENS_MULT = 1.5;
+/** Radial deadzone before the joystick registers movement. */
+export const TOUCH_DEADZONE = 0.14;
+/** Radians of camera rotation per unit of look input (shared with gyro). */
+export const LOOK_UNIT = 0.0022;
+/** Look-delta magnitude that reaches full acceleration gain. */
+export const TOUCH_ACCEL_REF = 28;
+/** Opt-in forward-stick sprint multiplier. */
+export const SPRINT_AID_MULT = 1.12;
+/** Movement (px) that turns a pad press into a drag instead of a tap. */
+export const TOUCH_TAP_SLOP = 12;
+/** Movement (px) before a held fire button starts feeding look deltas. */
+export const FIRE_DRAG_SLOP = 4;
+
+/* ----------------------------------------------------------- aim assist */
+export const AIM_CONE_LOW = 3.2;
+export const AIM_CONE_MEDIUM = 4.5;
+export const AIM_STRENGTH_LOW = 0.2;
+export const AIM_STRENGTH_MEDIUM = 0.35;
+
+/* ---------------------------------------------------------------- gyro */
+/** Degrees → radians, local to avoid importing the engine's DEG. */
+export const GYRO_SCOPE_SENS_MIN = 0.1;
+export const GYRO_SCOPE_SENS_MAX = 3.0;
+
+/* ------------------------------------------------------------- misc */
+export const MAX_BOTS = 12;
+export const DEFAULT_SCORE_LIMIT = 30;
+export const DEFAULT_ROUND_LIMIT = 10;

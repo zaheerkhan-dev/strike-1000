@@ -1,0 +1,235 @@
+/** STRIKE 1000 — shared contracts. No three.js imports here. */
+
+export type Team = 'CT' | 'T';
+
+export type BotState =
+  | 'PATROL'
+  | 'ENGAGE'
+  | 'STRAFE_DUEL'
+  | 'CROUCH_COVER'
+  | 'RELOAD'
+  | 'FLANK';
+
+export type MatchMode = 'TDM' | 'ELIMINATION' | 'FFA';
+export type GraphicsMode = 'high' | 'turbo';
+export type BotDifficulty = 'low' | 'medium' | 'high' | 'expert';
+
+export type WeaponId = 1 | 2 | 3 | 4 | 5;
+
+/** Plain axis-aligned solid used by physics + ballistics + the radar. */
+export interface AABB {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+  minZ: number;
+  maxZ: number;
+  kind: 'stone' | 'brick';
+}
+
+export interface Vec3L {
+  x: number;
+  y: number;
+  z: number;
+}
+
+export interface TorchMount {
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  scale: number;
+}
+
+export interface WeaponPickupDef {
+  x: number;
+  z: number;
+  weapon: WeaponId;
+  label: string;
+}
+
+export interface Waypoint {
+  id: number;
+  x: number;
+  z: number;
+  edges: number[];
+  /** true when the node sits behind a 1.20 m brick wall — bots crouch here. */
+  cover: boolean;
+  /** sniper alcove node */
+  alcove: boolean;
+}
+
+export interface MatchSettings {
+  difficulty: BotDifficulty;
+  botCount: number;
+  mode: MatchMode;
+  scoreLimit: number;
+  roundLimit: number;
+  allWeapons: boolean;
+  startWeapon: WeaponId;
+  sensitivity: number;
+  zoomSensRatio: number;
+  baseFov: number;
+  volume: number;
+  muted: boolean;
+  graphics: GraphicsMode;
+  /** On-screen thumb controls — auto-enabled on coarse-pointer devices. */
+  touchControls: boolean;
+
+  /* ------------------------------------------------------------ mobile */
+
+  /** Gyro aim. `scope` only feeds sensor rotation while zoomed. */
+  gyro: GyroMode;
+  /** Hip-fire gyro multiplier (0.2–3.0). */
+  gyroSens: number;
+  /** Scoped gyro multiplier — stacks on top of `zoomSensRatio`. */
+  gyroSensScope: number;
+  /** 0 = raw/responsive, 1 = heavy smoothing. */
+  gyroSmooth: number;
+  aimAssist: AimAssist;
+  /** Thumb-look angular rate, independent of the mouse `sensitivity`. */
+  touchSens: number;
+  /** 0 = linear, 1 = strong flick acceleration. */
+  touchAccel: number;
+  crouchMode: StanceMode;
+  zoomMode: StanceMode;
+  /** Joystick behaviour — `floating` re-centres under the thumb on touch. */
+  stickMode: StickMode;
+  /** Dragging off a held fire button aims, so 2-finger play can still track. */
+  fireDragAim: boolean;
+  /** Vibration on fire / hit / death (Android; no-op on iOS). */
+  haptics: boolean;
+  /** Opt-in 1.12× speed when the stick is pegged forward. */
+  sprintAid: boolean;
+}
+
+/** Gyro aim source. */
+export type GyroMode = 'off' | 'always' | 'scope';
+export type AimAssist = 'off' | 'low' | 'medium';
+/** `hold` = active while the button is down, `toggle` = tap to latch. */
+export type StanceMode = 'hold' | 'toggle';
+/**
+ * Joystick origin. `fixed` keeps the stick anchored to its layout slot;
+ * `floating` spawns it under the thumb wherever you touch the left zone, which
+ * is what every modern mobile shooter uses.
+ */
+export type StickMode = 'fixed' | 'floating';
+
+/** Cheap per-frame readout for the touch overlay (mutated in place by the engine). */
+export interface TouchState {
+  weapon: WeaponId;
+  scoped: 0 | 1 | 2;
+  silenced: boolean;
+  crouching: boolean;
+  reloading: boolean;
+  mag: number;
+  reserve: number;
+  alive: boolean;
+  walking: boolean;
+}
+
+export const DEFAULT_SETTINGS: MatchSettings = {
+  difficulty: 'medium',
+  botCount: 7,
+  mode: 'TDM',
+  scoreLimit: 30,
+  roundLimit: 10,
+  allWeapons: true,
+  startWeapon: 1,
+  sensitivity: 2.2,
+  zoomSensRatio: 1.0,
+  baseFov: 75,
+  volume: 0.6,
+  muted: false,
+  graphics: 'high',
+  touchControls: false,
+  gyro: 'off',
+  gyroSens: 1.0,
+  gyroSensScope: 0.7,
+  gyroSmooth: 0.35,
+  aimAssist: 'off',
+  touchSens: 3.6,
+  touchAccel: 0.25,
+  crouchMode: 'toggle',
+  zoomMode: 'toggle',
+  stickMode: 'fixed',
+  fireDragAim: true,
+  haptics: true,
+  sprintAid: false,
+};
+
+export interface KillFeedEntry {
+  id: number;
+  killer: string;
+  victim: string;
+  weapon: string;
+  headshot: boolean;
+  killerTeam: Team;
+  victimTeam: Team;
+  born: number;
+}
+
+export interface ScoreRow {
+  name: string;
+  team: Team;
+  kills: number;
+  deaths: number;
+  isPlayer: boolean;
+  alive: boolean;
+  ping: number;
+}
+
+export interface RadarBlip {
+  x: number;
+  z: number;
+  yaw: number;
+  team: Team;
+  isPlayer: boolean;
+  /** true = fully visible (spotted / firing) */
+  spotted: boolean;
+  alive: boolean;
+}
+
+export interface DamageArc {
+  /** radians, world-relative bearing of the damage source */
+  angle: number;
+  born: number;
+}
+
+export interface HudSnapshot {
+  health: number;
+  armor: number;
+  alive: boolean;
+  weapon: number;
+  weaponName: string;
+  mag: number;
+  reserve: number;
+  silenced: boolean;
+  reloading: boolean;
+  reloadProgress: number;
+  scoped: 0 | 1 | 2;
+  spread: number;
+  fps: number;
+  frameMs: number;
+  scoreCT: number;
+  scoreT: number;
+  round: number;
+  roundLimit: number;
+  roundTime: number;
+  roundState: string;
+  matchOver: boolean;
+  winner: string;
+  killfeed: KillFeedEntry[];
+  scoreboard: ScoreRow[];
+  radar: RadarBlip[];
+  damage: DamageArc[];
+  hitmarker: number;
+  headshot: number;
+  respawnIn: number;
+  boltProgress: number;
+}
+
+export interface EngineEvent {
+  type: 'pause' | 'resume' | 'matchOver';
+  winner?: string;
+}
