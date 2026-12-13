@@ -697,7 +697,7 @@ export class GameEngine {
     this.lastShotAt = this.time;
 
     this.viewmodel.trigger();
-    this.bots.alertBots(ox, oz, this.world);
+    this.bots.alertBots(ox, oz, this.world, 'CT');
 
     if (spec.id === 5) {
       this.boltTimer = spec.boltTime;
@@ -840,7 +840,7 @@ export class GameEngine {
     const dist = Math.hypot(ox - this.body.pos.x, oz - this.body.pos.z);
     if (dist < 34) this.sound.shot(bot.weapon, false);
     this.spottedUntil.set(bot.id, this.time + 1.3);
-    this.bots.alertBots(ox, oz, this.world);
+    this.bots.alertBots(ox, oz, this.world, bot.team);
   }
 
   /* -------------------------------------------------------------- match */
@@ -1159,8 +1159,10 @@ export class GameEngine {
       model.apply({
         x: b.pos.x,
         z: b.pos.z,
-        yaw: b.yaw,
-        pitch: b.pitch,
+        yaw: b.yaw + b.recoilYaw,
+        /* The rifle climbs with the recoil the bot is fighting, so the
+           visible muzzle matches where the bullets actually go. */
+        pitch: b.pitch + b.recoilPitch,
         crouch: b.crouch,
         move: b.moveAmt,
         phase: b.phase,

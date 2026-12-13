@@ -3,6 +3,7 @@ import { GameEngine } from '../game/engine/game-engine';
 import { DEFAULT_SETTINGS, type MatchSettings } from '../game/types';
 import { Lobby } from '../components/Lobby';
 import { Hud } from '../components/Hud';
+import { MatchResult } from '../components/MatchResult';
 import { PauseMenu } from '../components/PauseMenu';
 import { TouchControls } from '../components/TouchControls';
 import { TouchLayoutEditor } from '../components/TouchLayoutEditor';
@@ -306,7 +307,9 @@ function GameScreen({
     >
       <canvas ref={canvasRef} data-testid="game-canvas" className="absolute inset-0 block h-full w-full" />
 
-      {engine && <Hud engine={engine} compact={touch} />}
+      {/* The result screen carries its own scoreboard, so the live HUD would
+          only add clutter behind it. */}
+      {engine && !result && <Hud engine={engine} compact={touch} />}
 
       {engine && touch && engaged && !paused && !result && (
         <TouchControls
@@ -392,24 +395,17 @@ function GameScreen({
         />
       )}
 
-      {/* match result */}
-      {result && (
-        <div className="absolute inset-0 z-30 flex items-center justify-center bg-[rgba(6,5,4,0.86)] px-4">
-          <div className="panel w-[min(520px,92vw)] p-6 text-center">
-            <div className="hud-caption text-[var(--orunk-accent)]">MATCH COMPLETE</div>
-            <div className="font-heading mt-1 text-3xl tracking-[0.16em] text-[var(--orunk-fg)] sm:text-4xl">
-              {result} WIN
-            </div>
-            <div className="mt-4 flex flex-col gap-2">
-              <button onClick={restart} className="deploy-btn py-2.5 text-[13px]">
-                REMATCH
-              </button>
-              <button onClick={onQuit} className="tactical-btn py-2.5 text-[12px]">
-                RETURN TO LOBBY
-              </button>
-            </div>
-          </div>
-        </div>
+      {/* match result — the engine pauses itself on `endMatch()`, so the board
+          is final the moment this mounts */}
+      {result && engine && (
+        <MatchResult
+          engine={engine}
+          winner={result}
+          settings={settings}
+          compact={touch}
+          onRematch={restart}
+          onQuit={onQuit}
+        />
       )}
 
       {/* portrait gate — only once the match is live, so it can never eat the

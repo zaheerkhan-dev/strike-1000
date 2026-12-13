@@ -59,16 +59,41 @@ const shadowMat = new THREE.MeshBasicMaterial({
   depthWrite: false,
 });
 
+/**
+ * Soft radial falloff. A solid additive quad reads as a hard white card when a
+ * bot is close to the camera, which is exactly what a bare PlaneGeometry did.
+ */
+function makeFlashTexture(): THREE.Texture {
+  const size = 64;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    const g = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+    g.addColorStop(0, 'rgba(255,246,220,1)');
+    g.addColorStop(0.38, 'rgba(255,192,112,0.72)');
+    g.addColorStop(1, 'rgba(255,140,50,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, size, size);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+const flashTex = makeFlashTexture();
+
 const flashMat = new THREE.MeshBasicMaterial({
-  color: 0xffd08a,
+  map: flashTex,
   transparent: true,
-  opacity: 0.88,
+  opacity: 0.9,
   blending: THREE.AdditiveBlending,
   depthWrite: false,
 });
 
 const shadowGeo = new THREE.CircleGeometry(0.38, 14);
-const flashGeo = new THREE.PlaneGeometry(0.5, 0.5);
+const flashGeo = new THREE.PlaneGeometry(0.34, 0.34);
 
 /* ------------------------------------------------------- geometry utils */
 
@@ -410,7 +435,7 @@ export class BotModel {
 
     this.flash.visible = p.firing > 0;
     if (p.firing > 0) {
-      const s = 0.7 + p.firing * 0.8;
+      const s = 0.6 + p.firing * 0.55;
       this.flash.scale.set(s, s, s);
       flashMat.opacity = 0.55 + p.firing * 0.4;
     }
@@ -449,4 +474,5 @@ export function disposeBotMaterials(): void {
   flashMat.dispose();
   shadowGeo.dispose();
   flashGeo.dispose();
+  flashTex.dispose();
 }
