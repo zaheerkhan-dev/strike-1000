@@ -6,6 +6,7 @@ import * as THREE from '../three';
 import { WEAPONS } from '../weapons/weapon-specs';
 import type { WeaponId } from '../types';
 import type { TextureSet } from './textures';
+import { loadAk47Model, type Ak47Model } from './ak47-model';
 
 interface Build {
   group: THREE.Group;
@@ -45,6 +46,7 @@ export class ViewModel {
   private swayX = 0;
   private swayY = 0;
   private silencerMesh: THREE.Mesh | null = null;
+  private ak47: Ak47Model | null = null;
 
   private mats = {
     // NOTE: keep metalness well under ~0.5. There is no environment map in the
@@ -103,6 +105,7 @@ export class ViewModel {
       this.scene.add(b.group);
     });
     this.setWeapon(1, false);
+    this.installAk47();
   }
 
   private part(
@@ -244,6 +247,54 @@ export class ViewModel {
     return { group: g, tip: new THREE.Vector3(0, 0.026, -0.9), base };
   }
 
+  /**
+   * Swap the procedural AK for the authored glTF asset once it decodes.
+   *
+   * The procedural build stays put until the load resolves, and stays in place
+   * for good if it rejects — a missing asset degrades to the hand-built rifle
+   * rather than an empty hand. The asset is fitted to the procedural rifle's own
+   * bounds so this reads as a model swap, not a re-tune of the whole viewmodel.
+   */
+  private installAk47(): void {
+    const procedural = this.builds.get(1);
+    if (!procedural) return;
+
+    /* Local bounds of the procedural AK, measured with the group transform
+     * neutralised so the result is group-local rather than world. */
+    const savedPos = procedural.group.position.clone();
+    procedural.group.position.set(0, 0, 0);
+    procedural.group.updateMatrixWorld(true);
+    const target = new THREE.Box3().setFromObject(procedural.group);
+    procedural.group.position.copy(savedPos);
+    procedural.group.updateMatrixWorld(true);
+
+    loadAk47Model(target)
+      .then((model) => {
+        this.ak47 = model;
+        const build: Build = {
+          group: model.group,
+          tip: model.tip,
+          base: procedural.base.clone(),
+        };
+        model.group.position.copy(build.base);
+        this.scene.add(model.group);
+        this.builds.set(1, build);
+
+        /* Retire the procedural rifle; its geometries stay tracked for dispose. */
+        this.scene.remove(procedural.group);
+        procedural.group.visible = false;
+
+        if (this.weaponId === 1) {
+          this.current = build;
+        } else {
+          model.group.visible = false;
+        }
+      })
+      .catch((err: unknown) => {
+        console.warn('[viewmodel] AK-47 asset unavailable, keeping procedural build', err);
+      });
+  }
+
   /* ----------------------------------------------------------- controls */
   setWeapon(id: WeaponId, silenced: boolean): void {
     this.weaponId = id;
@@ -364,6 +415,16 @@ export class ViewModel {
   }
 
   dispose(): void {
+    if (this.ak47) {
+      /* The loaded asset owns its geometries, which are not in `this.geometries`. */
+      this.ak47.group.traverse((obj) => {
+        const mesh = obj as THREE.Mesh;
+        if (mesh.isMesh) mesh.geometry.dispose();
+      });
+      this.ak47.materials.forEach((m) => m.dispose());
+      this.scene.remove(this.ak47.group);
+      this.ak47 = null;
+    }
     this.geometries.forEach((g) => g.dispose());
     Object.values(this.mats).forEach((m) => m.dispose());
     (this.flash.material as THREE.Material).dispose();
