@@ -267,6 +267,29 @@ export class SoundEngine {
     this.tone(360, 260, 0.09, 0.06 * gain, 'triangle', 0.54, pan);
   }
 
+  /** Subtle crisp sandstone chip when a bullet weakens an intact stone wall slab. */
+  stoneChip(dist: number, pan: number): void {
+    const gain = this.atten(dist, 6.5, 28) * 0.52;
+    if (gain <= 0.015) return;
+    this.noiseVoice(0.055, 2100 + Math.random() * 650, 1.8, 0.14 * gain, 'bandpass', 1.1, pan);
+    this.tone(310 + Math.random() * 80, 140, 0.045, 0.08 * gain, 'triangle', 0, pan);
+  }
+
+  /** Heavy sandstone fracture + tumbling broken stone rubble clatter onto arena floor. */
+  stoneBreak(dist: number, pan: number): void {
+    const gain = this.atten(dist, 8.5, 36) * 0.95;
+    if (gain <= 0.015) return;
+    // Deep masonry crack + gritty sandstone crumble burst
+    this.tone(135, 48, 0.16, 0.28 * gain, 'triangle', 0, pan);
+    this.noiseVoice(0.20, 920, 0.9, 0.28 * gain, 'bandpass', 0.92, pan);
+    this.noiseVoice(0.14, 2400, 1.6, 0.18 * gain, 'bandpass', 1.15, pan);
+    // Delayed falling stone rubble hits on the arena floor
+    this.tone(190, 95, 0.08, 0.11 * gain, 'triangle', 0.28, pan);
+    this.noiseVoice(0.08, 1250, 1.5, 0.12 * gain, 'bandpass', 0.95, pan);
+    this.tone(240, 130, 0.065, 0.08 * gain, 'triangle', 0.40, pan);
+    this.tone(165, 90, 0.06, 0.055 * gain, 'triangle', 0.52, pan);
+  }
+
   death(gainScale = 1, pan = 0): void {
     if (gainScale <= 0.015) return;
     this.tone(180, 60, 0.4, 0.16 * gainScale, 'triangle', 0, pan);

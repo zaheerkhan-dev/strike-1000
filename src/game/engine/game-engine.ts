@@ -839,23 +839,99 @@ export class GameEngine {
       }
     } else if (wallHit.surface !== 'none') {
       const kind = wallHit.surface === 'solid' && wallHit.index >= 0 ? SOLIDS[wallHit.index].kind : 'stone';
-      this.effects.spawnImpact(
-        hx,
-        hy,
-        hz,
-        this.scratchNormal.x,
-        this.scratchNormal.y,
-        this.scratchNormal.z,
-        kind,
-      );
-      this.effects.spawnDecal(
-        hx,
-        hy,
-        hz,
-        this.scratchNormal.x,
-        this.scratchNormal.y,
-        this.scratchNormal.z,
-      );
+      if (wallHit.surface === 'solid' && wallHit.index >= 0 && kind === 'stone') {
+        const wRes = this.staticScene.damageWall(
+          wallHit.index,
+          hx,
+          hy,
+          hz,
+          this.scratchNormal.x,
+          this.scratchNormal.y,
+          this.scratchNormal.z,
+          dx,
+          dy,
+          dz,
+          spec.damage,
+          spec.id,
+        );
+        const wsp = this.spatialOf(wRes.impactX, wRes.impactZ);
+        if (wRes.broke) {
+          this.effects.spawnImpact(
+            wRes.impactX,
+            wRes.impactY,
+            wRes.impactZ,
+            this.scratchNormal.x,
+            this.scratchNormal.y,
+            this.scratchNormal.z,
+            'stone',
+          );
+          this.effects.spawnImpact(
+            wRes.impactX + this.scratchNormal.x * 0.03,
+            wRes.impactY + 0.04,
+            wRes.impactZ + this.scratchNormal.z * 0.03,
+            this.scratchNormal.x,
+            this.scratchNormal.y,
+            this.scratchNormal.z,
+            'stone',
+          );
+          this.sound.stoneBreak(wsp.dist, wsp.pan);
+        } else if (wRes.layer === 'brick') {
+          this.effects.spawnImpact(
+            wRes.impactX,
+            wRes.impactY,
+            wRes.impactZ,
+            this.scratchNormal.x,
+            this.scratchNormal.y,
+            this.scratchNormal.z,
+            'brick',
+          );
+          this.effects.spawnDecal(
+            wRes.impactX,
+            wRes.impactY,
+            wRes.impactZ,
+            this.scratchNormal.x,
+            this.scratchNormal.y,
+            this.scratchNormal.z,
+          );
+        } else {
+          this.effects.spawnImpact(
+            hx,
+            hy,
+            hz,
+            this.scratchNormal.x,
+            this.scratchNormal.y,
+            this.scratchNormal.z,
+            'stone',
+          );
+          this.effects.spawnDecal(
+            hx,
+            hy,
+            hz,
+            this.scratchNormal.x,
+            this.scratchNormal.y,
+            this.scratchNormal.z,
+          );
+          this.sound.stoneChip(wsp.dist, wsp.pan);
+        }
+      } else {
+        this.effects.spawnImpact(
+          hx,
+          hy,
+          hz,
+          this.scratchNormal.x,
+          this.scratchNormal.y,
+          this.scratchNormal.z,
+          kind,
+        );
+        this.effects.spawnDecal(
+          hx,
+          hy,
+          hz,
+          this.scratchNormal.x,
+          this.scratchNormal.y,
+          this.scratchNormal.z,
+        );
+      }
     }
 
     /* recoil */
@@ -1126,8 +1202,50 @@ export class GameEngine {
         const bsp = this.spatialOf(bHit.x, bHit.z);
         this.sound.brazierDestroy(bsp.dist, bsp.pan);
       } else {
-        this.effects.spawnImpact(tx, ty, tz, nx, ny, nz, 'stone');
-        this.effects.spawnDecal(tx, ty, tz, nx, ny, nz);
+        const invL = blen > 0.2 ? 1 / blen : 0;
+        const botWall =
+          invL > 0
+            ? raycastSolids(ox, oy, oz, bdx * invL, bdy * invL, bdz * invL, blen + 0.35, SOLIDS, this.scratchNormal)
+            : null;
+        if (
+          botWall &&
+          botWall.surface === 'solid' &&
+          botWall.index >= 0 &&
+          SOLIDS[botWall.index].kind === 'stone'
+        ) {
+          const wRes = this.staticScene.damageWall(
+            botWall.index,
+            tx,
+            ty,
+            tz,
+            nx,
+            ny,
+            nz,
+            bdx * invL,
+            bdy * invL,
+            bdz * invL,
+            spec.damage,
+            bot.weapon,
+          );
+          if (wRes.broke) {
+            this.effects.spawnImpact(wRes.impactX, wRes.impactY, wRes.impactZ, nx, ny, nz, 'stone');
+            const wsp = this.spatialOf(wRes.impactX, wRes.impactZ);
+            this.sound.stoneBreak(wsp.dist, wsp.pan);
+          } else if (wRes.layer === 'brick') {
+            this.effects.spawnImpact(wRes.impactX, wRes.impactY, wRes.impactZ, nx, ny, nz, 'brick');
+            this.effects.spawnDecal(wRes.impactX, wRes.impactY, wRes.impactZ, nx, ny, nz);
+          } else {
+            this.effects.spawnImpact(tx, ty, tz, nx, ny, nz, 'stone');
+            this.effects.spawnDecal(tx, ty, tz, nx, ny, nz);
+          }
+        } else {
+          const bKind =
+            botWall && botWall.surface === 'solid' && botWall.index >= 0
+              ? SOLIDS[botWall.index].kind
+              : 'stone';
+          this.effects.spawnImpact(tx, ty, tz, nx, ny, nz, bKind);
+          this.effects.spawnDecal(tx, ty, tz, nx, ny, nz);
+        }
       }
     }
     const sp = this.spatialOf(ox, oz);

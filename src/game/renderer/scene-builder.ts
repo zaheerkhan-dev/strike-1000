@@ -1,16 +1,22 @@
 /**
  * Static arena builder.
- * Merges stone walls/pillars & brick cover by material, mounts Cycles-baked
- * PBR sandstone maps + instanced 3D interlocking corner quoins + destructible
- * 3-part Blender wall braziers with live GLSL fire & dynamic corridor lighting.
+ * Mounts real 2K photogrammetry PBR materials across the entire subterranean
+ * arena: calm compacted earthen-concrete floor, weathered concrete ceiling with
+ * structural 3D rusted steel I-beams, true 2-layer physical breakaway sandstone
+ * over bulletproof red-brick walls/pillars, photogrammetry red-brick cover, and
+ * destructible 3-part Blender wall braziers with live GLSL fire.
  */
 import * as THREE from '../three';
 import { CEILING_Y } from '../constants';
 import { SOLIDS, TORCHES, PICKUPS, MAP_META } from '../map/map-1000';
-import type { AABB } from '../types';
+import type { AABB, WeaponId } from '../types';
 import type { TextureSet } from './textures';
 import { BrazierSystem, type BrazierHit } from './brazier-system';
-import { QuoinSystem } from './quoin-system';
+import {
+  DestructibleWallSystem,
+  TILE_BRICK,
+  type WallDamageResult,
+} from './destructible-walls';
 
 /* ------------------------------------------------------- geometry utils */
 
@@ -104,9 +110,141 @@ export interface StaticScene {
     maxT: number,
   ) => BrazierHit | null;
   destroyBrazier: (index: number, dx: number, dy: number, dz: number) => boolean;
+  damageWall: (
+    solidIndex: number,
+    hx: number,
+    hy: number,
+    hz: number,
+    nx: number,
+    ny: number,
+    nz: number,
+    dx: number,
+    dy: number,
+    dz: number,
+    weaponDamage: number,
+    weaponId: WeaponId,
+  ) => WallDamageResult;
+  getWallStats: () => { totalCells: number; brokenCells: number; activeDebris: number };
   reset: () => void;
   dispose: () => void;
   drawCalls: number;
+}
+
+/** Structural 3D rusted steel ceiling I-beams (1 merged draw call, aligned with pillars). */
+function buildCeilingBeamsGeometry(): THREE.BufferGeometry {
+  const beamZs = [
+    -16.4, -13.8, -11.2, -8.6, -6.2, -4.0, -1.2,
+    1.2, 4.0, 6.2, 8.6, 11.2, 13.8, 16.4,
+  ];
+  const girderXs = [-9.4, -4.0, -1.2, 1.2, 4.0, 9.4];
+  const spanX = MAP_META.width + 0.6;
+  const spanZ = MAP_META.depth + 0.6;
+  const parts: THREE.BufferGeometry[] = [];
+
+  for (let i = 0; i < beamZs.length; i++) {
+    const z = beamZs[i];
+    // Vertical steel web tucked flush against ceiling slab (y = 3.088 .. 3.200)
+    const web = boxGeo(spanX, 0.112, 0.056, 1.5);
+    web.translate(0, CEILING_Y - 0.056, z);
+    parts.push(web);
+    // Lower horizontal flange catching warm torchlight rims (y = 3.075 .. 3.101)
+    const flange = boxGeo(spanX, 0.026, 0.175, 1.5);
+    flange.translate(0, CEILING_Y - 0.112, z);
+    parts.push(flange);
+  }
+
+  // Primary N-S structural girders connecting the 6 pillar column lines so E-W corridors
+  // also have crisp overhead structural rhythm without creating a busy grid.
+  for (let i = 0; i < girderXs.length; i++) {
+    const x = girderXs[i];
+    const web = boxGeo(0.058, 0.104, spanZ, 1.5);
+    web.translate(x, CEILING_Y - 0.052, 0);
+    parts.push(web);
+    const flange = boxGeo(0.170, 0.024, spanZ, 1.5);
+    flange.translate(x, CEILING_Y - 0.104, 0);
+    parts.push(flange);
+  }
+
+  return mergeGeometries(parts);
+}
+
+/**
+ * Soft quadratic contact-AO gradient strip along every wall/pillar/brick floor base
+ * AND stone wall-to-ceiling crown (1 merged draw call) so the arena feels naturally
+ * grounded without harsh cast-shadow noise.
+ */
+function buildContactAoTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 4;
+  c.height = 64;
+  const ctx = c.getContext('2d');
+  if (ctx) {
+    for (let y = 0; y < 64; y++) {
+      const t = y / 63; // 0 = tight against wall, 1 = outer floor/ceiling fade
+      const a = Math.pow(1 - t, 2.15) * 0.50;
+      ctx.fillStyle = `rgba(14, 10, 7, ${a.toFixed(4)})`;
+      ctx.fillRect(0, y, 4, 1);
+    }
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  return tex;
+}
+
+function buildContactAoGeometry(allSolids: AABB[], stoneSolids: AABB[]): THREE.BufferGeometry {
+  const pos: number[] = [];
+  const nor: number[] = [];
+  const uv: number[] = [];
+  const idx: number[] = [];
+
+  const pushStrip = (
+    x0: number, z0: number, x1: number, z1: number,
+    nx: number, nz: number,
+    y: number, width: number, facingUp: boolean,
+  ) => {
+    const base = pos.length / 3;
+    const ny = facingUp ? 1 : -1;
+    // Inner edge (against wall, v = 0 -> dark AO) & outer edge (v = 1 -> transparent)
+    const ox0 = x0 + nx * width;
+    const oz0 = z0 + nz * width;
+    const ox1 = x1 + nx * width;
+    const oz1 = z1 + nz * width;
+    pos.push(x0, y, z0, x1, y, z1, ox1, y, oz1, ox0, y, oz0);
+    nor.push(0, ny, 0, 0, ny, 0, 0, ny, 0, 0, ny, 0);
+    // CanvasTexture default flipY=true maps v=1 to top (y=0, dark) and v=0 to bottom (y=63, clear)
+    uv.push(0, 1, 1, 1, 1, 0, 0, 0);
+    if (facingUp) idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
+    else idx.push(base, base + 2, base + 1, base, base + 3, base + 2);
+  };
+
+  const addBoxStrips = (boxes: AABB[], y: number, w: number, facingUp: boolean) => {
+    for (let i = 0; i < boxes.length; i++) {
+      const b = boxes[i];
+      // +Z face strip (extends toward +Z)
+      pushStrip(b.minX, b.maxZ, b.maxX, b.maxZ, 0, 1, y, w, facingUp);
+      // -Z face strip (extends toward -Z)
+      pushStrip(b.maxX, b.minZ, b.minX, b.minZ, 0, -1, y, w, facingUp);
+      // +X face strip (extends toward +X)
+      pushStrip(b.maxX, b.maxZ, b.maxX, b.minZ, 1, 0, y, w, facingUp);
+      // -X face strip (extends toward -X)
+      pushStrip(b.minX, b.minZ, b.minX, b.maxZ, -1, 0, y, w, facingUp);
+    }
+  };
+
+  // Floor contact shadow around ALL walls, pillars & red-brick cover
+  addBoxStrips(allSolids, 0.004, 0.30, true);
+  // Subtle ceiling-wall junction contact AO around full-height stone solids
+  addBoxStrips(stoneSolids, CEILING_Y - 0.005, 0.24, false);
+
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  g.setIndex(idx);
+  g.computeBoundingSphere();
+  return g;
 }
 
 export function buildStaticScene(
@@ -118,35 +256,47 @@ export function buildStaticScene(
   group.name = 'arena';
 
   /* ------------------------------------------------------------ floor */
+  // Calm, low-noise compacted earthen-concrete photogrammetry floor at exact 2.0 m
+  // scan scale so bots, pickups, tracers, and fallen sandstone rubble read crisply.
   const floorTex = textures.floor;
   floorTex.repeat.set(1, 1);
   const floorGeo = new THREE.PlaneGeometry(MAP_META.width + 2, MAP_META.depth + 2, 1, 1);
   const fuv = floorGeo.attributes.uv as THREE.BufferAttribute;
-  for (let i = 0; i < fuv.count; i++) fuv.setXY(i, fuv.getX(i) * 10, fuv.getY(i) * 10);
+  for (let i = 0; i < fuv.count; i++) fuv.setXY(i, fuv.getX(i) * 19, fuv.getY(i) * 19);
   const floorMat = new THREE.MeshStandardMaterial({
     map: floorTex,
-    roughness: 0.96,
+    normalMap: textures.floorNormal,
+    normalScale: new THREE.Vector2(0.72, 0.72),
+    roughnessMap: textures.floorOrm,
+    roughness: 1.0,
+    aoMap: textures.floorOrm,
+    aoMapIntensity: 0.56,
     metalness: 0.0,
-    color: 0xe4d4b2,
-    emissive: new THREE.Color(0x161008),
-    emissiveIntensity: 0.42,
+    color: 0xcabaa4,
+    emissive: new THREE.Color(0x110d08),
+    emissiveIntensity: 0.22,
   });
   const floor = new THREE.Mesh(floorGeo, floorMat);
   floor.rotation.x = -Math.PI / 2;
   floor.receiveShadow = false;
   group.add(floor);
 
-  /* ---------------------------------------------------------- ceiling */
+  /* --------------------------------------- ceiling slabs + steel I-beams */
   const ceilTex = textures.ceiling;
   const ceilGeo = new THREE.PlaneGeometry(MAP_META.width + 2, MAP_META.depth + 2, 1, 1);
   const cuv = ceilGeo.attributes.uv as THREE.BufferAttribute;
-  for (let i = 0; i < cuv.count; i++) cuv.setXY(i, cuv.getX(i) * 9, cuv.getY(i) * 9);
+  for (let i = 0; i < cuv.count; i++) cuv.setXY(i, cuv.getX(i) * 19, cuv.getY(i) * 19);
   const ceilMat = new THREE.MeshStandardMaterial({
     map: ceilTex,
-    roughness: 0.95,
+    normalMap: textures.ceilingNormal,
+    normalScale: new THREE.Vector2(0.96, 0.96),
+    roughnessMap: textures.ceilingOrm,
+    roughness: 1.0,
+    aoMap: textures.ceilingOrm,
+    aoMapIntensity: 0.58,
     metalness: 0.0,
-    color: 0xb09a7c,
-    emissive: new THREE.Color(0x1e1308),
+    color: 0xd6c8b6,
+    emissive: new THREE.Color(0x1c150e),
     emissiveIntensity: 0.28,
     side: THREE.DoubleSide,
   });
@@ -155,38 +305,52 @@ export function buildStaticScene(
   ceiling.position.y = CEILING_Y;
   group.add(ceiling);
 
-  /* ------------------------------------------------- stone walls/pillars */
-  // Exact 3.2m x 3.2m seamless Cycles-baked sandstone ashlar PBR + normal + ORM
-  const stoneGeo = boxesToGeometry(stoneSolids, 3.2);
-  const stoneMat = new THREE.MeshStandardMaterial({
-    map: textures.stone,
-    normalMap: textures.stoneNormal,
-    normalScale: new THREE.Vector2(1.48, 1.48),
-    roughnessMap: textures.stoneOrm,
-    roughness: 1.0,
-    aoMap: textures.stoneOrm,
-    aoMapIntensity: 0.78,
-    metalness: 0.0,
-    color: 0xe6dcd0,
-    emissive: new THREE.Color(0x0b0703),
-    emissiveIntensity: 0.18,
+  const beamsGeo = buildCeilingBeamsGeometry();
+  const beamsMat = new THREE.MeshStandardMaterial({
+    color: 0x3f2d20,
+    normalMap: textures.ceilingNormal,
+    normalScale: new THREE.Vector2(0.42, 0.42),
+    roughness: 0.66,
+    metalness: 0.45,
+    emissive: new THREE.Color(0x180e07),
+    emissiveIntensity: 0.26,
   });
-  const stoneMesh = new THREE.Mesh(stoneGeo, stoneMat);
-  group.add(stoneMesh);
+  const ceilingBeams = new THREE.Mesh(beamsGeo, beamsMat);
+  ceilingBeams.name = 'ceiling-steel-beams';
+  group.add(ceilingBeams);
 
-  /* ----------------------------------------- 3D interlocking corner quoins */
-  const quoins = new QuoinSystem(stoneSolids);
-  group.add(quoins.group);
+  /* --------------------------------------- grounded wall-to-floor/roof AO */
+  const contactAoTex = buildContactAoTexture();
+  const contactAoGeo = buildContactAoGeometry(SOLIDS, stoneSolids);
+  const contactAoMat = new THREE.MeshBasicMaterial({
+    map: contactAoTex,
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  const contactAoMesh = new THREE.Mesh(contactAoGeo, contactAoMat);
+  contactAoMesh.name = 'contact-ao-strips';
+  contactAoMesh.renderOrder = 1;
+  group.add(contactAoMesh);
+
+  /* ---------------------------- 2-layer breakable stone walls & pillars */
+  const walls = new DestructibleWallSystem(stoneSolids, SOLIDS, TORCHES, textures);
+  group.add(walls.group);
 
   /* ------------------------------------------------------- brick cover */
-  const brickGeo = boxesToGeometry(brickSolids, 1.2);
+  const brickGeo = boxesToGeometry(brickSolids, TILE_BRICK);
   const brickMat = new THREE.MeshStandardMaterial({
     map: textures.brick,
-    roughness: 0.88,
+    normalMap: textures.brickNormal,
+    normalScale: new THREE.Vector2(0.92, 0.92),
+    roughnessMap: textures.brickOrm,
+    roughness: 1.0,
+    aoMap: textures.brickOrm,
+    aoMapIntensity: 0.55,
     metalness: 0.0,
-    color: 0xe2bda2,
-    emissive: new THREE.Color(0x220f08),
-    emissiveIntensity: 0.75,
+    color: 0xf2e2d8,
+    emissive: new THREE.Color(0x1b0b06),
+    emissiveIntensity: 0.26,
   });
   const brickMesh = new THREE.Mesh(brickGeo, brickMat);
   group.add(brickMesh);
@@ -197,14 +361,14 @@ export function buildStaticScene(
 
   /* ------------------------------------------------------ pooled lights */
   const lightDefs: { x: number; y: number; z: number; intensity: number }[] = [
-    { x: 0, y: 2.55, z: -2.6, intensity: 30 },
-    { x: 0, y: 2.55, z: 2.6, intensity: 30 },
-    { x: -7.6, y: 2.5, z: 0, intensity: 24 },
-    { x: 7.6, y: 2.5, z: 0, intensity: 24 },
-    { x: -14.2, y: 2.45, z: 0, intensity: 20 },
-    { x: 14.2, y: 2.45, z: 0, intensity: 20 },
-    { x: 0, y: 2.5, z: -13.2, intensity: 24 },
-    { x: 0, y: 2.5, z: 13.2, intensity: 24 },
+    { x: 0, y: 2.55, z: -2.6, intensity: 25 },
+    { x: 0, y: 2.55, z: 2.6, intensity: 25 },
+    { x: -7.6, y: 2.5, z: 0, intensity: 20 },
+    { x: 7.6, y: 2.5, z: 0, intensity: 20 },
+    { x: -14.2, y: 2.45, z: 0, intensity: 17 },
+    { x: 14.2, y: 2.45, z: 0, intensity: 17 },
+    { x: 0, y: 2.5, z: -13.2, intensity: 20 },
+    { x: 0, y: 2.5, z: 13.2, intensity: 20 },
   ];
   const lights: THREE.PointLight[] = [];
   const lightPhase: number[] = [];
@@ -212,7 +376,7 @@ export function buildStaticScene(
   const lightTorches: number[][] = [];
 
   lightDefs.forEach((d, i) => {
-    const l = new THREE.PointLight(0xffa042, d.intensity, 24, 2);
+    const l = new THREE.PointLight(0xffc07c, d.intensity, 25, 2);
     l.position.set(d.x, d.y, d.z);
     l.castShadow = false;
     group.add(l);
@@ -229,17 +393,17 @@ export function buildStaticScene(
     lightTorches.push(nearby.length > 0 ? nearby : scored.slice(0, 2).map((s) => s.ti));
   });
 
-  // Balanced subterranean fill so normal-mapped stone relief reads richly under
-  // torchlight pools while keeping CT/T silhouettes readable everywhere.
-  const ambient = new THREE.AmbientLight(0x887056, 0.56);
+  // Calm, balanced subterranean fill so walls, floor, ceiling concrete slabs, and
+  // rusted steel I-beams all read coherently without harsh orange overload.
+  const ambient = new THREE.AmbientLight(0x9b8e7e, 0.64);
   group.add(ambient);
-  const hemi = new THREE.HemisphereLight(0x9a8360, 0x4b3b2a, 0.78);
+  const hemi = new THREE.HemisphereLight(0xb2a592, 0x625342, 0.80);
   group.add(hemi);
-  const fill = new THREE.DirectionalLight(0xb8cde8, 0.52);
+  const fill = new THREE.DirectionalLight(0xc8d6e8, 0.48);
   fill.position.set(0.4, 1, 0.25);
   group.add(fill);
-  const bounce = new THREE.DirectionalLight(0xffb877, 0.28);
-  bounce.position.set(0, -1, 0.15);
+  const bounce = new THREE.DirectionalLight(0xe0ceb5, 0.62);
+  bounce.position.set(0.15, -1, 0.2);
   group.add(bounce);
 
   /* ------------------------------------------------------- floor pickups */
@@ -295,6 +459,7 @@ export function buildStaticScene(
     const stepDt = dt !== undefined ? dt : Math.max(0, Math.min(0.05, time - prevTime));
     prevTime = time;
     braziers.update(time, stepDt);
+    walls.update(stepDt);
 
     for (let i = 0; i < lights.length; i++) {
       const linked = lightTorches[i];
@@ -314,11 +479,13 @@ export function buildStaticScene(
 
   const reset = (): void => {
     braziers.reset();
+    walls.reset();
   };
 
   const dispose = (): void => {
     braziers.dispose();
-    quoins.dispose();
+    walls.dispose();
+    contactAoTex.dispose();
     group.traverse((o) => {
       const mesh = o as THREE.Mesh;
       if (mesh.geometry) mesh.geometry.dispose();
@@ -335,8 +502,23 @@ export function buildStaticScene(
     raycastBrazier: (ox, oy, oz, dx, dy, dz, maxT) =>
       braziers.raycastHit(ox, oy, oz, dx, dy, dz, maxT),
     destroyBrazier: (index, dx, dy, dz) => braziers.destroyAt(index, dx, dy, dz),
+    damageWall: (
+      solidIndex,
+      hx,
+      hy,
+      hz,
+      nx,
+      ny,
+      nz,
+      dx,
+      dy,
+      dz,
+      weaponDamage,
+      weaponId,
+    ) => walls.damageAt(solidIndex, hx, hy, hz, nx, ny, nz, dx, dy, dz, weaponDamage, weaponId),
+    getWallStats: () => walls.getStats(),
     reset,
     dispose,
-    drawCalls: 14,
+    drawCalls: 19,
   };
 }
