@@ -1,13 +1,16 @@
 /**
  * Static arena builder.
- * Everything is merged by material → ~10 draw calls for the whole map.
- * Torches are instanced iron brackets + one instanced billboard flame draw.
+ * Merges stone walls/pillars & brick cover by material, mounts Cycles-baked
+ * PBR sandstone maps + instanced 3D interlocking corner quoins + destructible
+ * 3-part Blender wall braziers with live GLSL fire & dynamic corridor lighting.
  */
 import * as THREE from '../three';
 import { CEILING_Y } from '../constants';
-import { TORCHES, PICKUPS, MAP_META } from '../map/map-1000';
+import { SOLIDS, TORCHES, PICKUPS, MAP_META } from '../map/map-1000';
 import type { AABB } from '../types';
 import type { TextureSet } from './textures';
+import { BrazierSystem, type BrazierHit } from './brazier-system';
+import { QuoinSystem } from './quoin-system';
 
 /* ------------------------------------------------------- geometry utils */
 
@@ -86,98 +89,22 @@ function boxesToGeometry(boxes: AABB[], uvScale: number): THREE.BufferGeometry {
   return mergeGeometries(geos);
 }
 
-/* ------------------------------------------------------- flame shader */
-
-const FLAME_VERT = /* glsl */ `
-  attribute vec3 iOffset;
-  attribute vec2 iScale;
-  attribute float iPhase;
-  uniform float uTime;
-  varying vec2 vUv;
-  varying float vFlicker;
-  void main() {
-    vUv = uv;
-    float f = 0.86 + 0.10 * sin(uTime * 9.3 + iPhase)
-                  + 0.06 * sin(uTime * 21.7 + iPhase * 2.1)
-                  + 0.04 * sin(uTime * 3.1 + iPhase * 0.7);
-    vFlicker = f;
-    vec4 mv = modelViewMatrix * vec4(iOffset, 1.0);
-    mv.xy += position.xy * iScale * f;
-    gl_Position = projectionMatrix * mv;
-  }
-`;
-
-const FLAME_FRAG = /* glsl */ `
-  uniform sampler2D uMap;
-  uniform vec3 uColor;
-  uniform float uOpacity;
-  varying vec2 vUv;
-  varying float vFlicker;
-  void main() {
-    vec4 t = texture2D(uMap, vUv);
-    float a = t.a * uOpacity * (0.75 + vFlicker * 0.35);
-    if (a < 0.004) discard;
-    gl_FragColor = vec4(uColor * t.rgb * (1.15 + vFlicker * 0.5), a);
-  }
-`;
-
-function instancedBillboards(
-  mounts: { x: number; y: number; z: number; scale: number }[],
-  width: number,
-  height: number,
-  texture: THREE.Texture,
-  color: number,
-  opacity: number,
-): THREE.Mesh {
-  const plane = new THREE.PlaneGeometry(1, 1);
-  const geo = new THREE.InstancedBufferGeometry();
-  geo.index = plane.index;
-  geo.setAttribute('position', plane.attributes.position);
-  geo.setAttribute('uv', plane.attributes.uv);
-
-  const n = mounts.length;
-  const off = new Float32Array(n * 3);
-  const sc = new Float32Array(n * 2);
-  const ph = new Float32Array(n);
-  mounts.forEach((m, i) => {
-    off[i * 3] = m.x;
-    off[i * 3 + 1] = m.y;
-    off[i * 3 + 2] = m.z;
-    sc[i * 2] = width * m.scale;
-    sc[i * 2 + 1] = height * m.scale;
-    ph[i] = i * 1.7 + Math.random() * 2;
-  });
-  geo.setAttribute('iOffset', new THREE.InstancedBufferAttribute(off, 3));
-  geo.setAttribute('iScale', new THREE.InstancedBufferAttribute(sc, 2));
-  geo.setAttribute('iPhase', new THREE.InstancedBufferAttribute(ph, 1));
-  geo.instanceCount = n;
-  geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 2, 0), 40);
-
-  const mat = new THREE.ShaderMaterial({
-    uniforms: {
-      uTime: { value: 0 },
-      uMap: { value: texture },
-      uColor: { value: new THREE.Color(color) },
-      uOpacity: { value: opacity },
-    },
-    vertexShader: FLAME_VERT,
-    fragmentShader: FLAME_FRAG,
-    transparent: true,
-    depthWrite: false,
-    blending: THREE.AdditiveBlending,
-    side: THREE.DoubleSide,
-  });
-  const mesh = new THREE.Mesh(geo, mat);
-  mesh.frustumCulled = false;
-  mesh.renderOrder = 3;
-  return mesh;
-}
-
 /* ------------------------------------------------------------- builder */
 
 export interface StaticScene {
   group: THREE.Group;
-  update: (time: number) => void;
+  update: (time: number, dt?: number) => void;
+  raycastBrazier: (
+    ox: number,
+    oy: number,
+    oz: number,
+    dx: number,
+    dy: number,
+    dz: number,
+    maxT: number,
+  ) => BrazierHit | null;
+  destroyBrazier: (index: number, dx: number, dy: number, dz: number) => boolean;
+  reset: () => void;
   dispose: () => void;
   drawCalls: number;
 }
@@ -201,8 +128,8 @@ export function buildStaticScene(
     roughness: 0.96,
     metalness: 0.0,
     color: 0xe4d4b2,
-    emissive: new THREE.Color(0x1c1409),
-    emissiveIntensity: 0.55,
+    emissive: new THREE.Color(0x161008),
+    emissiveIntensity: 0.42,
   });
   const floor = new THREE.Mesh(floorGeo, floorMat);
   floor.rotation.x = -Math.PI / 2;
@@ -214,16 +141,13 @@ export function buildStaticScene(
   const ceilGeo = new THREE.PlaneGeometry(MAP_META.width + 2, MAP_META.depth + 2, 1, 1);
   const cuv = ceilGeo.attributes.uv as THREE.BufferAttribute;
   for (let i = 0; i < cuv.count; i++) cuv.setXY(i, cuv.getX(i) * 9, cuv.getY(i) * 9);
-  // Emissive tint fakes the warm firelight pooling on the slab overhead,
-  // which otherwise reads as a black void (its normals face down, away
-  // from every light in the room).
   const ceilMat = new THREE.MeshStandardMaterial({
     map: ceilTex,
     roughness: 0.95,
     metalness: 0.0,
-    color: 0xb6a184,
-    emissive: new THREE.Color(0x241608),
-    emissiveIntensity: 0.3,
+    color: 0xb09a7c,
+    emissive: new THREE.Color(0x1e1308),
+    emissiveIntensity: 0.28,
     side: THREE.DoubleSide,
   });
   const ceiling = new THREE.Mesh(ceilGeo, ceilMat);
@@ -232,17 +156,27 @@ export function buildStaticScene(
   group.add(ceiling);
 
   /* ------------------------------------------------- stone walls/pillars */
+  // Exact 3.2m x 3.2m seamless Cycles-baked sandstone ashlar PBR + normal + ORM
   const stoneGeo = boxesToGeometry(stoneSolids, 3.2);
   const stoneMat = new THREE.MeshStandardMaterial({
     map: textures.stone,
-    roughness: 0.93,
+    normalMap: textures.stoneNormal,
+    normalScale: new THREE.Vector2(1.48, 1.48),
+    roughnessMap: textures.stoneOrm,
+    roughness: 1.0,
+    aoMap: textures.stoneOrm,
+    aoMapIntensity: 0.78,
     metalness: 0.0,
-    color: 0xd6c4a4,
-    emissive: new THREE.Color(0x1e1206),
-    emissiveIntensity: 0.8,
+    color: 0xe6dcd0,
+    emissive: new THREE.Color(0x0b0703),
+    emissiveIntensity: 0.18,
   });
   const stoneMesh = new THREE.Mesh(stoneGeo, stoneMat);
   group.add(stoneMesh);
+
+  /* ----------------------------------------- 3D interlocking corner quoins */
+  const quoins = new QuoinSystem(stoneSolids);
+  group.add(quoins.group);
 
   /* ------------------------------------------------------- brick cover */
   const brickGeo = boxesToGeometry(brickSolids, 1.2);
@@ -251,120 +185,64 @@ export function buildStaticScene(
     roughness: 0.88,
     metalness: 0.0,
     color: 0xe2bda2,
-    emissive: new THREE.Color(0x28120a),
-    emissiveIntensity: 1.1,
+    emissive: new THREE.Color(0x220f08),
+    emissiveIntensity: 0.75,
   });
   const brickMesh = new THREE.Mesh(brickGeo, brickMat);
   group.add(brickMesh);
 
-  /* --------------------------------------------- torch iron + brazier */
-  const ironGeos: THREE.BufferGeometry[] = [];
-  const brazierGeos: THREE.BufferGeometry[] = [];
-  for (const t of TORCHES) {
-    // wall plate
-    const plate = boxGeo(0.34, 0.34, 0.06, 1);
-    plate.translate(0, 0, 0.03);
-    // arm
-    const arm = boxGeo(0.09, 0.09, 0.34, 1);
-    arm.translate(0, -0.12, 0.2);
-    // diagonal brace
-    const brace = boxGeo(0.05, 0.42, 0.05, 1);
-    brace.rotateX(-0.72);
-    brace.translate(0, -0.28, 0.16);
-    // bowl (tapered cylinder)
-    const bowl = new THREE.CylinderGeometry(0.19, 0.1, 0.2, 10, 1, true);
-    bowl.translate(0, 0.02, 0.4);
-    const lip = new THREE.TorusGeometry(0.19, 0.026, 4, 12);
-    lip.rotateX(Math.PI / 2);
-    lip.translate(0, 0.12, 0.4);
-    // mount transform
-    const m = new THREE.Matrix4().makeRotationY(t.yaw);
-    m.setPosition(t.x, t.y, t.z);
-    for (const g of [plate, arm, brace]) {
-      g.applyMatrix4(m);
-      ironGeos.push(g);
-    }
-    for (const g of [bowl, lip]) {
-      g.applyMatrix4(m);
-      brazierGeos.push(g);
-    }
-  }
-  const ironMat = new THREE.MeshStandardMaterial({
-    color: 0x2a241e,
-    roughness: 0.62,
-    metalness: 0.72,
-    emissive: new THREE.Color(0x140a02),
-  });
-  const ironMesh = new THREE.Mesh(mergeGeometries(ironGeos), ironMat);
-  group.add(ironMesh);
-
-  const brazierMat = new THREE.MeshStandardMaterial({
-    color: 0x6a5c48,
-    roughness: 0.9,
-    metalness: 0.05,
-    map: textures.stone,
-    emissive: new THREE.Color(0x3a1c05),
-    emissiveIntensity: 0.9,
-  });
-  const brazierMesh = new THREE.Mesh(mergeGeometries(brazierGeos), brazierMat);
-  group.add(brazierMesh);
-
-  /* ------------------------------------------------------ flame sprites */
-  const flameMounts = TORCHES.map((t) => {
-    const m = new THREE.Matrix4().makeRotationY(t.yaw);
-    const v = new THREE.Vector3(0, 0.16, 0.4).applyMatrix4(m);
-    return { x: t.x + v.x, y: t.y + v.y, z: t.z + v.z, scale: t.scale };
-  });
-  const flames = instancedBillboards(flameMounts, 0.52, 0.8, textures.flame, 0xffb15e, 0.95);
-  group.add(flames);
-  const halos = instancedBillboards(flameMounts, 1.95, 2.2, textures.glow, 0xff8a30, 0.34);
-  halos.renderOrder = 2;
-  group.add(halos);
+  /* ----------------------------------- destructible 3-part wall braziers */
+  const braziers = new BrazierSystem(TORCHES, SOLIDS, textures);
+  group.add(braziers.group);
 
   /* ------------------------------------------------------ pooled lights */
   const lightDefs: { x: number; y: number; z: number; intensity: number }[] = [
     { x: 0, y: 2.55, z: -2.6, intensity: 30 },
     { x: 0, y: 2.55, z: 2.6, intensity: 30 },
-    { x: -7.6, y: 2.5, z: 0, intensity: 22 },
-    { x: 7.6, y: 2.5, z: 0, intensity: 22 },
-    { x: -14.2, y: 2.45, z: 0, intensity: 18 },
-    { x: 14.2, y: 2.45, z: 0, intensity: 18 },
-    { x: 0, y: 2.5, z: -13.2, intensity: 22 },
-    { x: 0, y: 2.5, z: 13.2, intensity: 22 },
+    { x: -7.6, y: 2.5, z: 0, intensity: 24 },
+    { x: 7.6, y: 2.5, z: 0, intensity: 24 },
+    { x: -14.2, y: 2.45, z: 0, intensity: 20 },
+    { x: 14.2, y: 2.45, z: 0, intensity: 20 },
+    { x: 0, y: 2.5, z: -13.2, intensity: 24 },
+    { x: 0, y: 2.5, z: 13.2, intensity: 24 },
   ];
   const lights: THREE.PointLight[] = [];
   const lightPhase: number[] = [];
   const lightBase: number[] = [];
+  const lightTorches: number[][] = [];
+
   lightDefs.forEach((d, i) => {
-    const l = new THREE.PointLight(0xffa851, d.intensity, 23, 2);
+    const l = new THREE.PointLight(0xffa042, d.intensity, 24, 2);
     l.position.set(d.x, d.y, d.z);
     l.castShadow = false;
     group.add(l);
     lights.push(l);
     lightBase.push(d.intensity);
     lightPhase.push(i * 2.3 + Math.random());
+
+    // Bind each pooled corridor light to its nearest torches for tactical dimming
+    const scored = TORCHES.map((t, ti) => ({
+      ti,
+      dist: Math.hypot(t.x - d.x, t.z - d.z),
+    })).sort((a, b) => a.dist - b.dist);
+    const nearby = scored.filter((s) => s.dist <= 9.2).map((s) => s.ti);
+    lightTorches.push(nearby.length > 0 ? nearby : scored.slice(0, 2).map((s) => s.ti));
   });
 
-  // Warm subterranean bounce. The old fill was 0x3a2c1d — almost black once
-  // converted to linear space — which dropped every surface outside a torch
-  // pool into mud. This is the room's real base exposure.
-  const ambient = new THREE.AmbientLight(0x8a7358, 0.85);
+  // Balanced subterranean fill so normal-mapped stone relief reads richly under
+  // torchlight pools while keeping CT/T silhouettes readable everywhere.
+  const ambient = new THREE.AmbientLight(0x887056, 0.56);
   group.add(ambient);
-  // sky = ceiling bounce, ground = floor bounce. Both warm so the low slab
-  // ceiling and the floor never read as black voids.
-  const hemi = new THREE.HemisphereLight(0x9c8664, 0x4e3f2e, 1.05);
+  const hemi = new THREE.HemisphereLight(0x9a8360, 0x4b3b2a, 0.78);
   group.add(hemi);
-  // crisp cool-neutral rim/fill so CT and T gear details read sharply against warm stone
-  const fill = new THREE.DirectionalLight(0xb8cde8, 0.65);
+  const fill = new THREE.DirectionalLight(0xb8cde8, 0.52);
   fill.position.set(0.4, 1, 0.25);
   group.add(fill);
-  // upward bounce off the earthen floor onto the ceiling slab
-  const bounce = new THREE.DirectionalLight(0xffb877, 0.3);
+  const bounce = new THREE.DirectionalLight(0xffb877, 0.28);
   bounce.position.set(0, -1, 0.15);
   group.add(bounce);
 
   /* ------------------------------------------------------- floor pickups */
-  // Low-poly tactical rifle silhouette lying flat on the floor (single instanced draw call)
   const pkReceiver = boxGeo(0.055, 0.075, 0.28, 1);
   const pkBarrel = boxGeo(0.022, 0.024, 0.28, 1);
   pkBarrel.translate(0, 0.012, -0.25);
@@ -411,26 +289,36 @@ export function buildStaticScene(
   group.add(pickupGlow);
 
   /* ------------------------------------------------------------ update */
-  const flameMat = flames.material as THREE.ShaderMaterial;
-  const haloMat = halos.material as THREE.ShaderMaterial;
+  let prevTime = 0;
 
-  const update = (time: number): void => {
-    flameMat.uniforms.uTime.value = time;
-    haloMat.uniforms.uTime.value = time;
+  const update = (time: number, dt?: number): void => {
+    const stepDt = dt !== undefined ? dt : Math.max(0, Math.min(0.05, time - prevTime));
+    prevTime = time;
+    braziers.update(time, stepDt);
+
     for (let i = 0; i < lights.length; i++) {
+      const linked = lightTorches[i];
+      let sum = 0;
+      for (let k = 0; k < linked.length; k++) sum += braziers.lightFactors[linked[k]];
+      const aliveRatio = linked.length > 0 ? sum / linked.length : 1;
       const p = lightPhase[i];
       const flicker =
         0.84 +
         0.11 * Math.sin(time * 8.7 + p) +
         0.05 * Math.sin(time * 19.3 + p * 1.9) +
         0.03 * Math.sin(time * 2.6 + p * 0.6);
-      lights[i].intensity = lightBase[i] * flicker;
+      lights[i].intensity = lightBase[i] * flicker * (0.16 + 0.84 * aliveRatio);
     }
-    // slow pickup rotation shimmer
     pickups.rotation.y = 0;
   };
 
+  const reset = (): void => {
+    braziers.reset();
+  };
+
   const dispose = (): void => {
+    braziers.dispose();
+    quoins.dispose();
     group.traverse((o) => {
       const mesh = o as THREE.Mesh;
       if (mesh.geometry) mesh.geometry.dispose();
@@ -441,5 +329,14 @@ export function buildStaticScene(
     group.clear();
   };
 
-  return { group, update, dispose, drawCalls: 11 };
+  return {
+    group,
+    update,
+    raycastBrazier: (ox, oy, oz, dx, dy, dz, maxT) =>
+      braziers.raycastHit(ox, oy, oz, dx, dy, dz, maxT),
+    destroyBrazier: (index, dx, dy, dz) => braziers.destroyAt(index, dx, dy, dz),
+    reset,
+    dispose,
+    drawCalls: 14,
+  };
 }

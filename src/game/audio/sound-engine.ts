@@ -250,6 +250,23 @@ export class SoundEngine {
     this.noiseVoice(0.02 + Math.random() * 0.03, 2600 + Math.random() * 2400, 3, 0.02, 'bandpass', 1.4);
   }
 
+  /** Spatialized cast-iron clang + basket shatter + fire whoosh + floor bounce clatter. */
+  brazierDestroy(dist: number, pan: number): void {
+    const gain = this.atten(dist, 8.0, 36) * 0.95;
+    if (gain <= 0.015) return;
+    // Sharp metallic iron ring + impact transient
+    this.tone(740, 520, 0.22, 0.24 * gain, 'triangle', 0, pan);
+    this.tone(1190, 960, 0.16, 0.15 * gain, 'sine', 0.005, pan);
+    this.tone(1840, 1420, 0.11, 0.09 * gain, 'sine', 0.008, pan);
+    // Woven wood/charcoal burst + extinguishing fire whoosh
+    this.noiseVoice(0.18, 1650, 1.4, 0.26 * gain, 'bandpass', 1.05, pan);
+    this.noiseVoice(0.34, 480, 0.7, 0.24 * gain, 'lowpass', 0.85, pan);
+    // Delayed metallic bowl clatter when it hits the earthen floor (~0.36 s later)
+    this.tone(420, 290, 0.14, 0.13 * gain, 'triangle', 0.36, pan);
+    this.tone(680, 510, 0.10, 0.08 * gain, 'sine', 0.38, pan);
+    this.tone(360, 260, 0.09, 0.06 * gain, 'triangle', 0.54, pan);
+  }
+
   death(gainScale = 1, pan = 0): void {
     if (gainScale <= 0.015) return;
     this.tone(180, 60, 0.4, 0.16 * gainScale, 'triangle', 0, pan);

@@ -1,11 +1,42 @@
 /**
- * Procedural CanvasTexture factory — zero external asset URLs.
- * Weathered sandstone ashlar, red-clay brick, earthen floor, slab ceiling,
- * flame sprite, glow halo, bullet hole decal.
+ * Texture factory — Cycles-baked seamless sandstone PBR maps (embedded WebP data
+ * URLs, zero network 404s) + procedural brick, floor, ceiling, glow & decals.
  */
 import * as THREE from '../three';
+import {
+  WALL_SANDSTONE_ALBEDO_URL,
+  WALL_SANDSTONE_NORMAL_URL,
+  WALL_SANDSTONE_ORM_URL,
+} from '../assets/wall-sandstone-textures';
 
 const TAU = Math.PI * 2;
+
+function loadWebpIntoTexture(tex: THREE.Texture, dataUrl: string): void {
+  if (typeof Image === 'undefined') return;
+  const img = new Image();
+  img.decoding = 'async';
+  img.onload = () => {
+    tex.image = img;
+    tex.needsUpdate = true;
+  };
+  img.src = dataUrl;
+}
+
+function solidCanvasTexture(
+  r: number,
+  g: number,
+  b: number,
+  colorSpace: THREE.ColorSpace,
+): THREE.CanvasTexture {
+  const [c, ctx] = canvas(4);
+  ctx.fillStyle = `rgb(${r},${g},${b})`;
+  ctx.fillRect(0, 0, 4, 4);
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.colorSpace = colorSpace;
+  t.anisotropy = 8;
+  return t;
+}
 
 function canvas(size: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
   const c = document.createElement('canvas');
@@ -97,7 +128,23 @@ export function stoneTexture(size = 512): THREE.CanvasTexture {
   const t = new THREE.CanvasTexture(c);
   t.wrapS = t.wrapT = THREE.RepeatWrapping;
   t.colorSpace = THREE.SRGBColorSpace;
-  t.anisotropy = 4;
+  t.anisotropy = 8;
+  loadWebpIntoTexture(t, WALL_SANDSTONE_ALBEDO_URL);
+  return t;
+}
+
+export function stoneNormalTexture(): THREE.Texture {
+  // Neutral OpenGL tangent-space flat normal (128,128,255) until WebP decodes (~10 ms)
+  const t = solidCanvasTexture(128, 128, 255, THREE.NoColorSpace);
+  loadWebpIntoTexture(t, WALL_SANDSTONE_NORMAL_URL);
+  return t;
+}
+
+export function stoneOrmTexture(): THREE.Texture {
+  // R = AO (255), G = Roughness (235 -> ~0.92), B = 0 until WebP decodes
+  const t = solidCanvasTexture(255, 235, 0, THREE.NoColorSpace);
+  t.channel = 0;
+  loadWebpIntoTexture(t, WALL_SANDSTONE_ORM_URL);
   return t;
 }
 
@@ -345,7 +392,9 @@ export function muzzleTexture(size = 64): THREE.CanvasTexture {
 }
 
 export interface TextureSet {
-  stone: THREE.CanvasTexture;
+  stone: THREE.Texture;
+  stoneNormal: THREE.Texture;
+  stoneOrm: THREE.Texture;
   brick: THREE.CanvasTexture;
   floor: THREE.CanvasTexture;
   ceiling: THREE.CanvasTexture;
@@ -358,6 +407,8 @@ export interface TextureSet {
 export function buildTextures(): TextureSet {
   return {
     stone: stoneTexture(),
+    stoneNormal: stoneNormalTexture(),
+    stoneOrm: stoneOrmTexture(),
     brick: brickTexture(),
     floor: floorTexture(),
     ceiling: ceilingTexture(),

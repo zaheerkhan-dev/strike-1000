@@ -783,6 +783,14 @@ export class GameEngine {
       }
     }
 
+    // Check intact wall braziers closer than the wall and any living bot
+    const brazierHit = this.staticScene.raycastBrazier(ox, oy, oz, dx, dy, dz, bestT);
+    if (brazierHit) {
+      bestT = brazierHit.t;
+      bestBot = null;
+      bestZone = NO_HIT;
+    }
+
     const hx = ox + dx * bestT;
     const hy = oy + dy * bestT;
     const hz = oz + dz * bestT;
@@ -808,7 +816,13 @@ export class GameEngine {
       brassPower,
     );
 
-    if (bestBot && bestZone >= 0) {
+    if (brazierHit) {
+      if (this.staticScene.destroyBrazier(brazierHit.index, dx, dy, dz)) {
+        this.effects.spawnImpact(hx, hy, hz, -dx, -dy, -dz, 'stone');
+        const sp = this.spatialOf(hx, hz);
+        this.sound.brazierDestroy(sp.dist, sp.pan);
+      }
+    } else if (bestBot && bestZone >= 0) {
       const zoneMult =
         bestZone === ZONE_HEAD ? spec.headMult : bestZone === ZONE_LEGS ? spec.legMult : 1;
       const dmg = spec.damage * zoneMult * Math.pow(spec.rangeModifier, bestT / 12.5);
@@ -1099,8 +1113,22 @@ export class GameEngine {
     }
     this.effects.spawnTracer(ox, oy, oz, tx, ty, tz, spec.tracerColor);
     if (hitWorld) {
-      this.effects.spawnImpact(tx, ty, tz, nx, ny, nz, 'stone');
-      this.effects.spawnDecal(tx, ty, tz, nx, ny, nz);
+      const bdx = tx - ox;
+      const bdy = ty - oy;
+      const bdz = tz - oz;
+      const blen = Math.hypot(bdx, bdy, bdz);
+      const bHit =
+        blen > 0.2
+          ? this.staticScene.raycastBrazier(ox, oy, oz, bdx / blen, bdy / blen, bdz / blen, blen)
+          : null;
+      if (bHit && this.staticScene.destroyBrazier(bHit.index, bdx / blen, bdy / blen, bdz / blen)) {
+        this.effects.spawnImpact(bHit.x, bHit.y, bHit.z, -bdx / blen, -bdy / blen, -bdz / blen, 'stone');
+        const bsp = this.spatialOf(bHit.x, bHit.z);
+        this.sound.brazierDestroy(bsp.dist, bsp.pan);
+      } else {
+        this.effects.spawnImpact(tx, ty, tz, nx, ny, nz, 'stone');
+        this.effects.spawnDecal(tx, ty, tz, nx, ny, nz);
+      }
     }
     const sp = this.spatialOf(ox, oz);
     this.sound.shotAt(bot.weapon, false, sp.dist, sp.pan);
@@ -1311,6 +1339,7 @@ export class GameEngine {
     this.damageArcs.length = 0;
     this.hurtLog.clear();
     this.effects.reset();
+    this.staticScene.reset();
     const ffa = this.settings.mode === 'FFA';
     const ffaSlots = this.shuffleIndices(ALL_SPAWNS.length, 0);
     const ctSlots = this.shuffleIndices(CT_SPAWNS.length, 0);
@@ -1620,7 +1649,7 @@ export class GameEngine {
       });
     }
 
-    this.staticScene.update(this.time);
+    this.staticScene.update(this.time, dt);
     this.effects.update(dt);
 
     this.renderer.clear();
@@ -1742,6 +1771,7 @@ export class GameEngine {
     this.spottedUntil.clear();
     this.resetWeapons();
     this.effects.reset();
+    this.staticScene.reset();
     this.spawnPlayer(true);
     this.buildBots();
     this.viewmodel.setWeapon(this.weaponId, this.silenced);
@@ -1801,6 +1831,8 @@ export class GameEngine {
       this.spottedUntil.clear();
       this.killfeed.length = 0;
       this.resetWeapons();
+      this.effects.reset();
+      this.staticScene.reset();
       this.spawnPlayer(true);
       this.buildBots();
       this.viewmodel.setWeapon(this.weaponId, this.silenced);
