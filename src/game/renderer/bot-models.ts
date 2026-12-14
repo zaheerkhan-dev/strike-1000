@@ -953,8 +953,48 @@ export class BotModel {
     this.torso.add(this.flash);
   }
 
+  /**
+   * Authored joint offsets, captured once from the freshly built rig.
+   *
+   * `apply` writes only *rotations* on the limb joints, so their positions are
+   * written exclusively by the ragdoll bridge. Nothing used to put them back:
+   * after a bot's first death its arms, shins and feet stayed displaced by the
+   * solver for the rest of the match, and the *next* death then measured bone
+   * lengths off that wreckage. That is the corruption — limbs in impossible
+   * places, and a corpse that jitters because its constraints were built from
+   * garbage it could never satisfy.
+   */
+  private rigBase: { n: THREE.Object3D; x: number; y: number; z: number }[] | null = null;
+
+  private captureRigBase(): void {
+    const nodes: THREE.Object3D[] = [
+      this.hips,
+      this.spine,
+      this.torso,
+      this.head,
+      this.armL,
+      this.armR,
+      this.foreL,
+      this.foreR,
+      this.thighL,
+      this.thighR,
+      this.shinL,
+      this.shinR,
+      this.footL,
+      this.footR,
+      this.gun,
+    ];
+    this.rigBase = nodes.map((n) => ({
+      n,
+      x: n.position.x,
+      y: n.position.y,
+      z: n.position.z,
+    }));
+  }
+
   /** Update pose from simulation state. */
   apply(p: BotPose): void {
+    if (this.rigBase === null) this.captureRigBase();
     this.group.position.set(p.x, 0, p.z);
     this.root.rotation.y = p.yaw;
 
@@ -1300,16 +1340,24 @@ export class BotModel {
     const lat = (sd - 0.5) * 1.6;
     const sx = fx - fz * lat;
     const sz = fz + fx * lat;
-    const push = (headshot ? 2.3 : 1.25) * (0.85 + sd * 0.3);
+    /* Small on purpose. The round carries ~5.7 kg·m/s, which against 78 kg is
+       0.073 m/s — what actually brings a body down is that its muscles stop
+       holding it up, not the bullet pushing it. So the impulse only has to break
+       the balance and pick a direction; gravity does the rest.
+       The old values were 1.25–2.3 m/s on the chest and 1.5× that on the head,
+       up to 36× and 54× physical. The head outran the chest by more than a metre
+       per second, which on a 0.27 m neck meant the skull was dragged through the
+       torso every substep — the inverted, twisted corpse in the report. */
+    const push = (headshot ? 0.5 : 0.34) * (0.85 + sd * 0.3);
 
-    this.rag.kick(RG_CHEST, sx * push, 0.15, sz * push);
-    this.rag.kick(RG_HEAD, sx * push * 1.5, 0.35, sz * push * 1.5);
+    this.rag.kick(RG_CHEST, sx * push, 0.05, sz * push);
+    this.rag.kick(RG_HEAD, sx * push * 1.25, 0.1, sz * push * 1.25);
     /* The pelvis is driven *down*, not along the shot: postural tone fails
        first and the legs give way, which is what makes a body drop instead of
        being shoved. */
-    this.rag.kick(RG_PELVIS, sx * push * 0.35, -0.75, sz * push * 0.35);
-    this.rag.kick(RG_KNEE_L, 0, -0.35, 0);
-    this.rag.kick(RG_KNEE_R, 0, -0.35, 0);
+    this.rag.kick(RG_PELVIS, sx * push * 0.4, -0.45, sz * push * 0.4);
+    this.rag.kick(RG_KNEE_L, 0, -0.2, 0);
+    this.rag.kick(RG_KNEE_R, 0, -0.2, 0);
 
     /* ---- nearby geometry --------------------------------------------- */
     /* Filtered once here rather than tested every substep: a corpse only ever
@@ -1574,6 +1622,17 @@ export class BotModel {
     this.shadow.position.set(0, 0.015, 0);
     this.shadow.scale.set(1, 1, 1);
     this.shadow.visible = true;
+
+    /* Every joint offset the solver may have written, back to the authored rig.
+       Without this a revived bot kept its corpse's arm, shin and foot offsets —
+       detached limbs that the living pose could never correct, because it only
+       ever writes rotations. */
+    if (this.rigBase !== null) {
+      for (let i = 0; i < this.rigBase.length; i++) {
+        const b = this.rigBase[i];
+        b.n.position.set(b.x, b.y, b.z);
+      }
+    }
   }
 
   /** Geometries and materials are shared per team — detach only. */

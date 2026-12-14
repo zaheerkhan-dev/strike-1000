@@ -61,7 +61,10 @@ const AIR_DAMP = 0.995;
 /** Fraction of horizontal motion destroyed per substep while touching floor. */
 const FLOOR_FRICTION = 0.52;
 const ITERATIONS = 8;
-const MAX_SUBSTEPS = 8;
+/** 24 substeps is 200 ms of simulated time per frame. At 8 (66 ms) any frame
+ *  slower than ~15 fps hit the cap and the leftover time was thrown away, so a
+ *  corpse ran in slow motion and then jumped when the frame rate recovered. */
+const MAX_SUBSTEPS = 24;
 /** Hard velocity ceiling per substep, so a bad constraint cannot explode the sim. */
 const MAX_STEP = 0.15;
 /** Below this per-substep displacement the body counts as still. */
@@ -210,6 +213,8 @@ export class Ragdoll {
 
   private accum = 0;
   private still = 0;
+  /** Simulated seconds since this death began — the settle cap reads it. */
+  private age = 0;
   settled = false;
 
   /** True once `seed` has run for the current death. */
@@ -246,6 +251,10 @@ export class Ragdoll {
     const fz = ux * ry - uy * rx;
 
     for (const h of this.hinges) {
+      /* Reset first. The `continue` below used to leave `sign` at whatever the
+         *previous* death calibrated, so a degenerate limb inherited a stale
+         direction across deaths. */
+      h.sign = 1;
       const px = this.x[h.c] - this.x[h.a];
       const py = this.y[h.c] - this.y[h.a];
       const pz = this.z[h.c] - this.z[h.a];
@@ -264,6 +273,7 @@ export class Ragdoll {
 
     this.accum = 0;
     this.still = 0;
+    this.age = 0;
     this.settled = false;
     this.ready = true;
   }
@@ -291,12 +301,14 @@ export class Ragdoll {
       this.accum -= STEP;
       n++;
     }
-    if (n === MAX_SUBSTEPS) this.accum = 0;
+    /* Clamp the backlog, never discard it. Keeping the remainder is what makes
+       the motion smooth across a slow frame; the ceiling only exists so a
+       pathological `dt` cannot spiral. */
+    if (this.accum > STEP * MAX_SUBSTEPS) this.accum = STEP * MAX_SUBSTEPS;
   }
 
   private substep(solids: readonly AABB[]): void {
     /* ---- integrate --------------------------------------------------- */
-    let motion = 0;
     for (let i = 0; i < RG_COUNT; i++) {
       let vx = (this.x[i] - this.ox[i]) * AIR_DAMP;
       let vy = (this.y[i] - this.oy[i]) * AIR_DAMP;
@@ -314,8 +326,6 @@ export class Ragdoll {
       this.x[i] += vx;
       this.y[i] += vy - GRAVITY * STEP * STEP;
       this.z[i] += vz;
-      const m = Math.abs(vx) + Math.abs(vy) + Math.abs(vz);
-      if (m > motion) motion = m;
     }
 
     /* ---- constraints -------------------------------------------------- */
@@ -336,11 +346,28 @@ export class Ragdoll {
     }
 
     /* ---- sleep -------------------------------------------------------- */
-    if (motion < SLEEP_EPS) {
+    /* Measured *after* the constraints, from the final position against the
+       position at the start of the substep. The old test sampled velocity on the
+       way in, before any constraint ran, so a limb thrashing against a limit was
+       invisible to it — and a corpse that never sleeps is a corpse that never
+       stops moving. */
+    let drift = 0;
+    for (let i = 0; i < RG_COUNT; i++) {
+      const d =
+        Math.abs(this.x[i] - this.ox[i]) +
+        Math.abs(this.y[i] - this.oy[i]) +
+        Math.abs(this.z[i] - this.oz[i]);
+      if (d > drift) drift = d;
+    }
+    this.age += STEP;
+    if (drift < SLEEP_EPS) {
       if (++this.still > SLEEP_FRAMES) this.settled = true;
     } else {
       this.still = 0;
     }
+    /* Hard cap. A body still moving after nine seconds is stuck in a constraint
+       loop, not settling; stop paying for it. */
+    if (this.age > 9) this.settled = true;
   }
 
   private solveBone(b: Bone): void {
@@ -418,10 +445,17 @@ export class Ragdoll {
     const my = by - ay * t;
     const mz = bz - az * t;
     const dot = mx * fx + my * fy + mz * fz;
-    if (dot >= 0) return;
+    /* Deadzone. A nearly straight limb puts the joint within a few tenths of a
+       millimetre of the line, and without this the test flips side on numerical
+       noise every substep — a limb twitching back and forth forever, which is
+       the "dancing" corpse. */
+    if (dot >= -1e-4) return;
 
-    /* Mirror across the line, halved so eight iterations converge without
-       oscillating. */
+    /* Mirror the perpendicular component across the a→c line.
+       This preserves both incident bone lengths *exactly* — |ax·t ± m|² is
+       |ax·t|² + |m|² either way — so it never fights the bone pass and does not
+       need relaxing. What it cannot fix is a joint whose allowed side is itself
+       unstable, which is why the sign above is calibrated once at seed. */
     this.x[h.b] = this.x[h.a] + ax * t - mx;
     this.y[h.b] = this.y[h.a] + ay * t - my;
     this.z[h.b] = this.z[h.a] + az * t - mz;
