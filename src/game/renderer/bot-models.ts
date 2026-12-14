@@ -1,33 +1,20 @@
 /**
- * Articulated low-poly CT / T combatants.
+ * Articulated tactical CT / T combatants.
  *
- * Silhouettes are built from tapered cylinders, spheres and capsules — no raw
- * boxes — then merged into one vertex-coloured buffer per animated segment.
- * Segment geometries are cached per team, so a 12-bot match costs 17 geometry
- * builds and ~14 draw calls per bot. Proportions match the hitboxes in
- * ballistics.ts: 1.78 m tall, head from ~1.52, torso 0.89–1.53, legs below.
- *
- * Both arms are split at the elbow and posed by **two-bone IK** rather than
- * fixed Euler angles. That is not a flourish: the segments are now sized from
- * real anatomy (0.30 upper + 0.25 forearm + 0.075 wrist→grip = 0.625 m, against
- * 0.78 m shoulder-to-fingertip for a 1.78 m male), which is longer than the
- * shoulder→weapon distance of 0.43 m. A hand-authored pose would have to be
- * re-tuned by hand every time a length changed; the solver lands the grip on the
- * weapon for any segment length and pushes the elbow toward a pole vector so it
- * hangs down-and-out instead of folding through the ribcage.
- *
- * Each hand is a palm with four two-segment fingers and an opposed thumb curled
- * around the grip. The previous rig terminated the forearm in a 0.076 m cube —
- * a fist-sized block with no fingers and no wrist taper, which read as a stump
- * at close range and as a doll at distance.
- *
- * `mergeGeometries` in scene-builder only copies position/normal/uv, so this
- * module carries its own colour-aware merge.
+ * Sculpted multi-ring organic body segments with baked ambient occlusion,
+ * procedural ripstop fabric + bump textures, distinct CT (SWAT FAST helmet,
+ * Peltor comms, curved ballistic visor, plate carrier, radio antenna) and T
+ * (wrapped desert shemagh, balaclava, amber ballistic shades, desert combat
+ * jacket, tactical chest rig, crimson armband) silhouettes, per-weapon 3rd-
+ * person rifles, real-time 2-bone arm IK, directional locomotion, cover-matched
+ * tactical crouching, hit flinch, reload motion, and stable 15-particle Verlet
+ * ragdoll deaths.
  */
 import * as THREE from '../three';
-import { TEAM_CT_COLOR, TEAM_T_COLOR } from '../constants';
 import { SOLIDS } from '../map/map-1000';
-import type { AABB, Team } from '../types';
+import type { AABB, Team, WeaponId } from '../types';
+import { disposeBotTextures, getBotTextures } from './bot-textures';
+import { disposeBotWeapons, getBotWeapon, type BotWeaponSpec } from './bot-weapons';
 import {
   Ragdoll,
   RG_CHEST,
@@ -43,78 +30,92 @@ import {
   RG_KNEE_L,
   RG_KNEE_R,
   RG_PELVIS,
+  RG_RAD,
   RG_SHOULDER_L,
   RG_SHOULDER_R,
-  RG_TOE_L,
-  RG_TOE_R,
 } from './ragdoll';
 
 /* ----------------------------------------------------------- dimensions */
 
 const HIP_Y = 0.9;
-const KNEE_DROP = 0.42;
+const HIP_X = 0.1;
+const THIGH_LEN = 0.42;
 const SHIN_LEN = 0.4;
-const HEAD_Y = 0.725;
+/** Ankle joint height above sole: 0.90 − 0.42 − 0.40 = 0.08 → sole rests on y=0. */
+const ANKLE_Y = HIP_Y - THIGH_LEN - SHIN_LEN;
+const HEEL_Z = 0.068;
+const TOE_Z = -0.188;
 
-/**
- * Ankle joint height above the sole, derived so the rest pose lands exactly on
- * HIP_Y: hip − thigh − shin = 0.9 − 0.42 − 0.40 = 0.08. The sole therefore sits
- * at world y = 0 when the legs are straight, which is what lets the hip height
- * be *solved* from the legs instead of guessed.
- */
-const ANKLE_Y = HIP_Y - KNEE_DROP - SHIN_LEN;
-/** Heel and toe extent from the ankle joint, in the foot's own frame. */
-const HEEL_Z = 0.065;
-const TOE_Z = -0.19;
+/** Spine hierarchy: waist sits 0.14 above pelvis, thorax 0.15 above waist. */
+const SPINE_Y = 0.14;
+const TORSO_Y = 0.15;
+const SHOULDER_X = 0.21;
+const SHOULDER_Y = 0.265;
+const HEAD_Y = 0.415;
+
+/** Realistic athletic arm segments for a 1.78 m operator. */
+const UPPER_LEN = 0.295;
+const FORE_LEN = 0.255;
+const HAND_GRIP = 0.055;
+
+/** Right-shouldered rifle grip anchor in torso space (stock seats cleanly into shoulder pocket). */
+const GUN_X = 0.072;
+const GUN_Y = 0.162;
+const GUN_Z = -0.17;
+
 const TAU = Math.PI * 2;
-/**
- * Fraction of the gait cycle spent in stance. Human walking is ~0.62; the
- * faster the gait, the shorter the stance and the longer the airborne phase.
- */
 const STANCE_DUTY = 0.58;
-const SHOULDER_X = 0.205;
-const SHOULDER_Y = 0.545;
-const HIP_X = 0.105;
-/**
- * Rifle grip position in the torso frame. `GUN_Z` is chosen so the stock butt
- * (which sits +0.28 behind the grip in gun space) lands on the shoulder plane at
- * z ≈ 0 — a shouldered rifle, not one held out at arm's length. Pulling it from
- * -0.34 to -0.26 also folds the elbows more, which is what stops the arms
- * reading as a pair of straight planks.
- */
-const GUN_X = 0.02;
-const GUN_Y = 0.42;
-const GUN_Z = -0.26;
-
-/**
- * Arm segments, sized from a 1.78 m human: upper arm 0.30, forearm 0.25, and
- * 0.075 from the wrist to the weapon centreline where the palm wraps the grip.
- */
-const UPPER_LEN = 0.30;
-const FORE_LEN = 0.25;
-const HAND_GRIP = 0.075;
-
-/** The support hand rides the handguard, forward of and below the firing grip. */
-const SUPPORT_Y = GUN_Y - 0.02;
-const SUPPORT_Z = GUN_Z - 0.16;
 
 /* -------------------------------------------------------------- palette */
 
-const SKIN = 0xb08868;
-const GLOVE = 0x1a1815;
-const DARK = 0x15130f;
-const METAL = 0x2b2825;
-const GLASS = 0x0f1418;
-const WOOD = 0x5a3a22;
+interface TeamPalette {
+  jacket: number;
+  pants: number;
+  vest: number;
+  webbing: number;
+  pouches: number;
+  accent: number;
+  helmet: number;
+  mask: number;
+  boot: number;
+  glove: number;
+  lens: number;
+  skin: number;
+}
 
-/**
- * Lighten (`amt` > 0) or darken (`amt` < 0) a packed RGB colour.
- *
- * Garments need panel-to-panel variation to read as cut cloth rather than as a
- * single extruded tube. Because the renderer is vertex-coloured with no texture
- * stage, the only way to express a seam, a gusset or a webbing strap is a
- * different shade on a different piece of geometry.
- */
+const CT_PALETTE: TeamPalette = {
+  jacket: 0x3b5c82, // High-contrast tactical slate navy
+  pants: 0x2c4159, // Darker urban navy BDU trousers
+  vest: 0x1e2631, // Matte charcoal ballistic Kevlar
+  webbing: 0x141920,
+  pouches: 0x242c37,
+  accent: 0x6ba6de, // Crisp tactical steel-blue IFF patch / stripe
+  helmet: 0x263140, // Slate-charcoal FAST shell
+  mask: 0x1a1e24,
+  boot: 0x191a1c,
+  glove: 0x1e2024,
+  lens: 0x346ca6, // Tinted ballistic visor blue sheen
+  skin: 0xc29572,
+};
+
+const T_PALETTE: TeamPalette = {
+  jacket: 0xb69866, // Distinct warm desert sand / khaki combat shirt
+  pants: 0x4b4639, // Weathered dark olive-charcoal cargo trousers
+  vest: 0x31281f, // Rugged dark brown tactical chest rig
+  webbing: 0x221b15,
+  pouches: 0x4a3d2d,
+  accent: 0xb43f29, // Iconic crimson-rust tactical armband / shemagh trim
+  helmet: 0x9c8258, // Desert shemagh headwrap base
+  mask: 0x201d1a,
+  boot: 0x5c4932, // Tan desert combat boots
+  glove: 0x25211c,
+  lens: 0x5c3a18, // Warm amber-smoke tactical shades
+  skin: 0xbe8f6a,
+};
+
+const METAL = 0x454a50;
+const DARK_METAL = 0x24272b;
+
 function shade(hex: number, amt: number): number {
   const r = Math.max(0, Math.min(255, Math.round(((hex >> 16) & 255) * (1 + amt))));
   const g = Math.max(0, Math.min(255, Math.round(((hex >> 8) & 255) * (1 + amt))));
@@ -124,110 +125,293 @@ function shade(hex: number, amt: number): number {
 
 /* ------------------------------------------------------------ materials */
 
-/**
- * Cloth. The previous rig drew the chest with `gearMat` at metalness 0.45 and
- * roughness 0.46, so a fabric plate carrier rendered as polished plastic — the
- * single largest contributor to "they are not wearing clothes". Real cordura is
- * rough and completely dielectric, so metalness is zero and roughness sits high.
- */
-const bodyMat = new THREE.MeshStandardMaterial({
-  vertexColors: true,
-  roughness: 0.94,
-  metalness: 0.0,
-});
-
-/** Hard kit: helmet shell, rifle, buckles. A little sheen, still not chrome. */
-const gearMat = new THREE.MeshStandardMaterial({
-  vertexColors: true,
-  roughness: 0.56,
-  metalness: 0.16,
-});
-
-const shadowMat = new THREE.MeshBasicMaterial({
-  color: 0x000000,
-  transparent: true,
-  opacity: 0.32,
-  depthWrite: false,
-});
-
-/**
- * Soft radial falloff. A solid additive quad reads as a hard white card when a
- * bot is close to the camera, which is exactly what a bare PlaneGeometry did.
- */
-function makeFlashTexture(): THREE.Texture {
-  const size = 64;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d');
-  if (ctx) {
-    const g = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
-    g.addColorStop(0, 'rgba(255,246,220,1)');
-    g.addColorStop(0.38, 'rgba(255,192,112,0.72)');
-    g.addColorStop(1, 'rgba(255,140,50,0)');
-    ctx.fillStyle = g;
-    ctx.fillRect(0, 0, size, size);
-  }
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
+interface TeamMaterials {
+  cloth: THREE.MeshStandardMaterial;
+  gear: THREE.MeshStandardMaterial;
+  skin: THREE.MeshStandardMaterial;
+  lens: THREE.MeshStandardMaterial;
 }
 
-const flashTex = makeFlashTexture();
+let sharedMats: Record<Team, TeamMaterials> | null = null;
+let weaponMat: THREE.MeshStandardMaterial | null = null;
+let shadowMat: THREE.MeshBasicMaterial | null = null;
+let shadowGeo: THREE.PlaneGeometry | null = null;
+let flashGeo: THREE.BufferGeometry | null = null;
 
-const flashMat = new THREE.MeshBasicMaterial({
-  map: flashTex,
-  transparent: true,
-  opacity: 0.9,
-  blending: THREE.AdditiveBlending,
-  depthWrite: false,
-});
+function ensureMaterials(): {
+  teams: Record<Team, TeamMaterials>;
+  weapon: THREE.MeshStandardMaterial;
+  shadowMat: THREE.MeshBasicMaterial;
+  shadowGeo: THREE.PlaneGeometry;
+  flashGeo: THREE.BufferGeometry;
+} {
+  if (!sharedMats) {
+    const tex = getBotTextures();
+    const makeTeam = (team: Team): TeamMaterials => ({
+      cloth: new THREE.MeshStandardMaterial({
+        vertexColors: true,
+        map: team === 'CT' ? tex.clothCT : tex.clothT,
+        bumpMap: tex.clothBump,
+        bumpScale: 0.012,
+        roughness: 0.88,
+        metalness: 0.0,
+        // Gentle ambient lift keeps silhouette details readable in dark arena corners
+        emissive: new THREE.Color(team === 'CT' ? 0x101824 : 0x1d160e),
+        emissiveIntensity: 0.32,
+      }),
+      gear: new THREE.MeshStandardMaterial({
+        vertexColors: true,
+        roughness: 0.48,
+        metalness: 0.24,
+        emissive: new THREE.Color(0x0c0b0a),
+        emissiveIntensity: 0.22,
+      }),
+      skin: new THREE.MeshStandardMaterial({
+        vertexColors: true,
+        roughness: 0.74,
+        metalness: 0.0,
+        emissive: new THREE.Color(0x1f140d),
+        emissiveIntensity: 0.22,
+      }),
+      lens: new THREE.MeshStandardMaterial({
+        vertexColors: true,
+        roughness: 0.14,
+        metalness: 0.42,
+        emissive: new THREE.Color(team === 'CT' ? 0x163858 : 0x2c1b09),
+        emissiveIntensity: 0.65,
+      }),
+    });
 
-const shadowGeo = new THREE.CircleGeometry(0.38, 14);
-const flashGeo = new THREE.PlaneGeometry(0.34, 0.34);
+    sharedMats = { CT: makeTeam('CT'), T: makeTeam('T') };
+
+    weaponMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.46,
+      metalness: 0.34,
+      emissive: new THREE.Color(0x100e0c),
+      emissiveIntensity: 0.22,
+    });
+
+    shadowMat = new THREE.MeshBasicMaterial({
+      map: tex.shadow,
+      transparent: true,
+      opacity: 0.92,
+      depthWrite: false,
+    });
+
+    shadowGeo = new THREE.PlaneGeometry(0.92, 0.92);
+
+    // Crossed 3-plane star flash so gunshots read cleanly from front, side, and 3/4 angles
+    const p1 = new THREE.PlaneGeometry(0.32, 0.32);
+    const p2 = new THREE.PlaneGeometry(0.32, 0.32);
+    p2.rotateY(Math.PI / 2);
+    const p3 = new THREE.PlaneGeometry(0.32, 0.32);
+    p3.rotateX(Math.PI / 2);
+    flashGeo = mergeUntinted([p1, p2, p3]);
+  }
+
+  return {
+    teams: sharedMats,
+    weapon: weaponMat!,
+    shadowMat: shadowMat!,
+    shadowGeo: shadowGeo!,
+    flashGeo: flashGeo!,
+  };
+}
 
 /* ------------------------------------------------------- geometry utils */
 
 interface Part {
   geo: THREE.BufferGeometry;
   color: number;
+  /** Optional vertex AO brightness multiplier (default 1). */
+  ao?: number;
 }
 
-/** Flat per-vertex colour. `THREE.Color` converts sRGB→linear for us. */
-function paint(geo: THREE.BufferGeometry, color: number): void {
-  const c = new THREE.Color(color);
-  const n = geo.attributes.position.count;
-  const arr = new Float32Array(n * 3);
-  for (let i = 0; i < n; i++) {
-    arr[i * 3] = c.r;
-    arr[i * 3 + 1] = c.g;
-    arr[i * 3 + 2] = c.b;
+interface TubeRing {
+  y: number;
+  rx: number;
+  rz: number;
+  ox?: number;
+  oz?: number;
+  /** Per-ring ambient occlusion multiplier (0.65–1.08). */
+  ao?: number;
+}
+
+/**
+ * Multi-ring sculpted organic limb / torso segment with **smooth analytical
+ * vertex normals** (zero flat polygonal faceting), clean cylindrical UVs, and
+ * baked vertical ambient occlusion.
+ */
+function sculptTube(
+  rings: readonly TubeRing[],
+  radialSegs: number,
+  color: number,
+  capTop = true,
+  capBot = true,
+): THREE.BufferGeometry {
+  const pos: number[] = [];
+  const nor: number[] = [];
+  const uv: number[] = [];
+  const col: number[] = [];
+  const baseC = new THREE.Color(color);
+  const rc = new THREE.Color();
+
+  const nRings = rings.length;
+  const yMin = rings[0].y;
+  const ySpan = Math.max(1e-4, rings[nRings - 1].y - yMin);
+
+  const ringPt = (ri: number, si: number): [number, number, number] => {
+    const r = rings[ri];
+    const ang = (si / radialSegs) * TAU;
+    return [
+      (r.ox ?? 0) + Math.cos(ang) * r.rx,
+      r.y,
+      (r.oz ?? 0) + Math.sin(ang) * r.rz,
+    ];
+  };
+
+  /** Smooth analytical outward surface normal at ring `ri`, sector `si`. */
+  const ringNor = (ri: number, si: number): [number, number, number] => {
+    const r = rings[ri];
+    const rPrev = rings[Math.max(0, ri - 1)];
+    const rNext = rings[Math.min(nRings - 1, ri + 1)];
+    const ang = (si / radialSegs) * TAU;
+    const ca = Math.cos(ang);
+    const sa = Math.sin(ang);
+
+    // Circumferential tangent dP/dθ
+    const tx = -sa * r.rx;
+    const tz = ca * r.rz;
+    // Vertical tangent dP/dy across neighbouring rings
+    const dy = Math.max(1e-4, rNext.y - rPrev.y);
+    const vx = ((rNext.ox ?? 0) - (rPrev.ox ?? 0) + (rNext.rx - rPrev.rx) * ca) / dy;
+    const vz = ((rNext.oz ?? 0) - (rPrev.oz ?? 0) + (rNext.rz - rPrev.rz) * sa) / dy;
+
+    // Outward normal = (vx, 1, vz) × (tx, 0, tz) -> verify at ca=1, sa=0, vx=vz=0: (0,1,0)×(0,0,rz) = (+rz, 0, 0) ✓
+    let nx = tz;
+    let ny = vz * tx - vx * tz;
+    let nz = -tx;
+    const l = Math.hypot(nx, ny, nz) || 1;
+    nx /= l;
+    ny /= l;
+    nz /= l;
+    return [nx, ny, nz];
+  };
+
+  const pushTri = (
+    a: [number, number, number],
+    na: [number, number, number],
+    ua: [number, number],
+    aoA: number,
+    b: [number, number, number],
+    nb: [number, number, number],
+    ub: [number, number],
+    aoB: number,
+    c: [number, number, number],
+    nc: [number, number, number],
+    uc: [number, number],
+    aoC: number,
+  ): void => {
+    pos.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
+    nor.push(na[0], na[1], na[2], nb[0], nb[1], nb[2], nc[0], nc[1], nc[2]);
+    uv.push(ua[0], ua[1], ub[0], ub[1], uc[0], uc[1]);
+    rc.copy(baseC).multiplyScalar(aoA);
+    col.push(rc.r, rc.g, rc.b);
+    rc.copy(baseC).multiplyScalar(aoB);
+    col.push(rc.r, rc.g, rc.b);
+    rc.copy(baseC).multiplyScalar(aoC);
+    col.push(rc.r, rc.g, rc.b);
+  };
+
+  for (let ri = 0; ri < nRings - 1; ri++) {
+    const r0 = rings[ri];
+    const r1 = rings[ri + 1];
+    const v0 = (r0.y - yMin) / ySpan;
+    const v1 = (r1.y - yMin) / ySpan;
+    const ao0 = r0.ao ?? 1;
+    const ao1 = r1.ao ?? 1;
+
+    for (let si = 0; si < radialSegs; si++) {
+      const sNext = (si + 1) % radialSegs;
+      const u0 = si / radialSegs;
+      const u1 = (si + 1) / radialSegs;
+
+      const p00 = ringPt(ri, si);
+      const p10 = ringPt(ri, sNext);
+      const p01 = ringPt(ri + 1, si);
+      const p11 = ringPt(ri + 1, sNext);
+
+      const n00 = ringNor(ri, si);
+      const n10 = ringNor(ri, sNext);
+      const n01 = ringNor(ri + 1, si);
+      const n11 = ringNor(ri + 1, sNext);
+
+      pushTri(p00, n00, [u0, v0], ao0, p01, n01, [u0, v1], ao1, p11, n11, [u1, v1], ao1);
+      pushTri(p00, n00, [u0, v0], ao0, p11, n11, [u1, v1], ao1, p10, n10, [u1, v0], ao0);
+    }
   }
-  geo.setAttribute('color', new THREE.BufferAttribute(arr, 3));
+
+  const downN: [number, number, number] = [0, -1, 0];
+  const upN: [number, number, number] = [0, 1, 0];
+
+  if (capBot) {
+    const r = rings[0];
+    const center: [number, number, number] = [r.ox ?? 0, r.y, r.oz ?? 0];
+    const ao = (r.ao ?? 1) * 0.85;
+    for (let si = 0; si < radialSegs; si++) {
+      const p0 = ringPt(0, si);
+      const p1 = ringPt(0, (si + 1) % radialSegs);
+      pushTri(center, downN, [0.5, 0.5], ao, p0, downN, [0, 0], ao, p1, downN, [1, 0], ao);
+    }
+  }
+  if (capTop) {
+    const r = rings[nRings - 1];
+    const center: [number, number, number] = [r.ox ?? 0, r.y, r.oz ?? 0];
+    const ao = r.ao ?? 1;
+    for (let si = 0; si < radialSegs; si++) {
+      const p0 = ringPt(nRings - 1, si);
+      const p1 = ringPt(nRings - 1, (si + 1) % radialSegs);
+      pushTri(center, upN, [0.5, 0.5], ao, p1, upN, [1, 1], ao, p0, upN, [0, 1], ao);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  return geo;
 }
 
-/** Merge parts into one non-indexed vertex-coloured buffer. Disposes inputs. */
+/** Merge geometries preserving existing vertex colours or applying a solid colour. */
 function mergeParts(parts: Part[]): THREE.BufferGeometry {
   const pos: number[] = [];
   const nor: number[] = [];
   const uv: number[] = [];
   const col: number[] = [];
+  const baseC = new THREE.Color();
 
-  for (const { geo, color } of parts) {
+  for (const { geo, color, ao = 1 } of parts) {
     const g = geo.index ? geo.toNonIndexed() : geo;
     if (g !== geo) geo.dispose();
-    paint(g, color);
 
     const p = g.attributes.position as THREE.BufferAttribute;
+    if (!g.attributes.normal) g.computeVertexNormals();
     const n = g.attributes.normal as THREE.BufferAttribute;
     const t = g.attributes.uv as THREE.BufferAttribute | undefined;
-    const c = g.attributes.color as THREE.BufferAttribute;
+    const existingCol = g.attributes.color as THREE.BufferAttribute | undefined;
+    baseC.setHex(color).multiplyScalar(ao);
 
     for (let i = 0; i < p.count; i++) {
       pos.push(p.getX(i), p.getY(i), p.getZ(i));
       nor.push(n.getX(i), n.getY(i), n.getZ(i));
       uv.push(t ? t.getX(i) : 0, t ? t.getY(i) : 0);
-      col.push(c.getX(i), c.getY(i), c.getZ(i));
+      if (existingCol) {
+        col.push(existingCol.getX(i) * ao, existingCol.getY(i) * ao, existingCol.getZ(i) * ao);
+      } else {
+        col.push(baseC.r, baseC.g, baseC.b);
+      }
     }
     g.dispose();
   }
@@ -242,11 +426,28 @@ function mergeParts(parts: Part[]): THREE.BufferGeometry {
   return out;
 }
 
-/** Tapered cylinder, optionally squashed on Z to read as an ellipse. */
-function limb(rTop: number, rBot: number, len: number, radial = 10, zSquash = 1): THREE.BufferGeometry {
-  const g = new THREE.CylinderGeometry(rTop, rBot, len, radial, 1);
-  if (zSquash !== 1) g.scale(1, 1, zSquash);
-  return g;
+function mergeUntinted(geos: THREE.BufferGeometry[]): THREE.BufferGeometry {
+  const pos: number[] = [];
+  const nor: number[] = [];
+  const uv: number[] = [];
+  for (const geo of geos) {
+    const g = geo.index ? geo.toNonIndexed() : geo;
+    if (g !== geo) geo.dispose();
+    const p = g.attributes.position as THREE.BufferAttribute;
+    const n = g.attributes.normal as THREE.BufferAttribute;
+    const t = g.attributes.uv as THREE.BufferAttribute;
+    for (let i = 0; i < p.count; i++) {
+      pos.push(p.getX(i), p.getY(i), p.getZ(i));
+      nor.push(n.getX(i), n.getY(i), n.getZ(i));
+      uv.push(t.getX(i), t.getY(i));
+    }
+    g.dispose();
+  }
+  const out = new THREE.BufferGeometry();
+  out.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  out.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  out.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  return out;
 }
 
 function at(geo: THREE.BufferGeometry, x: number, y: number, z = 0): THREE.BufferGeometry {
@@ -254,265 +455,633 @@ function at(geo: THREE.BufferGeometry, x: number, y: number, z = 0): THREE.Buffe
   return geo;
 }
 
-const UP = new THREE.Vector3(0, 1, 0);
-const DOWN = new THREE.Vector3(0, -1, 0);
-
-/**
- * Tapered segment spanning two points, used for finger phalanges. `rBase` is the
- * radius at `a`, `rTip` at `b`, so a finger narrows toward its tip.
- */
-function bone(a: THREE.Vector3, b: THREE.Vector3, rTip: number, rBase: number): THREE.BufferGeometry {
-  const dir = b.clone().sub(a);
-  const len = Math.max(1e-4, dir.length());
-  const g = new THREE.CylinderGeometry(rTip, rBase, len, 6, 1);
-  g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(UP, dir.normalize()));
-  g.translate((a.x + b.x) / 2, (a.y + b.y) / 2, (a.z + b.z) / 2);
+function boxAt(
+  w: number,
+  h: number,
+  d: number,
+  x: number,
+  y: number,
+  z: number,
+  rx = 0,
+  ry = 0,
+  rz = 0,
+): THREE.BufferGeometry {
+  const g = new THREE.BoxGeometry(w, h, d);
+  if (rx) g.rotateX(rx);
+  if (ry) g.rotateY(ry);
+  if (rz) g.rotateZ(rz);
+  g.translate(x, y, z);
   return g;
 }
 
-/* ------------------------------------------------------------- arm solve */
-
-interface ArmPose {
-  shoulder: THREE.Quaternion;
-  elbow: THREE.Quaternion;
-}
-
-/**
- * Two-bone IK in the torso frame.
- *
- * Law of cosines gives the shoulder offset `alpha` from the shoulder→grip line
- * in closed form — no iteration, and it runs once per bot at construction.
- * `pole` picks which way the elbow points: the perpendicular component of the
- * pole relative to the reach line, which keeps the elbow outboard and low.
- */
-function solveArm(shoulder: THREE.Vector3, grip: THREE.Vector3, pole: THREE.Vector3): ArmPose {
-  const a = UPPER_LEN;
-  const b = FORE_LEN + HAND_GRIP;
-
-  const toGrip = grip.clone().sub(shoulder);
-  /* Clamp inside the reachable annulus so a bad target can never emit a NaN. */
-  const d = Math.max(Math.abs(a - b) + 1e-3, Math.min(a + b - 1e-3, toGrip.length()));
-  const w = toGrip.normalize();
-
-  const cosAlpha = (a * a + d * d - b * b) / (2 * a * d);
-  const alpha = Math.acos(Math.max(-1, Math.min(1, cosAlpha)));
-
-  const perp = pole.clone().addScaledVector(w, -pole.dot(w));
-  if (perp.lengthSq() < 1e-8) perp.copy(DOWN).addScaledVector(w, -DOWN.dot(w));
-  perp.normalize();
-
-  const upperDir = w
-    .clone()
-    .multiplyScalar(Math.cos(alpha))
-    .addScaledVector(perp, Math.sin(alpha))
-    .normalize();
-
-  const elbowPos = shoulder.clone().addScaledVector(upperDir, a);
-  const foreDir = grip.clone().sub(elbowPos).normalize();
-
-  const shoulderQ = new THREE.Quaternion().setFromUnitVectors(DOWN, upperDir);
-  const foreLocal = foreDir.applyQuaternion(shoulderQ.clone().invert());
-  const elbowQ = new THREE.Quaternion().setFromUnitVectors(DOWN, foreLocal);
-
-  return { shoulder: shoulderQ, elbow: elbowQ };
+function cylAt(
+  rTop: number,
+  rBot: number,
+  len: number,
+  seg: number,
+  x: number,
+  y: number,
+  z: number,
+  zSquash = 1,
+): THREE.BufferGeometry {
+  const g = new THREE.CylinderGeometry(rTop, rBot, len, seg, 1);
+  if (zSquash !== 1) g.scale(1, 1, zSquash);
+  g.translate(x, y, z);
+  return g;
 }
 
 /* ------------------------------------------------------ segment builders */
 
-function buildPelvis(cloth: number): THREE.BufferGeometry {
-  const belt = shade(cloth, -0.58);
-  const pouch = shade(cloth, -0.44);
-  return mergeParts([
-    { geo: at(limb(0.163, 0.176, 0.26, 12, 0.86), 0, 0.02), color: cloth },
-    // seat gusset — a darker panel so the hip is not one smooth extrusion
-    { geo: at(limb(0.169, 0.177, 0.11, 12, 0.86), 0, -0.03), color: shade(cloth, -0.1) },
-    // webbing belt
-    { geo: at(limb(0.179, 0.179, 0.055, 12, 0.86), 0, 0.115), color: belt },
-    // buckle
-    { geo: at(new THREE.BoxGeometry(0.052, 0.04, 0.026), 0, 0.115, -0.152), color: METAL },
-    // belt pouches either side of the buckle
-    { geo: at(new THREE.BoxGeometry(0.06, 0.072, 0.052), -0.128, 0.098, -0.118), color: pouch },
-    { geo: at(new THREE.BoxGeometry(0.06, 0.072, 0.052), 0.128, 0.098, -0.118), color: pouch },
-  ]);
-}
-
-function buildChest(cloth: number, vest: number, team: number): THREE.BufferGeometry {
-  const webbing = shade(cloth, -0.62);
-  const plate = shade(vest, -0.16);
+/** Pelvis & tactical duty belt — tapered cleanly into upper thighs with hip sockets. */
+function buildPelvis(pal: TeamPalette): THREE.BufferGeometry {
   const parts: Part[] = [
-    // waist → chest taper
-    { geo: at(limb(0.176, 0.168, 0.2, 12, 0.84), 0, 0.18), color: cloth },
-    { geo: at(limb(0.234, 0.19, 0.3, 14, 0.74), 0, 0.4), color: cloth },
-    // body armour — a fabric carrier, so it belongs on the cloth material
-    { geo: at(limb(0.244, 0.204, 0.26, 14, 0.76), 0, 0.4), color: vest },
-    // hard front plate standing proud of the carrier
-    { geo: at(new THREE.BoxGeometry(0.196, 0.2, 0.028), 0, 0.415, -0.172), color: plate },
-    // cumberbund band around the waist
-    { geo: at(limb(0.226, 0.212, 0.068, 14, 0.78), 0, 0.285), color: webbing },
-    // rig stripe across the chest
-    { geo: at(new THREE.BoxGeometry(0.3, 0.042, 0.03), 0, 0.505, -0.176), color: team },
-    // radio pack
-    { geo: at(new THREE.BoxGeometry(0.1, 0.16, 0.06), 0.1, 0.42, 0.166), color: DARK },
-    // collar — cloth ring where the neck leaves the chest
-    { geo: at(limb(0.074, 0.084, 0.062, 10), 0, 0.548), color: shade(cloth, -0.16) },
+    {
+      geo: sculptTube(
+        [
+          { y: -0.09, rx: 0.145, rz: 0.105, oz: 0.005, ao: 0.74 },
+          { y: -0.03, rx: 0.168, rz: 0.132, oz: 0.006, ao: 0.9 },
+          { y: 0.04, rx: 0.172, rz: 0.138, oz: 0.004, ao: 0.98 },
+          // Tucks cleanly inside the duty belt — zero Z-fighting against spine bridge!
+          { y: 0.125, rx: 0.15, rz: 0.122, oz: 0.0, ao: 0.88 },
+        ],
+        16,
+        pal.pants,
+      ),
+      color: pal.pants,
+    },
+    // Overlapping groin/seat gusset so thigh bends never expose a hollow seam
+    {
+      geo: at(new THREE.SphereGeometry(0.118, 12, 8).scale(1.18, 0.78, 0.98), 0, -0.04, 0.006),
+      color: shade(pal.pants, -0.14),
+    },
+    // Tactical duty belt
+    {
+      geo: sculptTube(
+        [
+          { y: 0.088, rx: 0.175, rz: 0.143, ao: 0.9 },
+          { y: 0.142, rx: 0.174, rz: 0.141, ao: 1.0 },
+        ],
+        16,
+        pal.webbing,
+      ),
+      color: pal.webbing,
+    },
+    // Cobra belt buckle
+    { geo: boxAt(0.056, 0.042, 0.022, 0, 0.115, -0.143), color: METAL },
+    { geo: boxAt(0.028, 0.026, 0.026, 0, 0.115, -0.145), color: DARK_METAL },
+    // Front hip pouches angled along the curve of the belt
+    { geo: boxAt(0.058, 0.072, 0.046, -0.128, 0.092, -0.095, 0, 0.45, 0), color: pal.pouches },
+    { geo: boxAt(0.058, 0.072, 0.046, 0.128, 0.092, -0.095, 0, -0.45, 0), color: pal.pouches },
+    // Rear dump pouch
+    { geo: boxAt(0.11, 0.095, 0.05, -0.04, 0.065, 0.138, 0.08, -0.12, 0), color: pal.pouches },
   ];
-
-  // shoulder straps running over the deltoids, front to back
-  for (const sx of [-1, 1]) {
-    parts.push({
-      geo: at(new THREE.BoxGeometry(0.058, 0.028, 0.22), sx * 0.148, 0.512, 0),
-      color: webbing,
-    });
-  }
-
-  // three mag pouches
-  for (let i = -1; i <= 1; i++) {
-    parts.push({
-      geo: at(new THREE.BoxGeometry(0.082, 0.1, 0.055), i * 0.11, 0.3, -0.176),
-      color: DARK,
-    });
-  }
-
-  /**
-   * Deltoid, not a ball joint. The old rig capped each shoulder with a 0.076 m
-   * sphere — a 15 cm ball centred on the acromion, which is the single strongest
-   * reason the silhouette read as a toy. A real deltoid is a downward-outward
-   * slope: widest at the acromion, tapering into the upper arm ~0.15 m below.
-   */
-  for (const sx of [-1, 1]) {
-    const delt = new THREE.CylinderGeometry(0.062, 0.047, 0.15, 10, 1);
-    delt.scale(1, 1, 0.94);
-    delt.translate(0, -0.075, 0);
-    delt.rotateZ(sx * 0.3);
-    delt.translate(sx * (SHOULDER_X - 0.012), SHOULDER_Y + 0.02, 0);
-    parts.push({ geo: delt, color: cloth });
-
-    const acromion = new THREE.SphereGeometry(0.062, 10, 8);
-    acromion.scale(1, 0.72, 0.94);
-    parts.push({ geo: at(acromion, sx * (SHOULDER_X - 0.012), SHOULDER_Y + 0.022), color: cloth });
-
-    /*
-     * Trapezius. Without it the neck rises straight out of the chest and the two
-     * deltoids read as balls parked on the corners — the gap between neck and
-     * shoulder is exactly what the eye reads as "not a person". A real shoulder
-     * line slopes from the neck base down and out to the acromion.
-     */
-    const trap = new THREE.CylinderGeometry(0.044, 0.056, 0.2, 8, 1);
-    trap.scale(1, 1, 0.86);
-    trap.translate(0, 0.1, 0);
-    trap.rotateZ(sx * 1.36);
-    trap.translate(sx * (SHOULDER_X - 0.012), SHOULDER_Y + 0.014, 0);
-    parts.push({ geo: trap, color: cloth });
-  }
-
   return mergeParts(parts);
 }
 
-function buildHead(cloth: number): THREE.BufferGeometry {
-  const skull = new THREE.SphereGeometry(0.105, 14, 12);
-  skull.scale(1, 1.08, 1.04);
+/** Lower lumbar sleeve rising cleanly from inside the duty belt into the ribcage. */
+function buildSpineBridge(pal: TeamPalette): THREE.BufferGeometry {
+  return mergeParts([
+    {
+      geo: sculptTube(
+        [
+          { y: -0.025, rx: 0.162, rz: 0.132, ao: 0.84 },
+          { y: 0.05, rx: 0.166, rz: 0.135, ao: 0.96 },
+          { y: 0.145, rx: 0.176, rz: 0.136, ao: 0.98 },
+          // Tucks cleanly inside the chest base (slightly narrower than chest's 0.178/0.136)
+          { y: 0.195, rx: 0.17, rz: 0.13, ao: 0.9 },
+        ],
+        16,
+        pal.jacket,
+      ),
+      color: pal.jacket,
+    },
+  ]);
+}
 
-  const hood = new THREE.SphereGeometry(0.109, 14, 10, 0, Math.PI * 2, Math.PI * 0.42, Math.PI * 0.6);
-  const dome = new THREE.SphereGeometry(0.129, 16, 10, 0, Math.PI * 2, 0, Math.PI * 0.52);
-  const helmet = shade(cloth, -0.18);
-
-  const parts: Part[] = [
-    { geo: at(limb(0.058, 0.064, 0.1, 8), 0, -0.055), color: SKIN },
-    { geo: at(skull, 0, 0.02), color: SKIN },
-    // balaclava over the lower face
-    { geo: at(hood, 0, 0.02), color: DARK },
-    // helmet dome + rim
-    { geo: at(dome, 0, 0.026), color: helmet },
-    { geo: at(limb(0.133, 0.137, 0.03, 16), 0, 0.024), color: helmet },
-    // helmet band over the shell
-    { geo: at(limb(0.132, 0.132, 0.02, 16), 0, 0.056), color: DARK },
-    // goggles
-    { geo: at(new THREE.BoxGeometry(0.17, 0.05, 0.03), 0, 0.036, -0.105), color: GLASS },
-    // NVG stub
-    { geo: at(new THREE.BoxGeometry(0.052, 0.042, 0.06), 0, 0.118, -0.1), color: DARK },
-    // neck gaiter / shemagh
-    { geo: at(limb(0.068, 0.078, 0.075, 10), 0, -0.1), color: shade(cloth, -0.32) },
+/** Upper chest, anatomical shoulder yoke (no hanging arm stumps!), tactical vest/rig. */
+function buildChest(team: Team, pal: TeamPalette): { cloth: THREE.BufferGeometry; gear: THREE.BufferGeometry } {
+  const clothParts: Part[] = [
+    // Athletic V-taper thorax (origin = TORSO_Y above spine = mid-ribcage)
+    {
+      geo: sculptTube(
+        [
+          { y: -0.04, rx: 0.178, rz: 0.136, ao: 0.84 },
+          { y: 0.06, rx: 0.205, rz: 0.146, oz: -0.006, ao: 0.96 },
+          { y: 0.17, rx: 0.228, rz: 0.15, oz: -0.008, ao: 1.04 },
+          { y: 0.255, rx: 0.222, rz: 0.134, oz: -0.004, ao: 1.02 },
+          { y: 0.31, rx: 0.165, rz: 0.105, oz: 0.0, ao: 0.96 },
+          { y: 0.355, rx: 0.082, rz: 0.078, oz: 0.0, ao: 0.86 },
+        ],
+        16,
+        pal.jacket,
+      ),
+      color: pal.jacket,
+    },
+    // Soft trapezius neck-to-shoulder bridge (smoothly blends neck into clavicles)
+    {
+      geo: at(new THREE.SphereGeometry(0.115, 12, 8).scale(1.65, 0.56, 0.85), 0, 0.305, 0.005),
+      color: pal.jacket,
+    },
+    // Raised tactical collar
+    {
+      geo: sculptTube(
+        [
+          { y: 0.325, rx: 0.088, rz: 0.084, ao: 0.84 },
+          { y: 0.378, rx: 0.078, rz: 0.076, ao: 0.96 },
+        ],
+        12,
+        shade(pal.jacket, -0.18),
+      ),
+      color: shade(pal.jacket, -0.18),
+    },
   ];
 
-  // chin strap down each side of the jaw
-  for (const sx of [-1, 1]) {
-    parts.push({
-      geo: at(new THREE.BoxGeometry(0.012, 0.095, 0.012), sx * 0.082, -0.022, -0.024),
-      color: DARK,
-    });
+  const gearParts: Part[] = [];
+
+  if (team === 'CT') {
+    // Contoured SWAT Kevlar Plate Carrier (hugs the curved thorax!)
+    clothParts.push(
+      {
+        geo: sculptTube(
+          [
+            { y: 0.0, rx: 0.206, rz: 0.15, ao: 0.86 },
+            { y: 0.1, rx: 0.224, rz: 0.16, oz: -0.006, ao: 0.98 },
+            { y: 0.21, rx: 0.23, rz: 0.16, oz: -0.008, ao: 1.04 },
+            { y: 0.275, rx: 0.195, rz: 0.138, oz: -0.004, ao: 0.95 },
+          ],
+          16,
+          pal.vest,
+        ),
+        color: pal.vest,
+      },
+      // Cummerbund side straps
+      {
+        geo: sculptTube(
+          [
+            { y: 0.005, rx: 0.214, rz: 0.156, ao: 0.84 },
+            { y: 0.078, rx: 0.22, rz: 0.158, ao: 0.94 },
+          ],
+          14,
+          pal.webbing,
+        ),
+        color: pal.webbing,
+      },
+    );
+
+    // Beveled front & back SAPI armor plates
+    const plateCol = shade(pal.vest, 0.12);
+    gearParts.push(
+      { geo: boxAt(0.195, 0.22, 0.028, 0, 0.145, -0.158, -0.04), color: plateCol },
+      { geo: boxAt(0.155, 0.055, 0.026, 0, 0.26, -0.144, -0.24), color: plateCol },
+      // Rear SAPI plate + hydration / radio pack
+      { geo: boxAt(0.195, 0.23, 0.032, 0, 0.15, 0.156, 0.04), color: plateCol },
+      { geo: boxAt(0.135, 0.19, 0.055, 0.01, 0.14, 0.19, 0.02), color: pal.pouches },
+      // Tactical comms radio + compact whip antenna (stays under cover height when crouching)
+      { geo: boxAt(0.055, 0.125, 0.038, -0.125, 0.13, 0.165, 0, 0.22, 0), color: DARK_METAL },
+      { geo: cylAt(0.003, 0.005, 0.17, 6, -0.132, 0.255, 0.155), color: DARK_METAL },
+      // IFF steel-blue chest patch (instant CT team read!)
+      { geo: boxAt(0.125, 0.036, 0.012, 0, 0.235, -0.172, -0.08), color: pal.accent },
+      // Sloped ballistic shoulder pads / vest straps conforming to trapezius
+      { geo: boxAt(0.052, 0.024, 0.165, -0.13, 0.298, -0.004, 0.08, 0, 0.22), color: pal.webbing },
+      { geo: boxAt(0.052, 0.024, 0.165, 0.13, 0.298, -0.004, 0.08, 0, -0.22), color: pal.webbing },
+    );
+
+    // Three contoured rifle mag pouches across lower carrier
+    for (let i = -1; i <= 1; i++) {
+      const ang = -i * 0.18;
+      gearParts.push(
+        { geo: boxAt(0.062, 0.105, 0.044, i * 0.072, 0.068, -0.174 + Math.abs(i) * 0.01, 0, ang, 0), color: pal.pouches },
+        { geo: boxAt(0.058, 0.022, 0.048, i * 0.072, 0.118, -0.176 + Math.abs(i) * 0.01, 0.12, ang, 0), color: pal.webbing },
+      );
+    }
+  } else {
+    // T: Rugged lower-profile tactical chest rig + crossed ammo bandolier + draped scarf tails
+    clothParts.push(
+      // Lower chest rig apron
+      {
+        geo: sculptTube(
+          [
+            { y: 0.01, rx: 0.208, rz: 0.152, ao: 0.84 },
+            { y: 0.13, rx: 0.222, rz: 0.158, oz: -0.006, ao: 0.98 },
+          ],
+          16,
+          pal.vest,
+        ),
+        color: pal.vest,
+      },
+      // Draped desert shemagh scarf V-fold over the collarbone
+      {
+        geo: sculptTube(
+          [
+            { y: 0.245, rx: 0.125, rz: 0.12, oz: -0.025, ao: 0.9 },
+            { y: 0.315, rx: 0.13, rz: 0.115, oz: -0.012, ao: 1.02 },
+            { y: 0.365, rx: 0.095, rz: 0.092, oz: -0.005, ao: 0.96 },
+          ],
+          14,
+          pal.helmet,
+        ),
+        color: pal.helmet,
+      },
+      // Crimson-rust woven trim band on shemagh collar
+      {
+        geo: sculptTube(
+          [
+            { y: 0.275, rx: 0.131, rz: 0.121, oz: -0.02, ao: 0.96 },
+            { y: 0.302, rx: 0.132, rz: 0.119, oz: -0.016, ao: 1.02 },
+          ],
+          14,
+          pal.accent,
+        ),
+        color: pal.accent,
+      },
+    );
+
+    gearParts.push(
+      // H-harness chest rig straps running continuously over shoulders down front & back
+      { geo: boxAt(0.044, 0.022, 0.21, -0.122, 0.292, 0.002, 0.06, 0, 0.22), color: pal.webbing },
+      { geo: boxAt(0.044, 0.022, 0.21, 0.122, 0.292, 0.002, 0.06, 0, -0.22), color: pal.webbing },
+      { geo: boxAt(0.042, 0.16, 0.02, -0.115, 0.205, -0.148, -0.08), color: pal.webbing },
+      { geo: boxAt(0.042, 0.16, 0.02, 0.115, 0.205, -0.148, -0.08), color: pal.webbing },
+      { geo: boxAt(0.042, 0.16, 0.02, -0.105, 0.21, 0.142, 0.08), color: pal.webbing },
+      { geo: boxAt(0.042, 0.16, 0.02, 0.105, 0.21, 0.142, 0.08), color: pal.webbing },
+      // Rear tactical pack
+      { geo: boxAt(0.175, 0.215, 0.075, 0, 0.135, 0.175, 0.05), color: pal.pouches },
+      { geo: boxAt(0.18, 0.032, 0.08, 0, 0.215, 0.176, 0.05), color: pal.webbing },
+    );
+
+    // Four AK magazine pouches across the rig
+    for (let i = 0; i < 4; i++) {
+      const lx = (i - 1.5) * 0.068;
+      const ang = -lx * 1.4;
+      gearParts.push(
+        { geo: boxAt(0.054, 0.115, 0.046, lx, 0.072, -0.172 + Math.abs(lx) * 0.18, 0, ang, 0), color: pal.pouches },
+        { geo: boxAt(0.052, 0.024, 0.05, lx, 0.124, -0.174 + Math.abs(lx) * 0.18, 0.14, ang, 0), color: pal.webbing },
+      );
+    }
   }
 
-  return mergeParts(parts);
-}
-
-function buildThigh(cloth: number): THREE.BufferGeometry {
-  const knee = new THREE.SphereGeometry(0.066, 10, 8);
-
-  /* Hard knee pad. Both reference poses show a moulded shell strapped over the
-     joint, and it is the clearest at-a-glance "dressed for combat" cue on an
-     otherwise plain trouser leg. */
-  const pad = new THREE.SphereGeometry(0.074, 10, 8);
-  pad.scale(1.0, 1.12, 0.86);
-  pad.translate(0, -KNEE_DROP, -0.026);
-
-  return mergeParts([
-    { geo: at(limb(0.089, 0.073, KNEE_DROP, 10), 0, -KNEE_DROP / 2), color: cloth },
-    { geo: at(knee, 0, -KNEE_DROP), color: cloth },
-    // cargo pocket on the outer face of the thigh
-    { geo: at(new THREE.BoxGeometry(0.028, 0.115, 0.088), 0.078, -0.19, -0.008), color: shade(cloth, -0.12) },
-    // thigh strap for a drop-leg rig
-    { geo: at(limb(0.079, 0.079, 0.022, 10), 0, -0.315), color: shade(cloth, -0.6) },
-    { geo: pad, color: DARK },
-  ]);
-}
-
-function buildShin(cloth: number): THREE.BufferGeometry {
-  return mergeParts([
-    // calf → ankle, tapering into a real 7.6 cm ankle instead of a 10.4 cm stump
-    { geo: at(limb(0.069, 0.038, SHIN_LEN, 10), 0, -SHIN_LEN / 2), color: cloth },
-    // trouser leg bloused over the boot top — fabric gathers wider than the calf
-    { geo: at(limb(0.056, 0.068, 0.08, 10), 0, -SHIN_LEN + 0.05), color: shade(cloth, -0.07) },
-    // boot cuff
-    { geo: at(limb(0.046, 0.042, 0.055, 10), 0, -SHIN_LEN + 0.004), color: DARK },
-    { geo: at(new THREE.SphereGeometry(0.04, 8, 6), 0, -SHIN_LEN), color: DARK },
-  ]);
+  return { cloth: mergeParts(clothParts), gear: mergeParts(gearParts) };
 }
 
 /**
- * Boot, authored in **foot space** with the origin at the ankle joint.
+ * Distinct, sculpted tactical heads — NO shiny plastic skin, NO bug-eyed balaclava seams!
  *
- * The previous rig welded a 0.116 × 0.100 × 0.235 box straight into the shin
- * buffer, so the foot was permanently perpendicular to the shin and no ankle
- * existed at all — at heel strike the toe stabbed the floor, and at toe-off the
- * heel did. The sole now sits exactly `ANKLE_Y` below the joint, which is what
- * lets the hip height be solved as a closed chain instead of guessed.
+ * CT: High-cut FAST ballistic helmet + ARC rails + Peltor comms headset + boom mic
+ *     + curved wraparound ballistic goggles + dark balaclava.
+ * T:  Sculpted wrapped desert shemagh/headscarf + charcoal balaclava + sleek
+ *     wraparound amber-smoke tactical shades over realistic bridge/brow.
  */
-function buildFoot(): THREE.BufferGeometry {
+function buildHead(team: Team, pal: TeamPalette): {
+  cloth: THREE.BufferGeometry;
+  gear: THREE.BufferGeometry;
+  skin: THREE.BufferGeometry;
+  lens: THREE.BufferGeometry;
+} {
+  const clothParts: Part[] = [];
+  const gearParts: Part[] = [];
+  const skinParts: Part[] = [];
+  const lensParts: Part[] = [];
+
+  // Realistic human skull + tapered jaw base (origin = head pivot at base of skull)
+  const cranium = new THREE.SphereGeometry(0.1, 14, 12);
+  cranium.scale(0.95, 1.06, 1.05);
+  cranium.translate(0, 0.045, 0.004);
+
+  const jaw = new THREE.SphereGeometry(0.078, 12, 8);
+  jaw.scale(0.88, 1.02, 0.98);
+  jaw.translate(0, -0.028, -0.022);
+
+  // Full dark balaclava shell wrapping neck + head seamlessly
+  clothParts.push(
+    {
+      geo: sculptTube(
+        [
+          { y: -0.095, rx: 0.068, rz: 0.068, ao: 0.78 },
+          { y: -0.045, rx: 0.063, rz: 0.064, ao: 0.88 },
+          { y: 0.01, rx: 0.074, rz: 0.082, oz: -0.005, ao: 0.96 },
+        ],
+        12,
+        pal.mask,
+      ),
+      color: pal.mask,
+    },
+    { geo: cranium, color: pal.mask },
+    { geo: jaw, color: pal.mask },
+  );
+
+  // Subtle sculpted upper-face skin band (only exposed on T around tactical shades; CT wears full-seal balaclava + panoramic goggles)
+  if (team === 'T') {
+    const faceBand = new THREE.CylinderGeometry(0.095, 0.092, 0.044, 14, 1, false, Math.PI * 0.74, Math.PI * 0.52);
+    faceBand.scale(0.96, 1, 1.06);
+    faceBand.translate(0, 0.043, -0.004);
+    skinParts.push(
+      { geo: faceBand, color: pal.skin },
+      { geo: boxAt(0.02, 0.032, 0.024, 0, 0.036, -0.097, -0.2), color: shade(pal.skin, -0.08) },
+      { geo: boxAt(0.034, 0.01, 0.012, -0.032, 0.056, -0.094, 0, 0.25, -0.06), color: shade(pal.skin, -0.45) },
+      { geo: boxAt(0.034, 0.01, 0.012, 0.032, 0.056, -0.094, 0, -0.25, 0.06), color: shade(pal.skin, -0.45) },
+    );
+  } else {
+    // Tiny placeholder triangle hidden inside skull so headSkin buffer stays valid non-empty
+    skinParts.push({ geo: boxAt(0.01, 0.01, 0.01, 0, 0.03, 0), color: pal.skin });
+  }
+
+  if (team === 'CT') {
+    // High-cut OPS-CORE FAST ballistic helmet shell
+    const dome = new THREE.SphereGeometry(0.122, 16, 12, 0, TAU, 0, Math.PI * 0.56);
+    dome.scale(0.98, 1.04, 1.09);
+    dome.translate(0, 0.052, 0.008);
+
+    // Rear lower ballistic nape guard
+    const nape = new THREE.CylinderGeometry(0.118, 0.114, 0.058, 14, 1, false, -Math.PI * 0.42, Math.PI * 0.84);
+    nape.scale(0.98, 1, 1.08);
+    nape.translate(0, 0.018, 0.012);
+
+    // Seamless curved panoramic ballistic goggles rubber frame & single-piece visor lens
+    const goggleTop = new THREE.CylinderGeometry(0.109, 0.109, 0.011, 16, 1, false, Math.PI * 0.66, Math.PI * 0.68);
+    goggleTop.scale(0.98, 1, 1.08);
+    goggleTop.translate(0, 0.064, -0.004);
+    const goggleBot = new THREE.CylinderGeometry(0.109, 0.109, 0.011, 16, 1, false, Math.PI * 0.66, Math.PI * 0.68);
+    goggleBot.scale(0.98, 1, 1.08);
+    goggleBot.translate(0, 0.024, -0.004);
+    const goggleHousing = new THREE.CylinderGeometry(0.104, 0.104, 0.044, 16, 1, false, Math.PI * 0.64, Math.PI * 0.72);
+    goggleHousing.scale(0.98, 1, 1.08);
+    goggleHousing.translate(0, 0.044, -0.004);
+
+    const visorLens = new THREE.CylinderGeometry(0.111, 0.111, 0.032, 16, 1, false, Math.PI * 0.68, Math.PI * 0.64);
+    visorLens.scale(0.98, 1, 1.08);
+    visorLens.translate(0, 0.044, -0.005);
+
+    gearParts.push(
+      { geo: dome, color: pal.helmet },
+      { geo: nape, color: pal.helmet },
+      // Helmet brow visor rim
+      { geo: cylAt(0.122, 0.126, 0.024, 16, 0, 0.062, 0.004, 1.06), color: shade(pal.helmet, -0.14) },
+      // Side ARC rails & rear battery counterweight pack
+      { geo: boxAt(0.016, 0.026, 0.105, -0.116, 0.066, 0.005, 0.08), color: DARK_METAL },
+      { geo: boxAt(0.016, 0.026, 0.105, 0.116, 0.066, 0.005, 0.08), color: DARK_METAL },
+      { geo: boxAt(0.072, 0.044, 0.034, 0, 0.056, 0.132, -0.18), color: pal.pouches },
+      // Sleek low-profile NVG shroud on forehead
+      { geo: boxAt(0.046, 0.042, 0.02, 0, 0.106, -0.112, -0.35), color: DARK_METAL },
+      { geo: boxAt(0.028, 0.024, 0.026, 0, 0.104, -0.122, -0.25), color: METAL },
+      // Peltor tactical comms headset (cupped earpro on both sides + boom mic)
+      { geo: cylAt(0.04, 0.036, 0.032, 10, -0.112, 0.014, 0.005).rotateZ(Math.PI / 2), color: pal.pouches },
+      { geo: cylAt(0.04, 0.036, 0.032, 10, 0.112, 0.014, 0.005).rotateZ(Math.PI / 2), color: pal.pouches },
+      { geo: boxAt(0.014, 0.014, 0.085, -0.095, -0.018, -0.042, 0.12, -0.45, 0), color: DARK_METAL },
+      // Chin strap
+      { geo: boxAt(0.01, 0.085, 0.012, -0.082, -0.02, -0.026, 0, 0, 0.14), color: DARK_METAL },
+      { geo: boxAt(0.01, 0.085, 0.012, 0.082, -0.02, -0.026, 0, 0, -0.14), color: DARK_METAL },
+      // Seamless curved goggle gasket
+      { geo: goggleHousing, color: DARK_METAL },
+      { geo: goggleTop, color: DARK_METAL },
+      { geo: goggleBot, color: DARK_METAL },
+    );
+
+    lensParts.push({ geo: visorLens, color: pal.lens });
+  } else {
+    // T: Iconic wrapped desert shemagh / tactical headscarf + crimson head-band + sleek curved tactical shades
+    const wrapCrown = new THREE.SphereGeometry(0.114, 14, 10, 0, TAU, 0, Math.PI * 0.52);
+    wrapCrown.scale(0.98, 1.0, 1.07);
+    wrapCrown.translate(0, 0.052, 0.005);
+
+    clothParts.push(
+      { geo: wrapCrown, color: pal.helmet },
+      // Layered folded brow wrap
+      {
+        geo: sculptTube(
+          [
+            { y: 0.062, rx: 0.114, rz: 0.122, oz: 0.002, ao: 0.9 },
+            { y: 0.092, rx: 0.118, rz: 0.124, oz: 0.004, ao: 1.04 },
+            { y: 0.118, rx: 0.106, rz: 0.112, oz: 0.006, ao: 0.98 },
+          ],
+          16,
+          shade(pal.helmet, 0.08),
+        ),
+        color: shade(pal.helmet, 0.08),
+      },
+      // Crimson-rust woven headband cord (high-contrast T read)
+      {
+        geo: sculptTube(
+          [
+            { y: 0.072, rx: 0.12, rz: 0.126, oz: 0.002, ao: 0.96 },
+            { y: 0.096, rx: 0.121, rz: 0.127, oz: 0.003, ao: 1.04 },
+          ],
+          16,
+          pal.accent,
+        ),
+        color: pal.accent,
+      },
+      // Lower face cloth wrap tucked into neck scarf
+      {
+        geo: sculptTube(
+          [
+            { y: -0.075, rx: 0.084, rz: 0.09, oz: -0.006, ao: 0.86 },
+            { y: -0.025, rx: 0.092, rz: 0.102, oz: -0.012, ao: 0.96 },
+            { y: 0.022, rx: 0.097, rz: 0.109, oz: -0.014, ao: 1.02 },
+          ],
+          16,
+          shade(pal.helmet, -0.14),
+        ),
+        color: shade(pal.helmet, -0.14),
+      },
+      // Draped scarf tail down the back of the neck
+      { geo: boxAt(0.11, 0.09, 0.028, 0.01, -0.02, 0.105, 0.28, 0.1, 0), color: pal.helmet },
+    );
+
+    // Sleek curved wraparound ballistic shades (curved continuous shield + thin temple arms)
+    const shadesFrame = new THREE.CylinderGeometry(0.108, 0.108, 0.008, 16, 1, false, Math.PI * 0.72, Math.PI * 0.56);
+    shadesFrame.scale(0.98, 1, 1.08);
+    shadesFrame.translate(0, 0.056, -0.004);
+    const shadesLens = new THREE.CylinderGeometry(0.107, 0.107, 0.024, 16, 1, false, Math.PI * 0.74, Math.PI * 0.52);
+    shadesLens.scale(0.98, 1, 1.08);
+    shadesLens.translate(0, 0.043, -0.005);
+
+    gearParts.push(
+      { geo: shadesFrame, color: DARK_METAL },
+      { geo: boxAt(0.009, 0.009, 0.105, -0.094, 0.048, -0.032, 0, 0.12, 0), color: DARK_METAL },
+      { geo: boxAt(0.009, 0.009, 0.105, 0.094, 0.048, -0.032, 0, -0.12, 0), color: DARK_METAL },
+    );
+    lensParts.push({ geo: shadesLens, color: pal.lens });
+  }
+
+  return {
+    cloth: mergeParts(clothParts),
+    gear: mergeParts(gearParts),
+    skin: mergeParts(skinParts),
+    lens: mergeParts(lensParts),
+  };
+}
+
+/**
+ * Mirrored thigh (`side`: −1 = left, +1 = right) so cargo pockets sit on the
+ * OUTSIDE of each leg instead of colliding inside the crotch!
+ */
+function buildThigh(
+  pal: TeamPalette,
+  side: -1 | 1,
+): { cloth: THREE.BufferGeometry; gear: THREE.BufferGeometry } {
+  const clothParts: Part[] = [
+    // Hip ball seamlessly seated inside pelvis socket
+    { geo: at(new THREE.SphereGeometry(0.088, 10, 8), 0, -0.01, 0), color: shade(pal.pants, -0.08) },
+    // Sculpted anatomical quadriceps / hamstring taper
+    {
+      geo: sculptTube(
+        [
+          { y: -THIGH_LEN, rx: 0.066, rz: 0.066, ao: 0.84 },
+          { y: -THIGH_LEN * 0.72, rx: 0.075, rz: 0.078, oz: -0.006, ao: 0.96 },
+          { y: -THIGH_LEN * 0.35, rx: 0.088, rz: 0.092, oz: -0.008, ao: 1.03 },
+          { y: 0.0, rx: 0.094, rz: 0.094, ao: 0.9 },
+        ],
+        12,
+        pal.pants,
+      ),
+      color: pal.pants,
+    },
+    // Outer cargo pocket on the TRUE outer side (`side * 0.08`)
+    {
+      geo: boxAt(0.026, 0.125, 0.092, side * 0.082, -0.195, -0.006, 0, 0, -side * 0.06),
+      color: shade(pal.pants, -0.12),
+    },
+    {
+      geo: boxAt(0.03, 0.024, 0.094, side * 0.084, -0.135, -0.006),
+      color: shade(pal.pants, -0.2),
+    },
+    // Rounded knee cap core
+    { geo: at(new THREE.SphereGeometry(0.066, 10, 8), 0, -THIGH_LEN, 0), color: pal.pants },
+  ];
+
+  // Ergonomic moulded tactical knee pad + leg straps (+ drop-leg holster on right thigh!)
+  const pad = new THREE.SphereGeometry(0.064, 10, 8, 0, TAU, 0, Math.PI);
+  pad.scale(0.92, 1.15, 0.56);
+  pad.translate(0, -THIGH_LEN + 0.004, -0.052);
+
+  const gearParts: Part[] = [
+    { geo: pad, color: pal.webbing },
+    // Knee pad retention straps
+    { geo: cylAt(0.069, 0.069, 0.018, 10, 0, -THIGH_LEN + 0.048, 0.002), color: pal.webbing },
+    { geo: cylAt(0.066, 0.066, 0.018, 10, 0, -THIGH_LEN - 0.038, 0.002), color: pal.webbing },
+  ];
+
+  if (side === 1) {
+    // Tactical drop-leg pistol holster on right thigh
+    gearParts.push(
+      { geo: cylAt(0.086, 0.083, 0.022, 10, 0, -0.15, 0), color: pal.webbing },
+      { geo: cylAt(0.08, 0.078, 0.022, 10, 0, -0.24, 0), color: pal.webbing },
+      { geo: boxAt(0.036, 0.13, 0.066, 0.095, -0.19, -0.012, 0.08), color: pal.pouches },
+    );
+  }
+
+  return { cloth: mergeParts(clothParts), gear: mergeParts(gearParts) };
+}
+
+/** Anatomical calf & bloused trouser cuff meeting a rugged leather boot shaft. */
+function buildShin(pal: TeamPalette): { cloth: THREE.BufferGeometry; gear: THREE.BufferGeometry } {
+  const clothParts: Part[] = [
+    {
+      geo: sculptTube(
+        [
+          { y: -SHIN_LEN + 0.065, rx: 0.062, rz: 0.064, oz: 0.0, ao: 0.86 }, // bloused trouser cuff
+          { y: -SHIN_LEN + 0.125, rx: 0.056, rz: 0.058, oz: 0.006, ao: 0.94 },
+          { y: -SHIN_LEN * 0.42, rx: 0.068, rz: 0.074, oz: 0.012, ao: 1.03 }, // gastrocnemius calf swell
+          { y: 0.0, rx: 0.064, rz: 0.064, ao: 0.9 },
+        ],
+        12,
+        pal.pants,
+      ),
+      color: pal.pants,
+    },
+  ];
+
+  const gearParts: Part[] = [
+    // Leather boot shaft & ankle ball
+    {
+      geo: sculptTube(
+        [
+          { y: -SHIN_LEN, rx: 0.044, rz: 0.048, ao: 0.88 },
+          { y: -SHIN_LEN + 0.075, rx: 0.051, rz: 0.054, ao: 0.98 },
+        ],
+        10,
+        pal.boot,
+      ),
+      color: pal.boot,
+    },
+    { geo: at(new THREE.SphereGeometry(0.045, 8, 6), 0, -SHIN_LEN, 0), color: pal.boot },
+  ];
+
+  return { cloth: mergeParts(clothParts), gear: mergeParts(gearParts) };
+}
+
+/** Sculpted tactical combat boot (leather upper + lugged rubber sole) on gearMat. */
+function buildFoot(pal: TeamPalette): THREE.BufferGeometry {
   const sole = ANKLE_Y;
-  const toe = limb(0.05, 0.042, 0.1, 8, 0.62);
-  toe.rotateX(Math.PI / 2);
+  const toeCap = new THREE.SphereGeometry(0.048, 10, 8);
+  toeCap.scale(1.06, 0.68, 1.38);
+  toeCap.translate(0, -sole + 0.036, -0.125);
 
   const parts: Part[] = [
-    // heel block, behind the joint
-    { geo: at(new THREE.BoxGeometry(0.092, 0.076, 0.1), 0, -sole + 0.038, HEEL_Z - 0.02), color: DARK },
-    // midfoot
-    { geo: at(new THREE.BoxGeometry(0.1, 0.07, 0.13), 0, -sole + 0.036, -0.045), color: DARK },
-    // tapered toe box
-    { geo: at(toe, 0, -sole + 0.03, TOE_Z + 0.05), color: DARK },
-    // sole plate — the actual contact surface
-    { geo: at(new THREE.BoxGeometry(0.104, 0.018, 0.25), 0, -sole + 0.009, -0.055), color: METAL },
-    // padded ankle collar
-    { geo: at(limb(0.05, 0.054, 0.05, 8), 0, -sole + 0.102), color: shade(DARK, 0.1) },
-    // tongue
-    { geo: at(new THREE.BoxGeometry(0.05, 0.062, 0.048), 0, -sole + 0.086, -0.078), color: shade(DARK, 0.16) },
+    // Heel counter & vamp seated cleanly flush over the rubber outsole (zero rear overhang!)
+    { geo: boxAt(0.088, 0.068, 0.088, 0, -sole + 0.046, 0.018), color: pal.boot },
+    { geo: boxAt(0.094, 0.064, 0.125, 0, -sole + 0.042, -0.052, 0.06), color: pal.boot },
+    { geo: toeCap, color: shade(pal.boot, -0.1) },
+    // Padded ankle collar & boot tongue
+    { geo: cylAt(0.048, 0.052, 0.046, 10, 0, -sole + 0.092, 0.002), color: shade(pal.boot, 0.12) },
+    { geo: boxAt(0.046, 0.054, 0.04, 0, -sole + 0.076, -0.066, -0.25), color: shade(pal.boot, 0.16) },
+    // Chunky rubber lugged outsole aligned from heel (+0.064) to toe (-0.181)
+    { geo: boxAt(0.098, 0.02, 0.245, 0, -sole + 0.01, -0.058), color: DARK_METAL },
+  ];
+  return mergeParts(parts);
+}
+
+/**
+ * Upper arm WITH its anatomical deltoid cap attached directly to the arm pivot!
+ *
+ * Keeping the deltoid on the arm (instead of static on the chest) means raising
+ * the rifle or collapsing into a ragdoll NEVER leaves fake hanging shoulder stumps.
+ */
+function buildUpperArm(team: Team, pal: TeamPalette, side: -1 | 1): THREE.BufferGeometry {
+  const parts: Part[] = [
+    // Deltoid shoulder dome rotating seamlessly with the humerus
+    {
+      geo: at(new THREE.SphereGeometry(0.066, 12, 10).scale(0.96, 1.06, 0.96), 0, -0.008, 0),
+      color: pal.jacket,
+    },
+    // Sculpted deltoid → bicep → elbow taper
+    {
+      geo: sculptTube(
+        [
+          { y: -UPPER_LEN, rx: 0.044, rz: 0.045, ao: 0.86 },
+          { y: -UPPER_LEN * 0.56, rx: 0.054, rz: 0.057, oz: -0.004, ao: 1.02 },
+          { y: -UPPER_LEN * 0.2, rx: 0.06, rz: 0.06, ao: 1.04 },
+          { y: 0.0, rx: 0.062, rz: 0.06, ao: 0.92 },
+        ],
+        12,
+        pal.jacket,
+      ),
+      color: pal.jacket,
+    },
+    // Rolled tactical sleeve band near elbow
+    {
+      geo: cylAt(0.048, 0.046, 0.032, 10, 0, -UPPER_LEN + 0.028, 0),
+      color: shade(pal.jacket, -0.16),
+    },
   ];
 
-  /* Laces: four bars climbing the tongue. Without a fastening a boot is just a
-     box, which is exactly what it read as before. */
-  for (let i = 0; i < 4; i++) {
+  // Team IFF shoulder patch (CT: steel-blue patch; T: bold crimson armband on left bicep!)
+  if (team === 'CT') {
     parts.push({
-      geo: at(new THREE.BoxGeometry(0.062, 0.007, 0.011), 0, -sole + 0.058 + i * 0.017, -0.09 - i * 0.007),
-      color: METAL,
+      geo: boxAt(0.012, 0.046, 0.056, side * 0.059, -0.088, 0, 0, 0, -side * 0.08),
+      color: pal.accent,
+    });
+  } else if (side === -1) {
+    parts.push({
+      geo: sculptTube(
+        [
+          { y: -0.145, rx: 0.059, rz: 0.061, ao: 0.95 },
+          { y: -0.085, rx: 0.062, rz: 0.063, ao: 1.04 },
+        ],
+        12,
+        pal.accent,
+      ),
+      color: pal.accent,
     });
   }
 
@@ -520,119 +1089,254 @@ function buildFoot(): THREE.BufferGeometry {
 }
 
 /**
- * Upper arm, authored hanging −Y from the shoulder and oriented by the IK solve.
- * Tapers 0.048 → 0.042 so it flows out of the deltoid instead of butting into it.
+ * Forearm + compact sculpted tactical gloved hand (no spider-prong claws!).
+ *
+ * Authored hanging −Y from elbow, with the palm facing inward/forward cleanly
+ * when aligned by the real-time IK twist frame.
  */
-function buildUpperArm(cloth: number): THREE.BufferGeometry {
-  return mergeParts([
-    { geo: at(limb(0.048, 0.042, UPPER_LEN, 10), 0, -UPPER_LEN / 2), color: cloth },
-    // rolled sleeve cuff just above the elbow
-    { geo: at(limb(0.046, 0.047, 0.038, 10), 0, -UPPER_LEN + 0.032), color: shade(cloth, -0.14) },
-  ]);
-}
+function buildForearm(
+  pal: TeamPalette,
+  side: -1 | 1,
+): { cloth: THREE.BufferGeometry; gear: THREE.BufferGeometry } {
+  const wristY = -FORE_LEN;
 
-/**
- * Forearm + gloved hand, authored hanging −Y from the elbow.
- *
- * The forearm now tapers 0.048 → 0.030 into an actual wrist; it previously ran
- * 0.051 → 0.044 and stopped flat, so there was no wrist at all. The hand is a
- * palm carrying four two-segment fingers and an opposed thumb, curled around the
- * weapon at `HAND_GRIP` from the wrist.
- *
- * `side` mirrors the thumb: the left support hand approaches the handguard from
- * the opposite side, so a single shared buffer would put both thumbs on the same
- * edge and read wrong from the front.
- */
-function buildForearm(cloth: number, side: 1 | -1): THREE.BufferGeometry {
-  const parts: Part[] = [
-    { geo: at(new THREE.SphereGeometry(0.050, 8, 6), 0, 0), color: cloth },
-    { geo: at(limb(0.048, 0.030, FORE_LEN, 10), 0, -FORE_LEN / 2), color: cloth },
-    // sleeve cuff — the fabric has to end somewhere before the glove starts
-    { geo: at(limb(0.034, 0.033, 0.032, 10), 0, -FORE_LEN + 0.038), color: shade(cloth, -0.14) },
-    // wrist
-    { geo: at(new THREE.SphereGeometry(0.030, 8, 6), 0, -FORE_LEN), color: GLOVE },
+  const clothParts: Part[] = [
+    // Elbow cap
+    { geo: at(new THREE.SphereGeometry(0.047, 10, 8), 0, 0, 0), color: shade(pal.jacket, -0.06) },
+    // Anatomical forearm swell tapering into wrist
+    {
+      geo: sculptTube(
+        [
+          { y: wristY + 0.015, rx: 0.031, rz: 0.029, ao: 0.88 },
+          { y: -FORE_LEN * 0.55, rx: 0.042, rz: 0.04, ao: 0.98 },
+          { y: -FORE_LEN * 0.16, rx: 0.048, rz: 0.047, ao: 1.03 },
+          { y: 0.0, rx: 0.046, rz: 0.046, ao: 0.92 },
+        ],
+        10,
+        pal.jacket,
+      ),
+      color: pal.jacket,
+    },
+    // Tactical velcro cuff
+    { geo: cylAt(0.035, 0.034, 0.026, 10, 0, wristY + 0.028, 0), color: pal.webbing },
   ];
 
-  /* palm — rounded slab from the wrist to the knuckles, sitting behind the grip */
-  const wristY = -FORE_LEN;
-  parts.push({ geo: at(new THREE.BoxGeometry(0.076, 0.084, 0.032), 0, wristY - 0.03, -0.004), color: GLOVE });
+  // Compact tactical gloved hand (moulded knuckle shell + curled finger block + thumb)
+  const knuckle = new THREE.SphereGeometry(0.034, 8, 6);
+  knuckle.scale(0.86, 0.9, 1.05);
+  knuckle.translate(0, wristY - 0.042, -0.008);
 
-  /* four fingers wrapping the weapon, side by side across the palm */
-  const knuckleY = wristY - 0.072;
-  for (let i = 0; i < 4; i++) {
-    const x = (i - 1.5) * 0.021;
-    const p0 = new THREE.Vector3(x, knuckleY, -0.006);
-    const p1 = new THREE.Vector3(x, knuckleY - 0.03, -0.042);
-    const p2 = new THREE.Vector3(x, knuckleY - 0.016, -0.074);
-    parts.push({ geo: bone(p0, p1, 0.0104, 0.0118), color: GLOVE });
-    parts.push({ geo: at(new THREE.SphereGeometry(0.0104, 6, 5), p1.x, p1.y, p1.z), color: GLOVE });
-    parts.push({ geo: bone(p1, p2, 0.0092, 0.0104), color: GLOVE });
-    parts.push({ geo: at(new THREE.SphereGeometry(0.0092, 6, 5), p2.x, p2.y, p2.z), color: GLOVE });
-  }
+  const gearParts: Part[] = [
+    // Subtle fitted protective elbow pad on the posterior (+Z) face
+    {
+      geo: at(new THREE.SphereGeometry(0.036, 8, 6).scale(0.84, 1.0, 0.48), 0, -0.004, 0.024),
+      color: pal.webbing,
+    },
+    // Glove cuff & wrist
+    { geo: at(new THREE.SphereGeometry(0.031, 8, 6), 0, wristY, 0), color: pal.glove },
+    // Sculpted palm & knuckle guard
+    { geo: boxAt(0.044, 0.064, 0.058, 0, wristY - 0.032, -0.004), color: pal.glove },
+    { geo: knuckle, color: shade(pal.glove, 0.18) },
+    // Curled fingers wrapping cleanly around the weapon grip / handguard
+    { geo: boxAt(0.04, 0.046, 0.042, -side * 0.012, wristY - 0.064, -0.02, 0.35), color: pal.glove },
+    // Opposed thumb gripping the inner face
+    { geo: boxAt(0.022, 0.044, 0.026, -side * 0.024, wristY - 0.04, -0.024, 0.25, 0, side * 0.3), color: pal.glove },
+  ];
 
-  /* opposed thumb, crossing the near side of the grip */
-  const t0 = new THREE.Vector3(side * 0.038, wristY - 0.022, 0.006);
-  const t1 = new THREE.Vector3(side * 0.048, wristY - 0.058, -0.026);
-  const t2 = new THREE.Vector3(side * 0.03, wristY - 0.058, -0.056);
-  parts.push({ geo: bone(t0, t1, 0.0128, 0.0142), color: GLOVE });
-  parts.push({ geo: bone(t1, t2, 0.0112, 0.0128), color: GLOVE });
-  parts.push({ geo: at(new THREE.SphereGeometry(0.0112, 6, 5), t2.x, t2.y, t2.z), color: GLOVE });
-
-  return mergeParts(parts);
-}
-
-/** Rifle silhouette, muzzle toward −Z, origin at the grip. */
-function buildGun(): THREE.BufferGeometry {
-  const barrel = new THREE.CylinderGeometry(0.018, 0.018, 0.3, 8);
-  barrel.rotateX(Math.PI / 2);
-  const mag = new THREE.BoxGeometry(0.055, 0.16, 0.08);
-  mag.rotateX(-0.22);
-  const grip = new THREE.BoxGeometry(0.05, 0.11, 0.06);
-  grip.rotateX(0.3);
-
-  return mergeParts([
-    { geo: at(new THREE.BoxGeometry(0.075, 0.09, 0.3), 0, 0, -0.1), color: METAL },
-    { geo: at(barrel, 0, 0.012, -0.34), color: METAL },
-    { geo: at(new THREE.BoxGeometry(0.066, 0.072, 0.2), 0, 0.004, -0.26), color: WOOD },
-    { geo: at(new THREE.BoxGeometry(0.06, 0.075, 0.24), 0, -0.012, 0.16), color: WOOD },
-    { geo: at(mag, 0, -0.1, -0.06), color: METAL },
-    { geo: at(grip, 0, -0.088, 0.05), color: DARK },
-    { geo: at(new THREE.BoxGeometry(0.016, 0.046, 0.016), 0, 0.05, -0.3), color: METAL },
-  ]);
+  return { cloth: mergeParts(clothParts), gear: mergeParts(gearParts) };
 }
 
 /* ---------------------------------------------------------------- cache */
 
-const geoCache = new Map<string, THREE.BufferGeometry>();
-
-function cached(key: string, build: () => THREE.BufferGeometry): THREE.BufferGeometry {
-  let g = geoCache.get(key);
-  if (!g) {
-    g = build();
-    geoCache.set(key, g);
-  }
-  return g;
+interface TeamGeoSet {
+  pelvis: THREE.BufferGeometry;
+  spine: THREE.BufferGeometry;
+  chestCloth: THREE.BufferGeometry;
+  chestGear: THREE.BufferGeometry;
+  headCloth: THREE.BufferGeometry;
+  headGear: THREE.BufferGeometry;
+  headSkin: THREE.BufferGeometry;
+  headLens: THREE.BufferGeometry;
+  thighLCloth: THREE.BufferGeometry;
+  thighLGear: THREE.BufferGeometry;
+  thighRCloth: THREE.BufferGeometry;
+  thighRGear: THREE.BufferGeometry;
+  shinCloth: THREE.BufferGeometry;
+  shinGear: THREE.BufferGeometry;
+  foot: THREE.BufferGeometry;
+  upperL: THREE.BufferGeometry;
+  upperR: THREE.BufferGeometry;
+  foreLCloth: THREE.BufferGeometry;
+  foreLGear: THREE.BufferGeometry;
+  foreRCloth: THREE.BufferGeometry;
+  foreRGear: THREE.BufferGeometry;
 }
 
-/* ------------------------------------------------------------------ pose */
+const geoCache = new Map<Team, TeamGeoSet>();
+
+function getTeamGeos(team: Team): TeamGeoSet {
+  let set = geoCache.get(team);
+  if (set) return set;
+
+  const pal = team === 'CT' ? CT_PALETTE : T_PALETTE;
+  const chest = buildChest(team, pal);
+  const head = buildHead(team, pal);
+  const thighL = buildThigh(pal, -1);
+  const thighR = buildThigh(pal, 1);
+  const shin = buildShin(pal);
+  const foreL = buildForearm(pal, -1);
+  const foreR = buildForearm(pal, 1);
+
+  set = {
+    pelvis: buildPelvis(pal),
+    spine: buildSpineBridge(pal),
+    chestCloth: chest.cloth,
+    chestGear: chest.gear,
+    headCloth: head.cloth,
+    headGear: head.gear,
+    headSkin: head.skin,
+    headLens: head.lens,
+    thighLCloth: thighL.cloth,
+    thighLGear: thighL.gear,
+    thighRCloth: thighR.cloth,
+    thighRGear: thighR.gear,
+    shinCloth: shin.cloth,
+    shinGear: shin.gear,
+    foot: buildFoot(pal),
+    upperL: buildUpperArm(team, pal, -1),
+    upperR: buildUpperArm(team, pal, 1),
+    foreLCloth: foreL.cloth,
+    foreLGear: foreL.gear,
+    foreRCloth: foreR.cloth,
+    foreRGear: foreR.gear,
+  };
+  geoCache.set(team, set);
+  return set;
+}
+
+/* ----------------------------------------------------------- math utils */
+
+/**
+ * Build a rotation quaternion whose local −Y points along `boneDir` and whose
+ * local +X aligns as closely as possible with `refRight` (twist-free!).
+ */
+function orientBoneDown(
+  boneDir: THREE.Vector3,
+  refRight: THREE.Vector3,
+  outQ: THREE.Quaternion,
+): void {
+  // Local +Y = -boneDir
+  vBasisY.copy(boneDir).negate().normalize();
+  // Project refRight perpendicular to Y
+  vBasisX.copy(refRight).addScaledVector(vBasisY, -refRight.dot(vBasisY));
+  if (vBasisX.lengthSq() < 1e-6) {
+    // Fallback perpendicular axis if refRight is collinear with bone
+    vBasisX.set(1, 0, 0);
+    if (Math.abs(vBasisY.x) > 0.9) vBasisX.set(0, 0, 1);
+    vBasisX.addScaledVector(vBasisY, -vBasisX.dot(vBasisY));
+  }
+  vBasisX.normalize();
+  vBasisZ.crossVectors(vBasisX, vBasisY).normalize();
+  m4.makeBasis(vBasisX, vBasisY, vBasisZ);
+  outQ.setFromRotationMatrix(m4);
+}
+
+/**
+ * Allocation-free real-time 2-bone arm IK in torso space.
+ * Places the palm cleanly onto `target` with twist aligned to the elbow bend plane.
+ */
+function solveArmRealtime(
+  shoulderX: number,
+  shoulderY: number,
+  target: THREE.Vector3,
+  poleX: number,
+  poleY: number,
+  poleZ: number,
+  side: -1 | 1,
+  armNode: THREE.Group,
+  foreNode: THREE.Group,
+): void {
+  const a = UPPER_LEN;
+  const b = FORE_LEN + HAND_GRIP;
+
+  vIkTo.set(target.x - shoulderX, target.y - shoulderY, target.z);
+  const rawDist = vIkTo.length();
+  const minD = Math.abs(a - b) + 0.015;
+  const maxD = a + b - 0.008;
+  const d = Math.max(minD, Math.min(maxD, rawDist));
+  if (rawDist > 1e-6) vIkTo.multiplyScalar(1 / rawDist);
+  else vIkTo.set(0, -1, 0);
+
+  const cosAlpha = Math.max(-1, Math.min(1, (a * a + d * d - b * b) / (2 * a * d)));
+  const alpha = Math.acos(cosAlpha);
+
+  vIkPole.set(poleX, poleY, poleZ);
+  vIkPerp.copy(vIkPole).addScaledVector(vIkTo, -vIkPole.dot(vIkTo));
+  if (vIkPerp.lengthSq() < 1e-6) vIkPerp.set(side, -1, 0).addScaledVector(vIkTo, -vIkTo.y);
+  vIkPerp.normalize();
+
+  // Direction from shoulder to elbow
+  vIkUpper
+    .copy(vIkTo)
+    .multiplyScalar(Math.cos(alpha))
+    .addScaledVector(vIkPerp, Math.sin(alpha))
+    .normalize();
+
+  // Elbow position in torso space
+  vIkElbow.set(
+    shoulderX + vIkUpper.x * a,
+    shoulderY + vIkUpper.y * a,
+    vIkUpper.z * a,
+  );
+
+  // Direction from elbow to target grip
+  vIkFore.set(
+    target.x - vIkElbow.x,
+    target.y - vIkElbow.y,
+    target.z - vIkElbow.z,
+  );
+  if (vIkFore.lengthSq() < 1e-6) vIkFore.copy(vIkUpper);
+  else vIkFore.normalize();
+
+  // Bend plane normal keeps elbow pad pointing outward-back and palm facing weapon
+  vIkNormal.crossVectors(vIkUpper, vIkFore);
+  if (vIkNormal.lengthSq() < 1e-6) vIkNormal.set(side, 0, 0);
+  else vIkNormal.normalize();
+  // Ensure consistent handedness for left vs right arm
+  if (vIkNormal.x * side < 0) vIkNormal.negate();
+
+  // Upper arm: local −Y = vIkUpper, local +Z ≈ bend outward (vIkPerp)
+  vBasisY.copy(vIkUpper).negate();
+  vBasisZ.copy(vIkPerp).addScaledVector(vBasisY, -vIkPerp.dot(vBasisY));
+  if (vBasisZ.lengthSq() < 1e-6) vBasisZ.set(0, 0, 1);
+  vBasisZ.normalize();
+  vBasisX.crossVectors(vBasisY, vBasisZ).normalize();
+  m4.makeBasis(vBasisX, vBasisY, vBasisZ);
+  qUpper.setFromRotationMatrix(m4);
+  armNode.quaternion.copy(qUpper);
+
+  // Forearm: local −Y = vIkFore, local +Z faces outward/elbow-back so curled fingers wrap weapon
+  vBasisY.copy(vIkFore).negate();
+  vBasisZ.copy(vIkPerp).addScaledVector(vBasisY, -vIkPerp.dot(vBasisY));
+  if (vBasisZ.lengthSq() < 1e-6) vBasisZ.set(0, 0, 1);
+  vBasisZ.normalize();
+  vBasisX.crossVectors(vBasisY, vBasisZ).normalize();
+  m4.makeBasis(vBasisX, vBasisY, vBasisZ);
+  qFore.setFromRotationMatrix(m4);
+
+  foreNode.quaternion.copy(qUpper).invert().multiply(qFore);
+}
 
 /* ------------------------------------------------------------ gait maths */
 
-/**
- * Raised-cosine window over a cyclic domain: 1 at `centre`, 0 beyond
- * ±`halfWidth`. Used for the two knee-flexion humps, because a human knee is not
- * a rectified sine — it has a small loading bump just after heel strike and a
- * large swing bump before the foot passes under the body.
- */
 function hump(u: number, centre: number, halfWidth: number): number {
   let d = u - centre;
-  d -= Math.floor(d + 0.5); // wrap to [-0.5, 0.5]
+  d -= Math.floor(d + 0.5);
   const x = Math.min(1, Math.abs(d) / halfWidth);
   const c = Math.cos((x * Math.PI) / 2);
   return c * c;
 }
 
-/** Smoothstep interpolation through a piecewise keyframe curve. */
 function curveAt(u: number, keys: readonly (readonly [number, number])[]): number {
   for (let i = 0; i < keys.length - 1; i++) {
     const [u0, v0] = keys[i];
@@ -645,42 +1349,37 @@ function curveAt(u: number, keys: readonly (readonly [number, number])[]): numbe
   return keys[keys.length - 1][1];
 }
 
-/**
- * Ankle keyframes over the cycle, radians, positive = plantarflexion (toe down).
- * Dorsiflexed at heel strike, flat through mid-stance, driving hard at push-off,
- * then dorsiflexed again through swing so the toe clears the ground.
- */
 const ANKLE_KEYS = [
-  [0.0, -0.09],
-  [0.1, 0.0],
-  [0.4, 0.1],
-  [STANCE_DUTY, 0.38],
-  [0.72, 0.02],
-  [0.9, -0.06],
-  [1.0, -0.09],
+  [0.0, -0.08],
+  [0.12, 0.0],
+  [0.42, 0.09],
+  [STANCE_DUTY, 0.34],
+  [0.74, 0.02],
+  [0.9, -0.05],
+  [1.0, -0.08],
 ] as const;
 
 interface LegAngles {
-  /** hip flexion, + forward */
   hip: number;
-  /** knee flexion, + bends the shin backward */
   knee: number;
-  /** ankle, + toe down */
   ankle: number;
-  /** vertical distance from the hip joint to the lowest point of the sole */
   drop: number;
 }
 
 /**
- * One leg's joint angles at normalised cycle position `u`.
+ * Compute one leg's anatomical pitch angles + closed-chain sole depth.
  *
- * Hip: a cosine sweep through stance (flexed at strike, extended at toe-off) and
- * a mirrored sweep through swing. Knee: baseline flex plus the two anatomical
- * humps. Drop: the closed-chain vertical span `L1·cos θ + L2·cos(θ − κ)` plus
- * however far the rotated sole reaches below the ankle — so the caller can set
- * hip height from geometry rather than from a decorative sine.
+ * When `crouch > 0`, deepens both hip and knee flexion cleanly into a compact
+ * tactical combat crouch (~1.15 m total height, matching 1.20 m brick cover).
  */
-function gaitLeg(u: number, amp: number, run: number, crouch: number, gaitW: number): LegAngles {
+function gaitLeg(
+  u: number,
+  amp: number,
+  run: number,
+  crouch: number,
+  gaitW: number,
+  isRearCrouchLeg: boolean,
+): LegAngles {
   let hipSwing: number;
   if (u < STANCE_DUTY) {
     hipSwing = amp * Math.cos((Math.PI * u) / STANCE_DUTY);
@@ -689,61 +1388,46 @@ function gaitLeg(u: number, amp: number, run: number, crouch: number, gaitW: num
     hipSwing = -amp * Math.cos(Math.PI * s);
   }
 
-  /* A knee is never locked: ~3° baseline, rising to ~20° at speed, because a
-     runner lands with the joint already loaded. */
-  const base = 0.05 + 0.3 * run;
+  const base = 0.08 + 0.24 * run;
   const kneeSwing =
     base +
-    (0.3 + 0.25 * run) * hump(u, 0.12, 0.26) +
-    (1.05 + 0.25 * run) * hump(u, 0.72, 0.24);
+    (0.28 + 0.22 * run) * hump(u, 0.12, 0.26) +
+    (0.95 + 0.22 * run) * hump(u, 0.72, 0.24);
 
-  /* Crouch deepens both joints; the hip height then falls out of the geometry.
-     `gaitW` fades the whole cycle out as the bot slows, so a standing bot holds
-     a settled pose instead of cycling the swing curves on the spot. */
-  const h = hipSwing * gaitW + crouch * 0.92;
-  const k = 0.05 + (kneeSwing - 0.05) * gaitW + crouch * 1.8;
+  // Tactical crouch: front leg bends deep forward, rear leg drops low toward a combat kneel
+  const stillCrouch = crouch * (1 - gaitW * 0.72);
+  const crouchHip = isRearCrouchLeg
+    ? crouch * 1.48 - stillCrouch * 1.18
+    : crouch * 1.48;
+  const crouchKnee = isRearCrouchLeg
+    ? crouch * 2.32 - stillCrouch * 0.44
+    : crouch * 2.32;
 
-  /*
-   * Ankle. `h − k` is the shin's angle from vertical, so cancelling it holds the
-   * sole parallel to the floor; the keyframe curve then layers heel-strike and
-   * push-off on top of that flat reference. Previously the sole depth was taken
-   * from the ankle angle alone, ignoring the thigh and shin entirely, so a
-   * crouched bot's feet floated or sank. Dorsiflexion is clamped to a plausible
-   * 23° — past that a real heel lifts, and letting it lift is more honest than
-   * rotating the foot through the floor.
-   */
+  const h = hipSwing * gaitW + crouchHip;
+  const k = 0.08 + (kneeSwing - 0.08) * gaitW + crouchKnee;
+
   const swing = u < STANCE_DUTY ? 0 : Math.min(1, (u - STANCE_DUTY) / 0.2);
   const grounded = 1 - swing * swing * (3 - 2 * swing) * gaitW;
   const ankle = Math.max(
-    -0.4,
-    Math.min(0.62, (h - k) * grounded + curveAt(u, ANKLE_KEYS) * gaitW),
+    -0.55,
+    Math.min(0.65, (h - k) * grounded + curveAt(u, ANKLE_KEYS) * gaitW),
   );
 
-  const legDrop = KNEE_DROP * Math.cos(h) + SHIN_LEN * Math.cos(h - k);
-
-  /* Lowest point of the sole, measured down from the ankle, using the foot's
-     true world pitch `h − k − ankle`. */
+  const legDrop = THIGH_LEN * Math.cos(h) + SHIN_LEN * Math.cos(h - k);
   const a = h - k - ankle;
   const ca = Math.cos(a);
   const sa = Math.sin(a);
   const heel = -ANKLE_Y * ca - HEEL_Z * sa;
   const toe = -ANKLE_Y * ca - TOE_Z * sa;
   const sole = -Math.min(heel, toe);
+  // When kneeling on the rear leg, the knee itself is the lowest contact (~0.065 radius)
+  const kneeContact = THIGH_LEN * Math.cos(h) + 0.065;
+  const drop = isRearCrouchLeg && stillCrouch > 0.4 ? Math.max(kneeContact, legDrop + 0.04) : legDrop + sole;
 
-  return { hip: h, knee: k, ankle, drop: legDrop + sole };
+  return { hip: h, knee: k, ankle, drop };
 }
 
-/* -------------------------------------------------------------- death */
-
-/**
- * Death is no longer a timeline.
- *
- * This block used to hold the phase boundaries of a scripted collapse — buckle
- * at 0.34 s, topple by 1.0 s, settle after — plus the easing helpers that drove
- * them. All of it is gone. `ragdoll.ts` integrates the body under gravity at a
- * fixed 120 Hz and the pose is whatever the solver settles into, so there is no
- * timeline to tune and no shared shape for two deaths to collapse into.
- */
+/* ---------------------------------------------------------------- model */
 
 export interface BotPose {
   x: number;
@@ -752,26 +1436,35 @@ export interface BotPose {
   pitch: number;
   crouch: number; // 0..1
   move: number; // 0..1 stride amplitude
-  phase: number; // stride phase, radians (2π = one full cycle = two steps)
+  phase: number; // stride phase, radians
   dead: boolean;
   deathT: number;
-  /** world position of the killing shot — the body falls away from it */
+  /** World position of the killing shot — body collapses away from it. */
   deathFromX?: number;
   deathFromZ?: number;
-  /** the killing blow took the head: collapses instantly instead of staggering */
+  /** Headshot kill collapses faster with sharp skull knockback. */
   deathHeadshot?: boolean;
   firing: number; // 0..1 muzzle flash timer
-  /** true horizontal speed in m/s — drives stride length and cadence */
+  /** True horizontal speed in m/s. */
   speed?: number;
-  /** holding a target: squares the shoulders and stills the gait */
+  /** World velocity components for directional strafing and ragdoll momentum. */
+  velX?: number;
+  velZ?: number;
+  /** Holding a target: engages bladed tactical shooting stance. */
   aiming?: boolean;
+  /** Active weapon id (1..5) for 3rd-person model & hand IK anchors. */
+  weapon?: WeaponId;
+  /** Reload state: moves support hand smoothly to magazine well. */
+  reloading?: boolean;
+  reloadProgress?: number; // 0..1
+  /** Hit flinch intensity (0..1) when freshly struck by a bullet. */
+  hitFlinch?: number;
 }
 
 export class BotModel {
   readonly group = new THREE.Group();
   private root = new THREE.Group();
   private hips = new THREE.Group();
-  /** lumbar — bends the trunk independently of the pelvis */
   private spine = new THREE.Group();
   private torso = new THREE.Group();
   private head = new THREE.Group();
@@ -779,72 +1472,46 @@ export class BotModel {
   private thighR = new THREE.Group();
   private shinL = new THREE.Group();
   private shinR = new THREE.Group();
-  /** ankle joints — the reason the foot is a separate buffer */
   private footL = new THREE.Group();
   private footR = new THREE.Group();
   private armL = new THREE.Group();
   private armR = new THREE.Group();
   private foreL = new THREE.Group();
   private foreR = new THREE.Group();
+
   private gun: THREE.Mesh;
+  private weaponId: WeaponId;
+  private weaponSpec: BotWeaponSpec;
   private flash: THREE.Mesh;
+  private flashMat: THREE.MeshBasicMaterial;
   private shadow: THREE.Mesh;
 
-  /* IK rest poses, so animation offsets compose instead of overwriting them */
-  private armBaseL = new THREE.Quaternion();
-  private armBaseR = new THREE.Quaternion();
-  private foreBaseL = new THREE.Quaternion();
-  private foreBaseR = new THREE.Quaternion();
-  /** previous yaw, for gaze lead — the head starts a turn before the body */
   private prevYaw = 0;
-  /**
-   * The rifle is released on death and reparented to `group`, so it falls under
-   * its own gravity instead of inheriting the corpse's 90° tilt — as a child of
-   * the torso it ended up standing on end, driving its muzzle through the floor.
-   */
-  private gunAttached = true;
-  private gunRestY = GUN_Y;
-
-  /**
-   * Segment meshes the death floor-probe measures. The rifle is deliberately
-   * absent: it is released on death and lands under its own gravity, so folding
-   * it into the body measurement would lift the corpse to keep the *gun* off
-   * the floor.
-   */
-  private bodyMeshes: THREE.Mesh[] = [];
-  /**
-   * Decimated vertex samples per segment, in that segment's local space.
-   *
-   * A bounding *box* is not good enough here: the corner of a cylinder's box
-   * sits at r√2 from the axis, so a head rolled to 40° would report a dip ~5 cm
-   * deeper than the skull actually reaches — and because the correction lifts
-   * the whole root, every corpse would hover. Sampling the real surface is
-   * exact to within a few millimetres and costs ~600 point transforms.
-   */
-  private bodySamples: Float32Array[] = [];
-  /** Re-rolled on each new death so the same bot never falls identically twice. */
-  private deathSeed = 0.5;
   private wasDead = false;
-
-  /**
-   * Verlet ragdoll that drives the corpse once a bot dies.
-   *
-   * The previous death was a scripted pose: pelvis dropped, trunk rotated, limbs
-   * eased to authored angles. Every corpse therefore settled into the same shape
-   * and the body was not constrained by anything — which is why it arched,
-   * hovered and repeated. This solves the fall instead of drawing it.
-   */
-  private rag = new Ragdoll();
   private prevDeathT = 0;
-  /** Walls near the corpse, filtered once at death rather than every substep. */
-  private deathSolids: AABB[] = [];
 
-  /** Register a segment mesh for the death floor probe, with its vertex samples. */
-  private track(m: THREE.Mesh): THREE.Mesh {
+  /* Ragdoll & dropped-weapon physics */
+  private rag = new Ragdoll();
+  private deathSolids: AABB[] = [];
+  private gunAttached = true;
+  private gunPos = new THREE.Vector3();
+  private gunVel = new THREE.Vector3();
+  private gunAng = new THREE.Vector3();
+  private gunQuat = new THREE.Quaternion();
+  private gunSettled = false;
+
+  /* Authored living joint offsets so respawns restore 100% cleanly */
+  private rigBase: { n: THREE.Object3D; x: number; y: number; z: number }[] = [];
+  /** Body meshes + decimated vertex samples for exact corpse floor clearance (excludes gun & flash). */
+  private bodyMeshes: THREE.Mesh[] = [];
+  private bodySamples: Float32Array[] = [];
+  private floorLift = 0;
+
+  private trackBody(m: THREE.Mesh): THREE.Mesh {
     this.bodyMeshes.push(m);
-    const pos = m.geometry.attributes.position;
+    const pos = m.geometry.attributes.position as THREE.BufferAttribute;
     const n = pos.count;
-    const stride = Math.max(1, Math.floor(n / 48));
+    const stride = Math.max(1, Math.floor(n / 36));
     const out: number[] = [];
     for (let i = 0; i < n; i += stride) {
       out.push(pos.getX(i), pos.getY(i), pos.getZ(i));
@@ -853,118 +1520,100 @@ export class BotModel {
     return m;
   }
 
-  constructor(team: Team) {
-    const cloth = team === 'CT' ? TEAM_CT_COLOR : TEAM_T_COLOR;
-    const vest = team === 'CT' ? 0x1d2f44 : 0x3d3722;
+  constructor(team: Team, initialWeapon: WeaponId = team === 'CT' ? 2 : 1) {
+    const mats = ensureMaterials();
+    const tm = mats.teams[team];
+    const geos = getTeamGeos(team);
 
-    const pelvisGeo = cached(`pelvis-${team}`, () => buildPelvis(cloth));
-    const chestGeo = cached(`chest-${team}`, () => buildChest(cloth, vest, cloth));
-    const headGeo = cached(`head-${team}`, () => buildHead(cloth));
-    const thighGeo = cached(`thigh-${team}`, () => buildThigh(cloth));
-    const shinGeo = cached(`shin-${team}`, () => buildShin(cloth));
-    const upperGeo = cached(`upperarm-${team}`, () => buildUpperArm(cloth));
-    const foreGeoR = cached(`forearm-${team}-r`, () => buildForearm(cloth, 1));
-    const foreGeoL = cached(`forearm-${team}-l`, () => buildForearm(cloth, -1));
-    const footGeo = cached('foot', () => buildFoot());
-    const gunGeo = cached('gun', () => buildGun());
-
-    this.shadow = new THREE.Mesh(shadowGeo, shadowMat);
+    // Soft radial contact shadow (no hard polygon disc!)
+    this.shadow = new THREE.Mesh(mats.shadowGeo, mats.shadowMat);
     this.shadow.rotation.x = -Math.PI / 2;
-    this.shadow.position.y = 0.015;
+    this.shadow.position.y = 0.012;
     this.group.add(this.shadow, this.root);
 
-    this.hips.position.y = HIP_Y;
+    // Pelvis
+    this.hips.position.set(0, HIP_Y, 0);
     this.root.add(this.hips);
-    this.hips.add(this.track(new THREE.Mesh(pelvisGeo, bodyMat)));
+    this.hips.add(this.trackBody(new THREE.Mesh(geos.pelvis, tm.cloth)));
 
-    /* legs — hip pivot → thigh, knee pivot → shin, ankle pivot → foot */
+    // Legs (mirrored L/R thighs!)
     this.thighL.position.set(-HIP_X, 0, 0);
     this.thighR.position.set(HIP_X, 0, 0);
-    this.thighL.add(this.track(new THREE.Mesh(thighGeo, bodyMat)));
-    this.thighR.add(this.track(new THREE.Mesh(thighGeo, bodyMat)));
-    this.shinL.position.y = -KNEE_DROP;
-    this.shinR.position.y = -KNEE_DROP;
-    this.shinL.add(this.track(new THREE.Mesh(shinGeo, bodyMat)));
-    this.shinR.add(this.track(new THREE.Mesh(shinGeo, bodyMat)));
-    this.footL.position.y = -SHIN_LEN;
-    this.footR.position.y = -SHIN_LEN;
-    this.footL.add(this.track(new THREE.Mesh(footGeo, bodyMat)));
-    this.footR.add(this.track(new THREE.Mesh(footGeo, bodyMat)));
+    this.thighL.add(this.trackBody(new THREE.Mesh(geos.thighLCloth, tm.cloth)), new THREE.Mesh(geos.thighLGear, tm.gear));
+    this.thighR.add(this.trackBody(new THREE.Mesh(geos.thighRCloth, tm.cloth)), new THREE.Mesh(geos.thighRGear, tm.gear));
+
+    this.shinL.position.set(0, -THIGH_LEN, 0);
+    this.shinR.position.set(0, -THIGH_LEN, 0);
+    this.shinL.add(this.trackBody(new THREE.Mesh(geos.shinCloth, tm.cloth)), new THREE.Mesh(geos.shinGear, tm.gear));
+    this.shinR.add(this.trackBody(new THREE.Mesh(geos.shinCloth, tm.cloth)), new THREE.Mesh(geos.shinGear, tm.gear));
+
+    this.footL.position.set(0, -SHIN_LEN, 0);
+    this.footR.position.set(0, -SHIN_LEN, 0);
+    this.footL.add(this.trackBody(new THREE.Mesh(geos.foot, tm.gear)));
+    this.footR.add(this.trackBody(new THREE.Mesh(geos.foot, tm.gear)));
+
     this.shinL.add(this.footL);
     this.shinR.add(this.footR);
     this.thighL.add(this.shinL);
     this.thighR.add(this.shinR);
     this.hips.add(this.thighL, this.thighR);
 
-    /* torso carries chest, head, arms and weapon so aim pitch stays coherent */
+    // Spine (waist pivot) → Torso (ribcage pivot) → Head & Arms
+    this.spine.position.set(0, SPINE_Y, 0);
+    this.spine.add(new THREE.Mesh(geos.spine, tm.cloth));
     this.hips.add(this.spine);
-    this.spine.add(this.torso);
-    /* The carrier is cordura, so it belongs on the cloth material. Drawing it
-       with the hard-kit material was what made the torso look like moulded
-       plastic rather than webbing. */
-    this.torso.add(this.track(new THREE.Mesh(chestGeo, bodyMat)));
 
-    this.head.position.y = HEAD_Y;
-    this.head.add(this.track(new THREE.Mesh(headGeo, gearMat)));
+    this.torso.position.set(0, TORSO_Y, 0);
+    this.torso.add(this.trackBody(new THREE.Mesh(geos.chestCloth, tm.cloth)), new THREE.Mesh(geos.chestGear, tm.gear));
+    this.spine.add(this.torso);
+
+    this.head.position.set(0, HEAD_Y, 0);
+    this.head.add(
+      this.trackBody(new THREE.Mesh(geos.headCloth, tm.cloth)),
+      this.trackBody(new THREE.Mesh(geos.headGear, tm.gear)),
+      new THREE.Mesh(geos.headSkin, tm.skin),
+      new THREE.Mesh(geos.headLens, tm.lens),
+    );
     this.torso.add(this.head);
 
-    /* arms — solved so each glove lands on its grip, elbow hung down and out */
-    const poseR = solveArm(
-      new THREE.Vector3(SHOULDER_X, SHOULDER_Y, 0),
-      new THREE.Vector3(GUN_X, GUN_Y, GUN_Z),
-      new THREE.Vector3(0.9, -0.45, 0.2),
-    );
-    const poseL = solveArm(
-      new THREE.Vector3(-SHOULDER_X, SHOULDER_Y, 0),
-      new THREE.Vector3(GUN_X, SUPPORT_Y, SUPPORT_Z),
-      new THREE.Vector3(-0.9, -0.45, 0.2),
-    );
-
-    this.armBaseR.copy(poseR.shoulder);
-    this.armBaseL.copy(poseL.shoulder);
-    this.foreBaseR.copy(poseR.elbow);
-    this.foreBaseL.copy(poseL.elbow);
-
+    // Arms (deltoid is part of upper arm so it moves naturally with the shoulder!)
     this.armL.position.set(-SHOULDER_X, SHOULDER_Y, 0);
-    this.armL.quaternion.copy(poseL.shoulder);
-    this.armL.add(this.track(new THREE.Mesh(upperGeo, bodyMat)));
-    this.foreL.position.y = -UPPER_LEN;
-    this.foreL.quaternion.copy(poseL.elbow);
-    this.foreL.add(this.track(new THREE.Mesh(foreGeoL, bodyMat)));
+    this.armL.add(this.trackBody(new THREE.Mesh(geos.upperL, tm.cloth)));
+    this.foreL.position.set(0, -UPPER_LEN, 0);
+    this.foreL.add(this.trackBody(new THREE.Mesh(geos.foreLCloth, tm.cloth)), this.trackBody(new THREE.Mesh(geos.foreLGear, tm.gear)));
     this.armL.add(this.foreL);
 
     this.armR.position.set(SHOULDER_X, SHOULDER_Y, 0);
-    this.armR.quaternion.copy(poseR.shoulder);
-    this.armR.add(this.track(new THREE.Mesh(upperGeo, bodyMat)));
-    this.foreR.position.y = -UPPER_LEN;
-    this.foreR.quaternion.copy(poseR.elbow);
-    this.foreR.add(this.track(new THREE.Mesh(foreGeoR, bodyMat)));
+    this.armR.add(this.trackBody(new THREE.Mesh(geos.upperR, tm.cloth)));
+    this.foreR.position.set(0, -UPPER_LEN, 0);
+    this.foreR.add(this.trackBody(new THREE.Mesh(geos.foreRCloth, tm.cloth)), this.trackBody(new THREE.Mesh(geos.foreRGear, tm.gear)));
     this.armR.add(this.foreR);
 
     this.torso.add(this.armL, this.armR);
 
-    this.gun = new THREE.Mesh(gunGeo, gearMat);
+    // Per-weapon 3rd-person firearm + per-bot crossed-plane muzzle flash
+    this.weaponId = initialWeapon;
+    this.weaponSpec = getBotWeapon(initialWeapon);
+    this.gun = new THREE.Mesh(this.weaponSpec.geo, mats.weapon);
     this.gun.position.set(GUN_X, GUN_Y, GUN_Z);
     this.torso.add(this.gun);
 
-    this.flash = new THREE.Mesh(flashGeo, flashMat);
-    this.flash.position.set(GUN_X, GUN_Y + 0.012, GUN_Z - 0.5);
+    this.flashMat = new THREE.MeshBasicMaterial({
+      map: getBotTextures().flash,
+      transparent: true,
+      opacity: 0.92,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    this.flash = new THREE.Mesh(mats.flashGeo, this.flashMat);
+    this.flash.position.copy(this.weaponSpec.muzzle);
     this.flash.visible = false;
-    this.torso.add(this.flash);
-  }
+    // Parenting flash to gun ensures it tracks aim pitch, crouch, and recoil automatically!
+    this.gun.add(this.flash);
 
-  /**
-   * Authored joint offsets, captured once from the freshly built rig.
-   *
-   * `apply` writes only *rotations* on the limb joints, so their positions are
-   * written exclusively by the ragdoll bridge. Nothing used to put them back:
-   * after a bot's first death its arms, shins and feet stayed displaced by the
-   * solver for the rest of the match, and the *next* death then measured bone
-   * lengths off that wreckage. That is the corruption — limbs in impossible
-   * places, and a corpse that jitters because its constraints were built from
-   * garbage it could never satisfy.
-   */
-  private rigBase: { n: THREE.Object3D; x: number; y: number; z: number }[] | null = null;
+    this.captureRigBase();
+  }
 
   private captureRigBase(): void {
     const nodes: THREE.Object3D[] = [
@@ -992,194 +1641,233 @@ export class BotModel {
     }));
   }
 
+  private restoreRigOffsets(): void {
+    if (!this.gunAttached) {
+      this.torso.add(this.gun);
+      this.gunAttached = true;
+    }
+    for (let i = 0; i < this.rigBase.length; i++) {
+      const b = this.rigBase[i];
+      b.n.position.set(b.x, b.y, b.z);
+    }
+  }
+
+  /** Swap 3rd-person weapon mesh when bot loadout differs from initial default. */
+  private syncWeapon(id?: WeaponId): void {
+    if (!id || id === this.weaponId) return;
+    this.weaponId = id;
+    this.weaponSpec = getBotWeapon(id);
+    this.gun.geometry = this.weaponSpec.geo;
+    this.flash.position.copy(this.weaponSpec.muzzle);
+  }
+
+  /** World-space position of the rifle barrel tip, for accurate tracer spawn. */
+  getMuzzleWorldPos(out: { x: number; y: number; z: number }): boolean {
+    if (!this.gunAttached || !this.group.visible) return false;
+    this.group.updateMatrixWorld(true);
+    tmpV1.copy(this.weaponSpec.muzzle).applyMatrix4(this.gun.matrixWorld);
+    out.x = tmpV1.x;
+    out.y = tmpV1.y;
+    out.z = tmpV1.z;
+    return true;
+  }
+
   /** Update pose from simulation state. */
   apply(p: BotPose): void {
-    if (this.rigBase === null) this.captureRigBase();
+    this.syncWeapon(p.weapon);
     this.group.position.set(p.x, 0, p.z);
-    this.root.rotation.y = p.yaw;
-
-    const crouch = Math.max(0, Math.min(1, p.crouch));
-    const move = Math.max(0, Math.min(1, p.move));
-
-    /* ---- gait driver -------------------------------------------------- */
-    /* Stride length is a linear fit to human gait data; hip amplitude is then
-       *derived* from it, so the foot excursion equals the ground the body
-       actually covers. That is what stops the feet skating. */
-    const speed = p.speed ?? move * 3.2;
-    const run = Math.max(0, Math.min(1, (speed - 2.2) / 2.6));
-    const stepLen = Math.min(1.05, 0.3 + 0.21 * speed);
-    const legLen = KNEE_DROP + SHIN_LEN;
-
-    /* Crouching shortens the step. Without this the legs keep swinging through
-       the full standing stride while the hips are 25 cm lower, which is what
-       produced the wide lunge in the crouch strip rather than a crouch. */
-    const gaitW = Math.min(1, move / 0.18);
-    const amp = Math.asin(Math.min(0.8, stepLen / (2 * legLen))) * (1 - crouch * 0.72);
-
-    const cyc = (((p.phase / TAU) % 1) + 1) % 1;
-    const legR = gaitLeg(cyc, amp, run, crouch, gaitW);
-    const legL = gaitLeg((cyc + 0.5) % 1, amp, run, crouch, gaitW);
-
-    /* ---- hip height solved from the legs ------------------------------ */
-    /* The pelvis sits exactly as high as the most extended leg allows, so the
-       stance sole stays on the floor and the vertical bob is a *consequence* of
-       the joint angles rather than a decorative sine. The old code clamped this
-       upward with a crouch-dependent `floorY`, which could raise the pelvis
-       above what the legs could reach — lifting both feet off the ground. */
-    const solvedY = Math.max(legL.drop, legR.drop);
-    const hipY = Math.max(0.34, Math.min(HIP_Y + 0.03, solvedY));
-    const hipDev = hipY - HIP_Y;
-
-    /* Weight shifts onto the stance leg (~2.5 cm) and the pelvis performs the
-       transverse rotation of normal gait (±4.3°), blading away from the target
-       when the bot is actually aiming. */
-    const strideNow = Math.min(1, move / 0.18);
-    const swayX = 0.025 * Math.sin(TAU * cyc) * strideNow;
-    const pelvisYaw = p.aiming
-      ? -0.12
-      : 0.075 * Math.sin(TAU * cyc) * strideNow;
-    const pelvisList = 0.085 * Math.sin(TAU * cyc + Math.PI / 2) * strideNow;
 
     if (p.dead) {
       this.applyDeath(p);
       return;
     }
-    this.wasDead = false;
 
-    /* Full euler reset, not just x. The death branch writes the tilt through a
-       quaternion, which leaves `rotation.z` non-zero; clearing only x let a
-       revived bot keep a lean from the pose it died in. */
+    // Safety guard: if transitioning back to alive without an explicit reset(), restore rig cleanly
+    if (this.wasDead || this.rag.ready) {
+      this.reset();
+      this.group.position.set(p.x, 0, p.z);
+    }
+
     this.root.rotation.set(0, p.yaw, 0);
-    this.root.position.y = 0;
+    this.root.position.set(0, 0, 0);
+    this.shadow.position.set(0, 0.012, 0);
+    this.shadow.scale.set(1, 1, 1);
     this.shadow.visible = true;
     this.group.visible = true;
 
-    /* pelvis carries the legs, so the weight shift and both rotations land here.
-       Crouching also carries the hips back over the heels — the counterweight to
-       the forward trunk lean below. The thigh pivots are pushed forward by the
-       same amount, so only the pelvis travels and the feet stay put. */
-    const hipBack = crouch * 0.06;
-    const stag = crouch * 0.075;
+    const crouch = Math.max(0, Math.min(1, p.crouch));
+    const move = Math.max(0, Math.min(1, p.move));
+    const speed = p.speed ?? move * 3.2;
+
+    /* ---- directional velocity decomposition (forward vs lateral strafe) ---- */
+    let fwdDot = 1;
+    let strafeFrac = 0;
+    if (p.velX !== undefined && p.velZ !== undefined && speed > 0.15) {
+      const fx = -Math.sin(p.yaw);
+      const fz = -Math.cos(p.yaw);
+      const rx = Math.cos(p.yaw);
+      const rz = -Math.sin(p.yaw);
+      const fwdSpd = p.velX * fx + p.velZ * fz;
+      const latSpd = p.velX * rx + p.velZ * rz;
+      fwdDot = fwdSpd / speed;
+      strafeFrac = latSpd / speed;
+    }
+
+    const run = Math.max(0, Math.min(1, (speed - 2.2) / 2.6));
+    const stepLen = Math.min(1.02, 0.28 + 0.2 * speed);
+    const legLen = THIGH_LEN + SHIN_LEN;
+    const gaitW = Math.min(1, move / 0.18);
+
+    // Reverse stride when backpedaling, dampen forward kick when strafing laterally
+    const dirSign = fwdDot < -0.25 ? -1 : 1;
+    const fwdWeight = Math.max(0.32, Math.abs(fwdDot));
+    const amp =
+      Math.asin(Math.min(0.75, stepLen / (2 * legLen))) *
+      (1 - crouch * 0.65) *
+      fwdWeight *
+      dirSign;
+
+    const cyc = (((p.phase / TAU) % 1) + 1) % 1;
+    const legR = gaitLeg(cyc, amp, run, crouch, gaitW, false);
+    const legL = gaitLeg((cyc + 0.5) % 1, amp, run, crouch, gaitW, true);
+
+    /* ---- hip height solved from the stance leg ------------------------ */
+    const solvedY = Math.max(legL.drop, legR.drop);
+    const hipY = Math.max(0.38, Math.min(HIP_Y + 0.02, solvedY));
+    const hipDev = hipY - HIP_Y;
+
+    const strideNow = gaitW;
+    const swayX = 0.022 * Math.sin(TAU * cyc) * strideNow;
+    const pelvisList = 0.065 * Math.sin(TAU * cyc + Math.PI / 2) * strideNow;
+
+    // Bladed combat stance when aiming (left shoulder slightly forward, right back)
+    const stanceBlade = p.aiming ? -0.24 : -0.14;
+    const pelvisYaw = stanceBlade + 0.065 * Math.sin(TAU * cyc) * strideNow * fwdWeight;
+
+    const hipBack = crouch * 0.045;
     this.hips.position.set(swayX, hipY, hipBack);
     this.hips.rotation.set(0, pelvisYaw, pelvisList);
 
-    /* Staggered stance: right foot forward, left back, both a little wider.
-       Translating a hip pivot in Z shifts the whole leg without changing its
-       vertical extent, so both soles stay planted without a per-leg knee solve. */
-    this.thighR.position.set(HIP_X + crouch * 0.022, 0, -hipBack - stag);
-    this.thighL.position.set(-HIP_X - crouch * 0.022, 0, -hipBack + stag);
+    // Keep thighs seated in their hip sockets (small stance width, zero detachment gap!)
+    const stanceWide = crouch * 0.015;
+    this.thighL.position.set(-HIP_X - stanceWide, 0, 0);
+    this.thighR.position.set(HIP_X + stanceWide, 0, 0);
 
-    /* legs — hip, knee and ankle each driven by their own anatomical curve */
-    this.thighL.rotation.set(legL.hip, 0, 0);
-    this.thighR.rotation.set(legR.hip, 0, 0);
-    this.shinL.rotation.x = -legL.knee;
-    this.shinR.rotation.x = -legR.knee;
-    this.footL.rotation.x = -legL.ankle;
-    this.footR.rotation.x = -legR.ankle;
+    // Lateral strafe hip abduction + counter-roll against pelvisList so legs stay grounded
+    const strafeStep = Math.sin(TAU * cyc) * strafeFrac * strideNow * 0.24;
+    const idleSpread = (1 - strideNow) * 0.045;
+    this.thighL.rotation.set(legL.hip, 0, -pelvisList - idleSpread + strafeStep);
+    this.thighR.rotation.set(legR.hip, 0, -pelvisList + idleSpread + strafeStep);
+    this.shinL.rotation.set(-legL.knee, 0, 0);
+    this.shinR.rotation.set(-legR.knee, 0, 0);
+    this.footL.rotation.set(-legL.ankle, -0.08 * (1 - strideNow), 0);
+    this.footR.rotation.set(-legR.ankle, 0.08 * (1 - strideNow), 0);
 
-    /* ---- trunk -------------------------------------------------------- */
+    /* ---- trunk, crouch lean, strafe bank & hit flinch ----------------- */
     const pitch = Math.max(-0.85, Math.min(0.85, p.pitch));
+    const flinch = Math.max(0, Math.min(1, p.hitFlinch ?? 0));
+    const flinchKick = Math.sin(flinch * Math.PI) * 0.24;
 
-    /* The thorax counter-rotates against the pelvis. That opposition is the
-       clearest "this is a body, not a mannequin" cue — and because the rifle is
-       a child of the thorax, it is rotated back by the same amount so the muzzle
-       still points exactly where the bullets go. */
-    const thoraxYaw = -pelvisYaw * 1.25;
-    const trunkYaw = pelvisYaw + thoraxYaw;
+    const counterYaw = -pelvisYaw * 0.85;
+    const trunkYaw = pelvisYaw + counterYaw;
+    const strafeBank = -strafeFrac * strideNow * 0.09;
 
-    /* Crouch posture: the lumbar spine flexes forward and the thoracic spine
-       extends back against it, which is how a person actually ducks — hips back,
-       lower back rounded, chest and head still up on the target. The previous
-       code applied *positive* X to both segments, and +X tilts the trunk toward
-       +Z, i.e. backward. That is the recline that read as leaning away. */
+    // Compact tactical crouch leans spine + thorax forward so head ducks below 1.20 m brick
     this.spine.rotation.set(
-      -crouch * 0.3 + pitch * 0.12,
-      thoraxYaw * 0.35,
-      -pelvisList * 0.25,
+      -crouch * 0.62 + pitch * 0.14 + flinchKick * 0.5,
+      counterYaw * 0.4,
+      -pelvisList * 0.35 + strafeBank * 0.5,
     );
-    this.torso.rotation.set(pitch * 0.3 + crouch * 0.16, thoraxYaw * 0.65, -pelvisList * 0.3);
+    this.torso.rotation.set(
+      -crouch * 0.26 + pitch * 0.32 + flinchKick * 0.5,
+      counterYaw * 0.6,
+      -pelvisList * 0.35 + strafeBank * 0.5,
+    );
 
-    /* Gaze stabilisation: the head cancels most of the trunk's yaw so the eyes
-       stay level, and leads the turn before the body follows. */
+    // Head stays level on target, leads turns slightly, and snaps slightly on hit flinch
     let dy = p.yaw - this.prevYaw;
     dy = Math.atan2(Math.sin(dy), Math.cos(dy));
     this.prevYaw = p.yaw;
-    const lead = Math.max(-0.38, Math.min(0.38, dy * 6));
+    const lead = Math.max(-0.34, Math.min(0.34, dy * 5.5));
     this.head.rotation.set(
-      pitch * 0.45,
-      -trunkYaw * 0.55 + lead,
-      -pelvisList * 0.4,
+      crouch * 0.8 + pitch * 0.45 + flinchKick * 0.8,
+      -trunkYaw * 0.85 + lead,
+      -pelvisList * 0.3 - strafeBank * 0.6,
     );
 
-    /* Cancel the residual crouch pitch so the rifle stays level while the body
-       ducks. The gun rotates about its grip origin, so the firing hand stays on
-       it and only the muzzle end lifts. */
-    this.gun.rotation.set(pitch * 0.42 + crouch * 0.14, -trunkYaw, 0);
-
-    /* ---- arms --------------------------------------------------------- */
+    /* ---- rifle pose & recoil / reload --------------------------------- */
     const recoil = p.firing > 0 ? p.firing : 0;
-    /* The weapon is braced: as the body drops the elbows absorb, which is what
-       keeps a carried rifle roughly level. Kept small because the hip drop is now
-       a translation of the pelvis, not a rotation of the trunk. */
-    const absorb = -hipDev * 0.5;
-    this.gun.position.y = GUN_Y;
+    const reloadArc = p.reloading ? Math.sin(Math.max(0, Math.min(1, p.reloadProgress ?? 0)) * Math.PI) : 0;
+    const breath = Math.sin(p.phase * 0.5) * 0.004 * (1 - strideNow);
 
-    tmpEuler.set(absorb * 0.6 + recoil * 0.15, 0, 0);
-    this.armR.quaternion.copy(this.armBaseR).multiply(tmpQuat.setFromEuler(tmpEuler));
-    tmpEuler.set(absorb * 0.6 + recoil * 0.09, 0, 0);
-    this.armL.quaternion.copy(this.armBaseL).multiply(tmpQuat.setFromEuler(tmpEuler));
+    // Keep weapon horizontal and pointed downrange even during deep crouch
+    const gunPitch = crouch * 0.86 + pitch * 0.52 + recoil * 0.14 - reloadArc * 0.26;
+    const gunYaw = -trunkYaw;
+    const gunRoll = reloadArc * 0.36;
 
-    tmpEuler.set(-crouch * 0.16 + pitch * 0.07 + absorb * 0.5, 0, 0);
-    this.foreR.quaternion.copy(this.foreBaseR).multiply(tmpQuat.setFromEuler(tmpEuler));
-    tmpEuler.set(-crouch * 0.24 + pitch * 0.1 + absorb * 0.4, 0, 0);
-    this.foreL.quaternion.copy(this.foreBaseL).multiply(tmpQuat.setFromEuler(tmpEuler));
+    this.gun.position.set(
+      GUN_X - reloadArc * 0.03,
+      GUN_Y + breath - hipDev * 0.06 - reloadArc * 0.04,
+      GUN_Z + recoil * 0.032,
+    );
+    this.gun.rotation.set(gunPitch, gunYaw, gunRoll);
 
+    /* ---- real-time 2-bone arm IK (hands locked to weapon!) ------------ */
+    // Transform weapon grip & support anchors directly into torso space
+    this.gun.updateMatrix();
+    vIkGripR.copy(this.weaponSpec.grip).applyMatrix4(this.gun.matrix);
+    vIkGripL
+      .copy(this.weaponSpec.support)
+      .lerp(this.weaponSpec.mag, reloadArc * 0.92)
+      .applyMatrix4(this.gun.matrix);
+
+    solveArmRealtime(
+      SHOULDER_X,
+      SHOULDER_Y,
+      vIkGripR,
+      0.88,
+      -0.62,
+      0.34,
+      1,
+      this.armR,
+      this.foreR,
+    );
+    solveArmRealtime(
+      -SHOULDER_X,
+      SHOULDER_Y,
+      vIkGripL,
+      -0.88,
+      -0.62,
+      0.34,
+      -1,
+      this.armL,
+      this.foreL,
+    );
+
+    /* ---- per-bot crossed-plane muzzle flash --------------------------- */
     this.flash.visible = p.firing > 0;
     if (p.firing > 0) {
-      const s = 0.6 + p.firing * 0.55;
+      const s = 0.72 + p.firing * 0.62;
       this.flash.scale.set(s, s, s);
-      flashMat.opacity = 0.55 + p.firing * 0.4;
+      this.flash.rotation.z = Math.random() * TAU;
+      this.flashMat.opacity = 0.5 + p.firing * 0.48;
     }
   }
 
-  /**
-   * Death choreography — impact → buckle → topple → settle.
-   *
-   * The previous version rotated a fully rigid plank 84.6° about its own feet
-   * and pushed it 12 cm further down. Two things were wrong with that. The pivot
-   * was at the ankles, so the chest swept *through* the floor (a point at height
-   * y and depth z lands at 0.094y + 0.996z, which puts the chest front 13 cm
-   * under). And nothing below the root ever moved, so the body fell as one piece
-   * with its knees locked and its rifle still shouldered.
-   *
-   * Death is solved, not drawn.
-   *
-   * `ragdoll.ts` integrates 17 joint particles under gravity at a fixed 120 Hz
-   * and this method maps the result onto the rig. There is no timeline, no
-   * phase table and no shared pose — so two deaths cannot collapse into the same
-   * shape, and the body conforms to the floor instead of being posed above or
-   * through it.
-   *
-   * Direction comes from the killing shot, which `damageBot` already receives.
-   * The *magnitude* of the impulse is art direction, not physics: a 7.62×39
-   * round carries ~5.7 kg·m/s, which against a 78 kg body is 0.073 m/s. Real
-   * gunshot victims are not thrown. The direction is honest; the strength is
-   * turned up so the hit reads.
-   */
+  /* -------------------------------------------------------------- death */
+
   private applyDeath(p: BotPose): void {
     const t = p.deathT;
     const head = p.deathHeadshot === true;
 
-    /* ---- physics ------------------------------------------------------ */
-    /* Seed once, from the pose the bot actually died in. Bone lengths are
-       measured off the living rig at that instant, so the first frame of physics
-       is identical to the last frame of animation — no pop at the transition. */
     if (!this.rag.ready) {
       this.seedRagdoll(p, head);
       this.prevDeathT = 0;
+      this.floorLift = 0;
       this.wasDead = true;
     }
-    const dt = Math.max(0, Math.min(0.1, t - this.prevDeathT));
+
+    const dt = Math.max(0, Math.min(0.08, t - this.prevDeathT));
     this.prevDeathT = t;
 
     this.root.position.set(0, 0, 0);
@@ -1187,66 +1875,138 @@ export class BotModel {
     this.rag.advance(dt, this.deathSolids);
     this.poseFromRagdoll();
 
-    /* The authored pose blocks that used to live here — root tilt, buckle drop,
-       leg fold, trunk bend, arm slerp — are all gone. Every one of them was a
-       hand-chosen angle, which is precisely why every corpse settled into the
-       same shape. `poseFromRagdoll` above now derives the whole skeleton from
-       solved particle positions instead. */
+    /* Exact visible-body floor clearance (excludes dropped gun & flash), gently
+       damped and capped so the fallen body rests flush on the dirt without hovering. */
+    const targetLift = Math.min(0.055, Math.max(0, -this.bodyFloorDepth()));
+    this.floorLift += (targetLift - this.floorLift) * (dt > 0 ? 1 - Math.exp(-16 * dt) : 1);
+    this.root.position.y = this.floorLift;
 
-    /* ---- the rifle is released --------------------------------------- */
-    /* Reparenting to `group` is what stops the weapon standing on end: as a
-       child of the torso it inherited the 90° tilt, so the muzzle drove into
-       the floor while the butt pointed at the ceiling. */
-    if (this.gunAttached && t > 0.16) {
-      this.group.attach(this.gun);
+    /* ---- dropped rifle simulation (coupled to the releasing hand!) ---- */
+    if (this.gunAttached && t > 0.14) {
+      this.group.updateMatrixWorld(true);
+      this.gun.getWorldPosition(this.gunPos);
+      this.gun.getWorldQuaternion(this.gunQuat);
+      this.group.add(this.gun);
+      this.gunPos.x -= this.group.position.x;
+      this.gunPos.z -= this.group.position.z;
+      this.gun.position.copy(this.gunPos);
+      this.gun.quaternion.copy(this.gunQuat);
       this.gunAttached = false;
-      this.gunRestY = this.gun.position.y;
+      this.gunSettled = false;
+
+      // Inherit the releasing right hand's real ragdoll velocity so the rifle stays
+      // visually connected to the fall arc and lands right near the fallen arm.
+      this.rag.getVel(RG_HAND_R, tmpV1);
+      const sideX = Math.cos(p.yaw);
+      const sideZ = -Math.sin(p.yaw);
+      this.gunVel.set(
+        tmpV1.x * 0.62 + sideX * 0.22 + (Math.random() - 0.5) * 0.18,
+        Math.max(-0.4, Math.min(0.45, tmpV1.y * 0.45 + 0.12)),
+        tmpV1.z * 0.62 + sideZ * 0.22 + (Math.random() - 0.5) * 0.18,
+      );
+      this.gunAng.set(
+        (Math.random() - 0.5) * 2.2,
+        (Math.random() - 0.5) * 2.6,
+        (Math.random() < 0.5 ? 1 : -1) * (2.4 + Math.random() * 1.4),
+      );
     }
-    if (!this.gunAttached) {
-      const dt = Math.max(0, t - 0.16);
-      const y = this.gunRestY - 0.5 * 9.81 * dt * dt;
-      if (y <= 0.05) {
-        this.gun.position.y = 0.05;
-        /* The weapon's long axis is already horizontal, so lying flat needs
-           only a yaw — pitching it would stand it back up. */
-        this.gun.rotation.set(0, 0.85, 0.08);
-      } else {
-        this.gun.position.y = y;
-        this.gun.rotation.set(dt * 4.2, dt * 1.6, dt * 2.9);
-      }
+
+    if (!this.gunAttached && !this.gunSettled && dt > 0) {
+      this.stepDroppedGun(dt);
     }
 
     this.flash.visible = false;
-    /* The contact shadow tracks the solved chest, not the shot direction. A blob
-       parked at a fixed offset from the impact line drifts away from the body as
-       soon as the corpse rolls, which is most of the time. */
-    this.shadow.position.set(
-      this.rag.x[RG_CHEST] - this.group.position.x,
-      0.015,
-      this.rag.z[RG_CHEST] - this.group.position.z,
-    );
-    this.shadow.scale.set(1.35, 1.35, 1);
+
+    // Track soft contact shadow smoothly beneath the fallen chest/pelvis midpoint
+    const midX = 0.5 * (this.rag.x[RG_CHEST] + this.rag.x[RG_PELVIS]) - this.group.position.x;
+    const midZ = 0.5 * (this.rag.z[RG_CHEST] + this.rag.z[RG_PELVIS]) - this.group.position.z;
+    this.shadow.position.set(midX, 0.012, midZ);
+    this.shadow.scale.set(1.65, 1.35, 1);
     this.shadow.visible = true;
 
-    /* ---- floor clamp -------------------------------------------------- */
-    /* Measured from the posed geometry, not from a rigid-trunk table. Zero the
-       root first so the measurement is taken in floor space, then lift by
-       exactly the depth of the lowest vertex. */
-    this.root.position.y = 0;
-    this.root.position.y = -this.floorDepth();
-
-    this.group.visible = t < 6;
+    // Gentle sink out during the last 0.6 s of ELIMINATION corpse lifetime (no sudden pop)
+    if (t > 5.4) {
+      const fade = Math.min(1, (t - 5.4) / 0.6);
+      this.root.position.y = this.floorLift - fade * 0.38;
+      if (!this.gunAttached) this.gun.position.y = Math.max(-0.2, this.gunPos.y - fade * 0.25);
+      this.shadow.visible = fade < 0.8;
+    }
+    this.group.visible = t < 6.0;
   }
 
-  /**
-   * Snapshot the living rig into ragdoll particles, then apply the killing
-   * impulse.
-   *
-   * Every particle position is read from the rig's *current world matrices*, so
-   * the ragdoll inherits the exact pose the bot died in — including a rifle at
-   * the shoulder, a half-turned torso, whatever the gait happened to be doing.
-   * That is why there is no snap at the handover.
-   */
+  /** Lowest Y among visible body segment meshes in world space (non-positive). */
+  private bodyFloorDepth(): number {
+    this.group.updateMatrixWorld(true);
+    let minY = 0;
+    for (let i = 0; i < this.bodyMeshes.length; i++) {
+      const e = this.bodyMeshes[i].matrixWorld.elements;
+      const s = this.bodySamples[i];
+      for (let j = 0; j < s.length; j += 3) {
+        const wy = e[1] * s[j] + e[5] * s[j + 1] + e[9] * s[j + 2] + e[13];
+        if (wy < minY) minY = wy;
+      }
+    }
+    return minY;
+  }
+
+  private stepDroppedGun(dt: number): void {
+    const restY = this.weaponSpec.restHalfWidth;
+    this.gunVel.y -= 13.8 * dt;
+    this.gunPos.x += this.gunVel.x * dt;
+    this.gunPos.y += this.gunVel.y * dt;
+    this.gunPos.z += this.gunVel.z * dt;
+
+    // Keep dropped rifle out of nearby walls
+    const wx = this.group.position.x + this.gunPos.x;
+    const wz = this.group.position.z + this.gunPos.z;
+    for (let i = 0; i < this.deathSolids.length; i++) {
+      const s = this.deathSolids[i];
+      if (this.gunPos.y > s.maxY || this.gunPos.y < s.minY) continue;
+      const r = 0.14;
+      if (wx + r > s.minX && wx - r < s.maxX && wz + r > s.minZ && wz - r < s.maxZ) {
+        this.gunVel.x *= -0.35;
+        this.gunVel.z *= -0.35;
+        this.gunPos.x += this.gunVel.x * dt * 2;
+        this.gunPos.z += this.gunVel.z * dt * 2;
+      }
+    }
+
+    if (this.gunPos.y <= restY) {
+      this.gunPos.y = restY;
+      if (Math.abs(this.gunVel.y) > 0.6) {
+        this.gunVel.y *= -0.22;
+      } else {
+        this.gunVel.y = 0;
+      }
+      const drag = Math.exp(-9 * dt);
+      this.gunVel.x *= drag;
+      this.gunVel.z *= drag;
+      this.gunAng.multiplyScalar(Math.exp(-10 * dt));
+
+      // Gently lie flat on its side once on the floor
+      const yaw = Math.atan2(
+        2 * (this.gunQuat.y * this.gunQuat.w + this.gunQuat.x * this.gunQuat.z),
+        1 - 2 * (this.gunQuat.y * this.gunQuat.y + this.gunQuat.z * this.gunQuat.z),
+      );
+      tmpEuler.set(0, yaw, Math.PI / 2, 'YXZ');
+      qTmp.setFromEuler(tmpEuler);
+      this.gunQuat.slerp(qTmp, 1 - Math.exp(-12 * dt));
+
+      if (this.gunVel.lengthSq() < 0.002 && this.gunAng.lengthSq() < 0.02) {
+        this.gunQuat.copy(qTmp);
+        this.gunSettled = true;
+      }
+    } else {
+      tmpEuler.set(this.gunAng.x * dt, this.gunAng.y * dt, this.gunAng.z * dt);
+      qTmp.setFromEuler(tmpEuler);
+      this.gunQuat.multiply(qTmp).normalize();
+    }
+
+    this.gun.position.copy(this.gunPos);
+    this.gun.quaternion.copy(this.gunQuat);
+  }
+
+  /** Snapshot the living 15-joint world pose into the Verlet ragdoll. */
   private seedRagdoll(p: BotPose, headshot: boolean): void {
     this.group.updateMatrixWorld(true);
 
@@ -1260,13 +2020,10 @@ export class BotModel {
     this.hips.getWorldPosition(tmpV1);
     put(RG_PELVIS, tmpV1);
 
-    /* The thorax group sits at the pelvis origin — the chest mesh is drawn
-       upward from it — so the chest particle is placed 0.35 m up the trunk axis
-       rather than at the group's own origin, which would collapse it onto the
-       pelvis and make the spine bone zero-length. */
+    // Chest particle sits at mid-upper thorax (between shoulders)
     this.torso.getWorldPosition(tmpV1);
     this.torso.getWorldQuaternion(tmpQ1);
-    tmpV2.set(0, 0.35, 0).applyQuaternion(tmpQ1);
+    tmpV2.set(0, 0.2, 0).applyQuaternion(tmpQ1);
     put(RG_CHEST, tmpV3.copy(tmpV1).add(tmpV2));
 
     this.head.getWorldPosition(tmpV1);
@@ -1282,8 +2039,6 @@ export class BotModel {
     this.foreR.getWorldPosition(tmpV1);
     put(RG_ELBOW_R, tmpV1);
 
-    /* No hand joint exists in the rig — the glove is drawn at the forearm's
-       tip — so the hand particle is the far end of the forearm bone. */
     this.foreL.getWorldQuaternion(tmpQ1);
     this.foreL.getWorldPosition(tmpV1);
     tmpV2.set(0, -FORE_LEN, 0).applyQuaternion(tmpQ1);
@@ -1309,291 +2064,288 @@ export class BotModel {
     this.footR.getWorldPosition(tmpV1);
     put(RG_FOOT_R, tmpV1);
 
-    /* Toes sit at the front of the sole — ANKLE_Y below and TOE_Z ahead of the
-       ankle, in the foot's own frame. */
-    this.footL.getWorldQuaternion(tmpQ1);
-    this.footL.getWorldPosition(tmpV1);
-    tmpV2.set(0, -ANKLE_Y, TOE_Z).applyQuaternion(tmpQ1);
-    put(RG_TOE_L, tmpV3.copy(tmpV1).add(tmpV2));
+    const initFwdX = -Math.sin(p.yaw);
+    const initFwdZ = -Math.cos(p.yaw);
+    const initRightX = Math.cos(p.yaw);
+    const initRightZ = -Math.sin(p.yaw);
+    this.rag.seed(flat, initFwdX, initFwdZ);
 
-    this.footR.getWorldQuaternion(tmpQ1);
-    this.footR.getWorldPosition(tmpV1);
-    tmpV2.set(0, -ANKLE_Y, TOE_Z).applyQuaternion(tmpQ1);
-    put(RG_TOE_R, tmpV3.copy(tmpV1).add(tmpV2));
+    /* ---- natural loss-of-balance topple & varied death momentum ------- */
+    // Running momentum carries more strongly in the upper body than the planted
+    // feet, producing a real stumbling pivot instead of collapsing straight down.
+    const mvX = p.velX ?? 0;
+    const mvZ = p.velZ ?? 0;
+    this.rag.kick(RG_CHEST, mvX * 0.85, 0, mvZ * 0.85);
+    this.rag.kick(RG_HEAD, mvX * 0.9, 0, mvZ * 0.9);
+    this.rag.kick(RG_SHOULDER_L, mvX * 0.85, 0, mvZ * 0.85);
+    this.rag.kick(RG_SHOULDER_R, mvX * 0.85, 0, mvZ * 0.85);
+    this.rag.kick(RG_PELVIS, mvX * 0.65, 0, mvZ * 0.65);
+    this.rag.kick(RG_HIP_L, mvX * 0.6, 0, mvZ * 0.6);
+    this.rag.kick(RG_HIP_R, mvX * 0.6, 0, mvZ * 0.6);
+    this.rag.kick(RG_KNEE_L, mvX * 0.42, 0, mvZ * 0.42);
+    this.rag.kick(RG_KNEE_R, mvX * 0.42, 0, mvZ * 0.42);
+    this.rag.kick(RG_FOOT_L, mvX * 0.18, 0, mvZ * 0.18);
+    this.rag.kick(RG_FOOT_R, mvX * 0.18, 0, mvZ * 0.18);
 
-    this.rag.seed(flat);
-
-    /* ---- killing impulse --------------------------------------------- */
-    /* A 7.62×39 round carries ~5.7 kg·m/s; against a 78 kg body that is
-       0.073 m/s, so real gunshot victims are not thrown. This is therefore art
-       direction, not physics — but the *direction* is not invented: the body
-       gives way along the line of the shot and the head gives way most. */
-    this.deathSeed = Math.random();
-    const sd = this.deathSeed;
+    // Direction away from the killing shot
     const wx = p.x - (p.deathFromX ?? p.x);
     const wz = p.z - (p.deathFromZ ?? p.z - 1);
     const wl = Math.hypot(wx, wz);
-    const fx = wl > 1e-3 ? wx / wl : 0;
-    const fz = wl > 1e-3 ? wz / wl : 1;
-    /* Lateral bias: a round that catches one shoulder spins the body as it
-       drops. Seeded, so the same bot never spins the same way twice. */
-    const lat = (sd - 0.5) * 1.6;
-    const sx = fx - fz * lat;
-    const sz = fz + fx * lat;
-    /* Small on purpose. The round carries ~5.7 kg·m/s, which against 78 kg is
-       0.073 m/s — what actually brings a body down is that its muscles stop
-       holding it up, not the bullet pushing it. So the impulse only has to break
-       the balance and pick a direction; gravity does the rest.
-       The old values were 1.25–2.3 m/s on the chest and 1.5× that on the head,
-       up to 36× and 54× physical. The head outran the chest by more than a metre
-       per second, which on a 0.27 m neck meant the skull was dragged through the
-       torso every substep — the inverted, twisted corpse in the report. */
-    const push = (headshot ? 0.5 : 0.34) * (0.85 + sd * 0.3);
+    const fx = wl > 1e-3 ? wx / wl : -initFwdX;
+    const fz = wl > 1e-3 ? wz / wl : -initFwdZ;
 
-    this.rag.kick(RG_CHEST, sx * push, 0.05, sz * push);
-    this.rag.kick(RG_HEAD, sx * push * 1.25, 0.1, sz * push * 1.25);
-    /* The pelvis is driven *down*, not along the shot: postural tone fails
-       first and the legs give way, which is what makes a body drop instead of
-       being shoved. */
-    this.rag.kick(RG_PELVIS, sx * push * 0.4, -0.45, sz * push * 0.4);
-    this.rag.kick(RG_KNEE_L, 0, -0.2, 0);
-    this.rag.kick(RG_KNEE_R, 0, -0.2, 0);
+    // Varied organic deflection & roll archetype per death so multiple corpses
+    // settle into genuinely different poses (prone sprawl, back sprawl, side roll).
+    const r0 = Math.random();
+    const r1 = Math.random();
+    const r2 = Math.random();
+    const spinSign = r0 < 0.5 ? -1 : 1;
+    // Deflect topple angle ±42° off the shot line (simulating off-centre hit)
+    const deflect = (r1 - 0.5) * 1.45;
+    const cd = Math.cos(deflect);
+    const sd = Math.sin(deflect);
+    const sx = fx * cd - fz * sd;
+    const sz = fx * sd + fz * cd;
+    // Perpendicular roll axis
+    const tx = -sz * spinSign;
+    const tz = sx * spinSign;
 
-    /* ---- nearby geometry --------------------------------------------- */
-    /* Filtered once here rather than tested every substep: a corpse only ever
-       touches the handful of boxes within a couple of metres of where it fell,
-       and the arena has dozens. */
+    const topple = (headshot ? 3.1 : 2.55) * (0.86 + r2 * 0.3);
+    // Subtle stagger lift on upper body so the soldier tips over their centre of
+    // balance cleanly before the upper torso hits the floor first
+    const staggerLift = headshot ? 0.55 : 0.36 + r1 * 0.24;
+
+    this.rag.kick(RG_CHEST, sx * topple, staggerLift, sz * topple);
+    this.rag.kick(
+      RG_HEAD,
+      sx * topple * (headshot ? 1.38 : 1.08) + tx * 0.4,
+      staggerLift + (headshot ? 0.5 : 0.12),
+      sz * topple * (headshot ? 1.38 : 1.08) + tz * 0.4,
+    );
+
+    // Asymmetric shoulder twist: spins & rolls the torso naturally mid-fall so
+    // some deaths twist prone/sideways and others land squarely on their back
+    const twistStrength = 0.75 + r0 * 1.15;
+    this.rag.kick(
+      RG_SHOULDER_L,
+      sx * topple * (0.95 + spinSign * 0.28) + tx * twistStrength,
+      staggerLift * 0.8 + spinSign * 0.35,
+      sz * topple * (0.95 + spinSign * 0.28) + tz * twistStrength,
+    );
+    this.rag.kick(
+      RG_SHOULDER_R,
+      sx * topple * (0.95 - spinSign * 0.28) - tx * twistStrength,
+      staggerLift * 0.8 - spinSign * 0.35,
+      sz * topple * (0.95 - spinSign * 0.28) - tz * twistStrength,
+    );
+
+    // Pelvis carries smoothly along the fall (NO sharp downward accordion slam!)
+    this.rag.kick(RG_PELVIS, sx * topple * 0.48, 0.08, sz * topple * 0.48);
+    this.rag.kick(RG_HIP_L, sx * topple * 0.44 + tx * 0.22, 0.04, sz * topple * 0.44 + tz * 0.22);
+    this.rag.kick(RG_HIP_R, sx * topple * 0.44 - tx * 0.22, 0.04, sz * topple * 0.44 - tz * 0.22);
+
+    // Legs trail behind the toppling hips with gentle natural parting (never splits!)
+    // One leg lifts slightly on the stagger so the upper body hits first while legs settle after.
+    const legSpread = 0.16 + r2 * 0.18;
+    const liftLeftLeg = r0 > 0.5;
+    this.rag.kick(
+      RG_KNEE_L,
+      sx * topple * 0.24 - initRightX * legSpread,
+      liftLeftLeg ? 0.34 : 0.04,
+      sz * topple * 0.24 - initRightZ * legSpread,
+    );
+    this.rag.kick(
+      RG_KNEE_R,
+      sx * topple * 0.28 + initRightX * legSpread,
+      liftLeftLeg ? 0.04 : 0.34,
+      sz * topple * 0.28 + initRightZ * legSpread,
+    );
+    this.rag.kick(
+      RG_FOOT_L,
+      -sx * 0.22 - initRightX * legSpread * 0.55,
+      liftLeftLeg ? 0.42 : 0.0,
+      -sz * 0.22 - initRightZ * legSpread * 0.55,
+    );
+    this.rag.kick(
+      RG_FOOT_R,
+      -sx * 0.14 + initRightX * legSpread * 0.55,
+      liftLeftLeg ? 0.0 : 0.42,
+      -sz * 0.14 + initRightZ * legSpread * 0.55,
+    );
+
+    // Asymmetric arm reaction: ONE arm reaches outward/up slightly on loss of balance,
+    // while the other arm drops lower beside the rifle (zero cheerleader Y-pose!).
+    const flailLeft = r1 > 0.3;
+    const armOutL = flailLeft ? 1.35 : 0.75;
+    const armOutR = flailLeft ? 0.75 : 1.35;
+    const armUpL = flailLeft ? 0.95 + r2 * 0.35 : -0.15;
+    const armUpR = flailLeft ? -0.15 : 0.95 + r2 * 0.35;
+
+    this.rag.kick(RG_ELBOW_L, sx * topple * 0.65 - initRightX * armOutL, armUpL * 0.75, sz * topple * 0.65 - initRightZ * armOutL);
+    this.rag.kick(RG_HAND_L, sx * topple * 0.55 - initRightX * (armOutL * 1.15), armUpL, sz * topple * 0.55 - initRightZ * (armOutL * 1.15));
+    this.rag.kick(RG_ELBOW_R, sx * topple * 0.65 + initRightX * armOutR, armUpR * 0.75, sz * topple * 0.65 + initRightZ * armOutR);
+    this.rag.kick(RG_HAND_R, sx * topple * 0.55 + initRightX * (armOutR * 1.15), armUpR, sz * topple * 0.55 + initRightZ * (armOutR * 1.15));
+
+    // Filter nearby arena solids once per death
     this.deathSolids.length = 0;
     for (let i = 0; i < SOLIDS.length; i++) {
       const s = SOLIDS[i];
-      if (s.maxX < p.x - 2.5 || s.minX > p.x + 2.5) continue;
-      if (s.maxZ < p.z - 2.5 || s.minZ > p.z + 2.5) continue;
+      if (s.maxX < p.x - 2.8 || s.minX > p.x + 2.8) continue;
+      if (s.maxZ < p.z - 2.8 || s.minZ > p.z + 2.8) continue;
       this.deathSolids.push(s);
     }
   }
 
   /**
-   * Drive the rig from solved particle positions.
+   * Drive the articulated rig cleanly from the 15 solved Verlet particles.
    *
-   * Each joint's world orientation is built from the vector to its child, then
-   * converted to a local quaternion against its parent. Joint positions are read
-   * straight from the solver as well, so a millimetre of constraint error cannot
-   * accumulate into a visible offset at the fingertips.
+   * Every bone uses a twist-free orthonormal basis derived from the braced torso
+   * cage and limb bend planes — eliminating upside-down boots, inside-out knees,
+   * and detached limbs.
    */
   private poseFromRagdoll(): void {
     const R = this.rag;
     const gx = this.group.position.x;
     const gz = this.group.position.z;
 
-    /* ---- pelvis frame: up = pelvis→chest, right = hip to hip ---------- */
+    /* ---- 1. Pelvis & Thorax frames (split smoothly across spine) ------ */
     vUp.set(
       R.x[RG_CHEST] - R.x[RG_PELVIS],
       R.y[RG_CHEST] - R.y[RG_PELVIS],
       R.z[RG_CHEST] - R.z[RG_PELVIS],
     ).normalize();
-    vRight.set(
+
+    vHipR.set(
       R.x[RG_HIP_R] - R.x[RG_HIP_L],
       R.y[RG_HIP_R] - R.y[RG_HIP_L],
       R.z[RG_HIP_R] - R.z[RG_HIP_L],
     );
-    vRight.addScaledVector(vUp, -vRight.dot(vUp)).normalize();
-    vFwd.crossVectors(vRight, vUp);
-    m4.makeBasis(vRight, vUp, vFwd);
+    vShR.set(
+      R.x[RG_SHOULDER_R] - R.x[RG_SHOULDER_L],
+      R.y[RG_SHOULDER_R] - R.y[RG_SHOULDER_L],
+      R.z[RG_SHOULDER_R] - R.z[RG_SHOULDER_L],
+    );
+
+    // Pelvis right axis from hips (blended gently with shoulders for rock-solid stability)
+    vRight.copy(vHipR).multiplyScalar(0.75).addScaledVector(vShR, 0.25);
+    vRight.addScaledVector(vUp, -vRight.dot(vUp));
+    if (vRight.lengthSq() < 1e-6) vRight.set(1, 0, 0);
+    vRight.normalize();
+    // Right-handed basis: +X right, +Y up, +Z backward (character faces −Z)
+    vBack.crossVectors(vRight, vUp).normalize();
+    m4.makeBasis(vRight, vUp, vBack);
     qPelvis.setFromRotationMatrix(m4);
 
     this.hips.position.set(R.x[RG_PELVIS] - gx, R.y[RG_PELVIS], R.z[RG_PELVIS] - gz);
     this.hips.quaternion.copy(qPelvis);
 
-    /* ---- thorax ------------------------------------------------------- */
-    /* The pelvis→chest rotation is split across the lumbar and thoracic joints
-       by slerp fraction. Quaternion powers compose, so slerp(id, q, 0.55)
-       followed by slerp(id, q, 0.45) is exactly q — the trunk bends across two
-       joints and the chest still lands where the solver put it. */
-    vRight2.copy(vRight).addScaledVector(vUp, -vRight.dot(vUp)).normalize();
-    vFwd2.crossVectors(vRight2, vUp);
-    m4.makeBasis(vRight2, vUp, vFwd2);
+    // Thorax right axis from shoulders (real upper-body twist!)
+    vRight2.copy(vShR).addScaledVector(vUp, -vShR.dot(vUp));
+    if (vRight2.lengthSq() < 1e-6) vRight2.copy(vRight);
+    vRight2.normalize();
+    vBack2.crossVectors(vRight2, vUp).normalize();
+    m4.makeBasis(vRight2, vUp, vBack2);
     qChest.setFromRotationMatrix(m4);
 
     qTmp.copy(qPelvis).invert().multiply(qChest);
-    this.spine.quaternion.copy(qIdent).slerp(qTmp, 0.55);
-    this.torso.quaternion.copy(qIdent).slerp(qTmp, 0.45);
+    this.spine.position.set(0, SPINE_Y, 0);
+    this.torso.position.set(0, TORSO_Y, 0);
+    this.spine.quaternion.copy(qIdent).slerp(qTmp, 0.5);
+    this.torso.quaternion.copy(qIdent).slerp(qTmp, 0.5);
 
-    /* ---- head: follows the neck axis, so it droops on its own --------- */
+    /* ---- 2. Head: follows chest→head neck axis cleanly ---------------- */
     vUp2.set(
       R.x[RG_HEAD] - R.x[RG_CHEST],
       R.y[RG_HEAD] - R.y[RG_CHEST],
       R.z[RG_HEAD] - R.z[RG_CHEST],
-    ).normalize();
-    vRight3.copy(vRight2).addScaledVector(vUp2, -vRight2.dot(vUp2)).normalize();
-    vFwd3.crossVectors(vRight3, vUp2);
-    m4.makeBasis(vRight3, vUp2, vFwd3);
+    );
+    if (vUp2.lengthSq() < 1e-6) vUp2.copy(vUp);
+    else vUp2.normalize();
+    vRight3.copy(vRight2).addScaledVector(vUp2, -vRight2.dot(vUp2));
+    if (vRight3.lengthSq() < 1e-6) vRight3.copy(vRight2);
+    vRight3.normalize();
+    vBack3.crossVectors(vRight3, vUp2).normalize();
+    m4.makeBasis(vRight3, vUp2, vBack3);
     qHead.setFromRotationMatrix(m4);
-    qTmp.copy(qChest).invert().multiply(qHead);
-    this.head.quaternion.copy(qTmp);
+    this.head.quaternion.copy(qChest).invert().multiply(qHead);
+    this.head.position.set(0, HEAD_Y, 0);
 
-    /* ---- arms --------------------------------------------------------- */
-    this.solveLimb(
-      RG_SHOULDER_R,
-      RG_ELBOW_R,
-      RG_HAND_R,
-      qChest,
-      this.armR,
-      this.foreR,
-    );
-    this.solveLimb(
-      RG_SHOULDER_L,
-      RG_ELBOW_L,
-      RG_HAND_L,
-      qChest,
-      this.armL,
-      this.foreL,
-    );
+    /* ---- 3. Arms (attached cleanly to torso shoulder sockets!) -------- */
+    this.armL.position.set(-SHOULDER_X, SHOULDER_Y, 0);
+    this.armR.position.set(SHOULDER_X, SHOULDER_Y, 0);
+    this.solveRagLimb(RG_SHOULDER_L, RG_ELBOW_L, RG_HAND_L, qChest, vRight2, -1, false, this.armL, this.foreL, UPPER_LEN);
+    this.solveRagLimb(RG_SHOULDER_R, RG_ELBOW_R, RG_HAND_R, qChest, vRight2, 1, false, this.armR, this.foreR, UPPER_LEN);
 
-    /* ---- legs --------------------------------------------------------- */
-    this.solveLimb(RG_HIP_R, RG_KNEE_R, RG_FOOT_R, qPelvis, this.thighR, this.shinR);
-    this.solveLimb(RG_HIP_L, RG_KNEE_L, RG_FOOT_L, qPelvis, this.thighL, this.shinL);
+    /* ---- 4. Legs & upright boots (attached cleanly to pelvis hips!) --- */
+    this.thighL.position.set(-HIP_X, 0, 0);
+    this.thighR.position.set(HIP_X, 0, 0);
+    this.solveRagLimb(RG_HIP_L, RG_KNEE_L, RG_FOOT_L, qPelvis, vRight, -1, true, this.thighL, this.shinL, THIGH_LEN);
+    this.solveRagLimb(RG_HIP_R, RG_KNEE_R, RG_FOOT_R, qPelvis, vRight, 1, true, this.thighR, this.shinR, THIGH_LEN);
 
-    /* ---- feet: toe forward, sole flat --------------------------------- */
-    this.solveFoot(RG_HIP_R, RG_KNEE_R, RG_FOOT_R, RG_TOE_R, this.footR);
-    this.solveFoot(RG_HIP_L, RG_KNEE_L, RG_FOOT_L, RG_TOE_L, this.footL);
+    // Relaxed anatomical ankle angles (foot stays right-side-up on the shin, zero 180° flip!)
+    this.footL.position.set(0, -SHIN_LEN, 0);
+    this.footR.position.set(0, -SHIN_LEN, 0);
+    this.footL.rotation.set(-0.24, -0.18, 0.08);
+    this.footR.rotation.set(-0.24, 0.18, -0.08);
   }
 
   /**
-   * Three-point limb: orient the upper segment from `a`→`b`, the lower from
-   * `b`→`c`, and place each child joint at the solved position.
+   * Twist-free 2-bone ragdoll limb orientation.
    *
-   * The rig builds every limb along −Y, so the rotation is whatever takes −Y
-   * onto the bone vector. That is a minimal rotation and leaves roll
-   * unspecified, which is fine for a corpse — the elbow and knee bend in a plane
-   * fixed by the hinge constraint, so the missing degree of freedom never shows.
+   * Derives each segment's lateral +X axis from the actual limb bend plane
+   * blended with the torso's right axis, so knee pads and elbows stay oriented
+   * anatomically and never snap 180° around the bone axis.
    */
-  private solveLimb(
+  private solveRagLimb(
     a: number,
     b: number,
     c: number,
     parentQuat: THREE.Quaternion,
+    torsoRight: THREE.Vector3,
+    side: -1 | 1,
+    isLeg: boolean,
     upper: THREE.Group,
     lower: THREE.Group,
-  ): void {
-    const R = this.rag;
-    const gx = this.group.position.x;
-    const gz = this.group.position.z;
-
-    vDir.set(R.x[b] - R.x[a], R.y[b] - R.y[a], R.z[b] - R.z[a]).normalize();
-    qUpper.setFromUnitVectors(vDown, vDir);
-    qTmp.copy(parentQuat).invert().multiply(qUpper);
-    upper.quaternion.copy(qTmp);
-
-    vTmp
-      .set(R.x[a] - gx, R.y[a], R.z[a] - gz)
-      .sub(this.hips.position)
-      .applyQuaternion(qInv.copy(parentQuat).invert());
-    upper.position.copy(vTmp);
-
-    vDir.set(R.x[c] - R.x[b], R.y[c] - R.y[b], R.z[c] - R.z[b]).normalize();
-    qFore.setFromUnitVectors(vDown, vDir);
-    qTmp.copy(qUpper).invert().multiply(qFore);
-    lower.quaternion.copy(qTmp);
-
-    vTmp.set(R.x[b] - R.x[a], R.y[b] - R.y[a], R.z[b] - R.z[a]);
-    vTmp.applyQuaternion(qInv.copy(qUpper).invert());
-    lower.position.copy(vTmp);
-  }
-
-  /**
-   * Foot orientation from the ankle→toe vector.
-   *
-   * One direction is not enough for a foot: it needs a roll, or the sole points
-   * wherever the shin happens to be. The shin supplies the second axis, which is
-   * also physically right — a foot follows the leg it hangs from.
-   *
-   * The shin's world orientation is recomputed from the particles rather than
-   * read back with `getWorldQuaternion`, because the scene graph's matrices are
-   * not refreshed until the renderer runs — reading them here returns the
-   * previous frame's pose and the feet lag one frame behind the legs.
-   */
-  private solveFoot(
-    hip: number,
-    knee: number,
-    ankle: number,
-    toe: number,
-    foot: THREE.Group,
+    upperLen: number,
   ): void {
     const R = this.rag;
 
-    vDir.set(R.x[knee] - R.x[hip], R.y[knee] - R.y[hip], R.z[knee] - R.z[hip]).normalize();
-    qThigh.setFromUnitVectors(vDown, vDir);
-    vDir.set(R.x[ankle] - R.x[knee], R.y[ankle] - R.y[knee], R.z[ankle] - R.z[knee]).normalize();
-    qShin.setFromUnitVectors(vDown, vDir);
-    qTmp.copy(qThigh).invert().multiply(qShin);
-    qShin.copy(qThigh).multiply(qTmp);
+    vDir1.set(R.x[b] - R.x[a], R.y[b] - R.y[a], R.z[b] - R.z[a]);
+    if (vDir1.lengthSq() < 1e-6) vDir1.set(0, -1, 0);
+    else vDir1.normalize();
 
-    /* Forward is ankle→toe. The foot mesh points along −Z, so the basis Z
-       column is *backward*. */
-    vAlt
-      .set(R.x[toe] - R.x[ankle], R.y[toe] - R.y[ankle], R.z[toe] - R.z[ankle])
-      .normalize();
-    vUp.set(
-      R.x[ankle] - R.x[knee],
-      R.y[ankle] - R.y[knee],
-      R.z[ankle] - R.z[knee],
-    ).normalize();
-    vUp.addScaledVector(vAlt, -vUp.dot(vAlt)).normalize();
-    vDir.copy(vAlt).negate();
-    vRight.crossVectors(vUp, vDir);
-    m4.makeBasis(vRight, vUp, vDir);
-    qFoot.setFromRotationMatrix(m4);
+    vDir2.set(R.x[c] - R.x[b], R.y[c] - R.y[b], R.z[c] - R.z[b]);
+    if (vDir2.lengthSq() < 1e-6) vDir2.copy(vDir1);
+    else vDir2.normalize();
 
-    qTmp.copy(qShin).invert().multiply(qFoot);
-    foot.quaternion.copy(qTmp);
-
-    vTmp.set(R.x[ankle] - R.x[knee], R.y[ankle] - R.y[knee], R.z[ankle] - R.z[knee]);
-    vTmp.applyQuaternion(qInv.copy(qShin).invert());
-    foot.position.copy(vTmp);
-  }
-
-  /**
-   * Depth of the lowest point of the *posed* body below the floor, as a
-   * non-positive number.
-   *
-   * The previous clamp was analytic: six probes on a rigid-trunk assumption,
-   * evaluated as `h·cosθ − d·sinθ`. That is exact only if the trunk is one
-   * immovable stick — but the head rolls up to 40° on its own joint, the arms
-   * slerp to a hang and the legs fold, none of which the table knew about. The
-   * pelvis probe therefore reported clearance while the skull sat 8–15 cm under
-   * the floor. This measures the real thing: every segment's geometry box,
-   * transformed by its current world matrix.
-   *
-   * Runs only while a bot is dead, over 13 segments sampled to ~48 vertices
-   * each.
-   */
-  private floorDepth(): number {
-    this.group.updateMatrixWorld(true);
-    let minY = 0;
-    for (let i = 0; i < this.bodyMeshes.length; i++) {
-      const e = this.bodyMeshes[i].matrixWorld.elements;
-      const s = this.bodySamples[i];
-      /* Only world Y is needed, so this is the one row of the matrix that
-         matters — three multiply-adds per sample instead of a full transform. */
-      for (let j = 0; j < s.length; j += 3) {
-        const wy = e[1] * s[j] + e[5] * s[j + 1] + e[9] * s[j + 2] + e[13];
-        if (wy < minY) minY = wy;
-      }
+    // Compute bend-plane normal to keep knee pads facing forward & elbow pads facing back
+    vBend.crossVectors(vDir1, vDir2);
+    const bendSin = vBend.length();
+    if (bendSin > 0.12) {
+      vBend.multiplyScalar(1 / bendSin);
+      // For a normal knee bend (thigh forward, shin back), vDir1 × vDir2 points toward +Right
+      if (isLeg && vBend.dot(torsoRight) < 0) vBend.negate();
+      if (!isLeg && vBend.dot(torsoRight) * side < 0) vBend.negate();
+      const w = Math.min(1, (bendSin - 0.12) / 0.35);
+      vLimbRight.copy(torsoRight).lerp(vBend, w).normalize();
+    } else {
+      vLimbRight.copy(torsoRight);
     }
-    return minY;
+
+    orientBoneDown(vDir1, vLimbRight, qUpper);
+    upper.quaternion.copy(parentQuat).invert().multiply(qUpper);
+
+    orientBoneDown(vDir2, vLimbRight, qFore);
+    lower.quaternion.copy(qUpper).invert().multiply(qFore);
+    lower.position.set(0, -upperLen, 0);
   }
 
   reset(): void {
-    if (!this.gunAttached) {
-      this.torso.add(this.gun);
-      this.gunAttached = true;
-    }
+    this.restoreRigOffsets();
     this.root.rotation.set(0, 0, 0);
     this.root.position.set(0, 0, 0);
     this.hips.position.set(0, HIP_Y, 0);
     this.hips.rotation.set(0, 0, 0);
-    this.thighL.position.set(-HIP_X, 0, 0);
-    this.thighR.position.set(HIP_X, 0, 0);
     this.spine.rotation.set(0, 0, 0);
     this.torso.rotation.set(0, 0, 0);
     this.head.rotation.set(0, 0, 0);
@@ -1603,94 +2355,104 @@ export class BotModel {
     this.shinR.rotation.set(0, 0, 0);
     this.footL.rotation.set(0, 0, 0);
     this.footR.rotation.set(0, 0, 0);
-    this.armL.quaternion.copy(this.armBaseL);
-    this.armR.quaternion.copy(this.armBaseR);
-    this.foreL.quaternion.copy(this.foreBaseL);
-    this.foreR.quaternion.copy(this.foreBaseR);
+    this.armL.rotation.set(0, 0, 0);
+    this.armR.rotation.set(0, 0, 0);
+    this.foreL.rotation.set(0, 0, 0);
+    this.foreR.rotation.set(0, 0, 0);
     this.gun.rotation.set(0, 0, 0);
     this.gun.position.set(GUN_X, GUN_Y, GUN_Z);
     this.prevYaw = 0;
     this.wasDead = false;
-    /* Clear the ragdoll so the next death seeds from a fresh living pose. Left
-       armed, a revived bot would keep the solver's last corpse state and
-       collapse the instant it took its first step. */
     this.rag.ready = false;
     this.rag.settled = false;
     this.prevDeathT = 0;
+    this.floorLift = 0;
+    this.gunSettled = false;
     this.flash.visible = false;
     this.group.visible = true;
-    this.shadow.position.set(0, 0.015, 0);
+    this.shadow.position.set(0, 0.012, 0);
     this.shadow.scale.set(1, 1, 1);
     this.shadow.visible = true;
-
-    /* Every joint offset the solver may have written, back to the authored rig.
-       Without this a revived bot kept its corpse's arm, shin and foot offsets —
-       detached limbs that the living pose could never correct, because it only
-       ever writes rotations. */
-    if (this.rigBase !== null) {
-      for (let i = 0; i < this.rigBase.length; i++) {
-        const b = this.rigBase[i];
-        b.n.position.set(b.x, b.y, b.z);
-      }
-    }
   }
 
-  /** Geometries and materials are shared per team — detach only. */
   dispose(): void {
+    this.flashMat.dispose();
     this.group.removeFromParent();
     this.group.clear();
   }
 }
 
-/* Scratch objects — `apply` runs for every bot every frame. */
-const tmpEuler = new THREE.Euler();
-const tmpQuat = new THREE.Quaternion();
+/* ----------------------------------------------------- scratch objects */
 
-/* Ragdoll bridge scratch. Seeding and posing run once per dead bot per frame,
-   and a corpse allocates nothing: every vector and quaternion below is reused. */
+const tmpEuler = new THREE.Euler();
 const tmpV1 = new THREE.Vector3();
 const tmpV2 = new THREE.Vector3();
 const tmpV3 = new THREE.Vector3();
 const tmpQ1 = new THREE.Quaternion();
 
+const vIkGripR = new THREE.Vector3();
+const vIkGripL = new THREE.Vector3();
+const vIkTo = new THREE.Vector3();
+const vIkPole = new THREE.Vector3();
+const vIkPerp = new THREE.Vector3();
+const vIkUpper = new THREE.Vector3();
+const vIkElbow = new THREE.Vector3();
+const vIkFore = new THREE.Vector3();
+const vIkNormal = new THREE.Vector3();
+
+const vBasisX = new THREE.Vector3();
+const vBasisY = new THREE.Vector3();
+const vBasisZ = new THREE.Vector3();
+
 const vUp = new THREE.Vector3();
 const vUp2 = new THREE.Vector3();
+const vHipR = new THREE.Vector3();
+const vShR = new THREE.Vector3();
 const vRight = new THREE.Vector3();
 const vRight2 = new THREE.Vector3();
 const vRight3 = new THREE.Vector3();
-const vFwd = new THREE.Vector3();
-const vFwd2 = new THREE.Vector3();
-const vFwd3 = new THREE.Vector3();
-const vDir = new THREE.Vector3();
-const vAlt = new THREE.Vector3();
-const vTmp = new THREE.Vector3();
-/** Limb bones are built along −Y, so this is the "from" axis for every solve. */
-const vDown = new THREE.Vector3(0, -1, 0);
+const vBack = new THREE.Vector3();
+const vBack2 = new THREE.Vector3();
+const vBack3 = new THREE.Vector3();
+const vDir1 = new THREE.Vector3();
+const vDir2 = new THREE.Vector3();
+const vBend = new THREE.Vector3();
+const vLimbRight = new THREE.Vector3();
 
 const qPelvis = new THREE.Quaternion();
 const qChest = new THREE.Quaternion();
 const qHead = new THREE.Quaternion();
 const qUpper = new THREE.Quaternion();
 const qFore = new THREE.Quaternion();
-const qThigh = new THREE.Quaternion();
-const qShin = new THREE.Quaternion();
-const qFoot = new THREE.Quaternion();
 const qTmp = new THREE.Quaternion();
-const qInv = new THREE.Quaternion();
 const qIdent = new THREE.Quaternion();
 const m4 = new THREE.Matrix4();
-/** 17 particles × xyz, filled by `seedRagdoll`. */
-const seedFlat = new Float32Array(17 * 3);
+const seedFlat = new Float32Array(15 * 3);
 
-/** Drop the per-team geometry and material caches. */
+/** Drop all shared team geometries, weapons, materials and procedural textures. */
 export function disposeBotMaterials(): void {
-  geoCache.forEach((g) => g.dispose());
+  geoCache.forEach((set) => {
+    Object.values(set).forEach((g) => (g as THREE.BufferGeometry).dispose());
+  });
   geoCache.clear();
-  bodyMat.dispose();
-  gearMat.dispose();
-  shadowMat.dispose();
-  flashMat.dispose();
-  shadowGeo.dispose();
-  flashGeo.dispose();
-  flashTex.dispose();
+  disposeBotWeapons();
+  if (sharedMats) {
+    for (const tm of [sharedMats.CT, sharedMats.T]) {
+      tm.cloth.dispose();
+      tm.gear.dispose();
+      tm.skin.dispose();
+      tm.lens.dispose();
+    }
+    sharedMats = null;
+  }
+  weaponMat?.dispose();
+  weaponMat = null;
+  shadowMat?.dispose();
+  shadowMat = null;
+  shadowGeo?.dispose();
+  shadowGeo = null;
+  flashGeo?.dispose();
+  flashGeo = null;
+  disposeBotTextures();
+  void RG_RAD;
 }

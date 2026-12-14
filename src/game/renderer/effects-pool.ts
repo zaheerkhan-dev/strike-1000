@@ -249,9 +249,9 @@ export class EffectsPool {
     nx: number,
     ny: number,
     nz: number,
-    kind: 'stone' | 'brick',
+    kind: 'stone' | 'brick' | 'flesh' | 'headshot',
   ): void {
-    const count = kind === 'brick' ? 9 : 7;
+    const count = kind === 'headshot' ? 12 : kind === 'flesh' ? 8 : kind === 'brick' ? 9 : 7;
     for (let k = 0; k < count; k++) {
       const idx = this.sparkCursor;
       this.sparkCursor = (this.sparkCursor + 1) % MAX_SPARKS;
@@ -259,14 +259,29 @@ export class EffectsPool {
       s.x = x + nx * 0.02;
       s.y = y + ny * 0.02;
       s.z = z + nz * 0.02;
-      const spread = 2.2;
-      s.vx = nx * 1.6 + (Math.random() - 0.5) * spread;
-      s.vy = ny * 1.6 + Math.random() * 2.0 + 0.4;
-      s.vz = nz * 1.6 + (Math.random() - 0.5) * spread;
-      s.max = 0.28 + Math.random() * 0.42;
+      const spread = kind === 'flesh' ? 1.5 : 2.2;
+      s.vx = nx * (kind === 'flesh' ? 1.1 : 1.6) + (Math.random() - 0.5) * spread;
+      s.vy = ny * 1.3 + Math.random() * (kind === 'flesh' ? 1.35 : 2.0) + 0.25;
+      s.vz = nz * (kind === 'flesh' ? 1.1 : 1.6) + (Math.random() - 0.5) * spread;
+      s.max = kind === 'flesh' ? 0.24 + Math.random() * 0.28 : 0.28 + Math.random() * 0.42;
       s.life = s.max;
       const i3 = idx * 3;
-      if (kind === 'brick') {
+      if (kind === 'flesh') {
+        this.sparkCol[i3] = 0.72 + Math.random() * 0.2;
+        this.sparkCol[i3 + 1] = 0.06 + Math.random() * 0.05;
+        this.sparkCol[i3 + 2] = 0.05;
+      } else if (kind === 'headshot') {
+        // Mix of bright helmet-impact sparks and crimson hit mist
+        if (k < 5) {
+          this.sparkCol[i3] = 1.0;
+          this.sparkCol[i3 + 1] = 0.88;
+          this.sparkCol[i3 + 2] = 0.55;
+        } else {
+          this.sparkCol[i3] = 0.86;
+          this.sparkCol[i3 + 1] = 0.07;
+          this.sparkCol[i3 + 2] = 0.06;
+        }
+      } else if (kind === 'brick') {
         this.sparkCol[i3] = 1.0;
         this.sparkCol[i3 + 1] = 0.42 + Math.random() * 0.25;
         this.sparkCol[i3 + 2] = 0.2;

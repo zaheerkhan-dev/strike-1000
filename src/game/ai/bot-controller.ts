@@ -157,9 +157,15 @@ export interface Bot {
   team: Team;
   alive: boolean;
   pos: V3;
+  /** Previous fixed-step position for high-refresh-rate render interpolation. */
+  prevPos: V3;
   vel: V3;
   yaw: number;
+  /** Previous fixed-step yaw for smooth visual turning. */
+  prevYaw: number;
   pitch: number;
+  /** Visual hit flinch timer (0..1), decays smoothly after taking bullet damage. */
+  hitFlinch: number;
   health: number;
   armor: number;
   crouch: number;
@@ -359,9 +365,12 @@ export function createBot(
     team,
     alive: true,
     pos: { x, y: 0, z },
+    prevPos: { x, y: 0, z },
     vel: { x: 0, y: 0, z: 0 },
     yaw,
+    prevYaw: yaw,
     pitch: 0,
+    hitFlinch: 0,
     health: 100,
     armor: 100,
     crouch: 0,
@@ -874,10 +883,15 @@ export class BotController {
 
     for (let i = 0; i < this.bots.length; i++) {
       const bot = this.bots[i];
+      bot.prevPos.x = bot.pos.x;
+      bot.prevPos.y = bot.pos.y;
+      bot.prevPos.z = bot.pos.z;
+      bot.prevYaw = bot.yaw;
       bot.stateT += dt;
       bot.spawnProtect = Math.max(0, bot.spawnProtect - dt);
       bot.alerted = Math.max(0, bot.alerted - dt);
       bot.firing = Math.max(0, bot.firing - dt * 8);
+      bot.hitFlinch = Math.max(0, bot.hitFlinch - dt * 6.5);
 
       if (!bot.alive) {
         bot.deathT += dt;

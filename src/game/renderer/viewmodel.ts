@@ -665,14 +665,11 @@ export class ViewModel {
       lw.rotation.z = reloadArc * 0.3;
     }
 
-    /* muzzle flash follows the barrel tip */
+    /* muzzle flash follows the rotated & recoiling barrel tip */
     if (this.flashLife > 0) {
       this.flashLife -= dt;
-      this.flash.position.set(
-        b.tip.x + b.group.position.x,
-        b.tip.y + b.group.position.y,
-        b.tip.z + b.group.position.z,
-      );
+      b.group.updateMatrixWorld(true);
+      this.flash.position.copy(b.tip).applyMatrix4(b.group.matrixWorld);
       this.flash.rotation.z = Math.random() * Math.PI;
       if (this.flashLife <= 0) this.flash.visible = false;
     }

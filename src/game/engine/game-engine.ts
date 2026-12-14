@@ -97,6 +97,7 @@ export class GameEngine {
   private health = 100;
   private armor = 100;
   private alive = true;
+  private deathCamT = 0;
   private respawnIn = 0;
   private playerKills = 0;
   private playerDeaths = 0;
@@ -189,6 +190,7 @@ export class GameEngine {
 
   private scratchDir = { x: 0, y: 0, z: 0 };
   private scratchNormal = { x: 0, y: 0, z: 0 };
+  private scratchMuzzle = { x: 0, y: 0, z: 0 };
   private zone = { zone: -1 };
 
   private world: BotWorld;
@@ -316,6 +318,7 @@ export class GameEngine {
       this.armor = 100;
     }
     this.alive = true;
+    this.deathCamT = 0;
     this.respawnIn = 0;
     this.scoped = 0;
     this.boltTimer = 0;
@@ -342,10 +345,10 @@ export class GameEngine {
     for (let i = 0; i < ctCount; i++) {
       const s = CT_SPAWNS[(i + 1) % CT_SPAWNS.length];
       const bot = createBot(idx, 'CT', s.x, s.z, s.yaw, i);
-      const model = new BotModel('CT');
+      const model = new BotModel('CT', bot.weapon);
       model.apply({
         x: s.x, z: s.z, yaw: s.yaw, pitch: 0, crouch: 0, move: 0,
-        phase: 0, dead: false, deathT: 0, firing: 0,
+        phase: 0, dead: false, deathT: 0, firing: 0, weapon: bot.weapon,
       });
       this.scene.add(model.group);
       this.botModels.set(bot.id, model);
@@ -355,10 +358,10 @@ export class GameEngine {
     for (let i = 0; i < tCount; i++) {
       const s = T_SPAWNS[(i + 1) % T_SPAWNS.length];
       const bot = createBot(idx, 'T', s.x, s.z, s.yaw, i);
-      const model = new BotModel('T');
+      const model = new BotModel('T', bot.weapon);
       model.apply({
         x: s.x, z: s.z, yaw: s.yaw, pitch: 0, crouch: 0, move: 0,
-        phase: 0, dead: false, deathT: 0, firing: 0,
+        phase: 0, dead: false, deathT: 0, firing: 0, weapon: bot.weapon,
       });
       this.scene.add(model.group);
       this.botModels.set(bot.id, model);
@@ -699,7 +702,7 @@ export class GameEngine {
         bestZone === 0 ? spec.headMult : bestZone === 2 ? spec.legMult : 1;
       const dmg = spec.damage * zoneMult * Math.pow(spec.rangeModifier, bestT / 12.5);
       const headshot = bestZone === 0;
-      this.effects.spawnImpact(hx, hy, hz, -dx, -dy, -dz, 'stone');
+      this.effects.spawnImpact(hx, hy, hz, -dx, -dy, -dz, headshot ? 'headshot' : 'flesh');
       this.damageBot(bestBot, dmg, headshot, 'YOU', 'CT', PLAYER_REF, true, ox, oz);
       this.hitmarkerT = 0.22;
       if (headshot) {
@@ -822,6 +825,7 @@ export class GameEngine {
     }
     const before = target.health;
     target.health -= dmg;
+    target.hitFlinch = headshot ? 1.0 : 0.72;
     this.creditDamage(attackerId, Math.min(dmg, before));
     this.recordHurt(target.id, attackerId);
     if (attackerIsPlayer) this.vibrate(12);
@@ -951,9 +955,15 @@ export class GameEngine {
 
   private onBotFired(bot: Bot, tx: number, ty: number, tz: number): void {
     const spec = WEAPONS[bot.weapon];
-    const ox = bot.pos.x;
-    const oy = bot.pos.y + bot.eye - 0.12;
-    const oz = bot.pos.z;
+    let ox = bot.pos.x;
+    let oy = bot.pos.y + bot.eye - 0.12;
+    let oz = bot.pos.z;
+    const model = this.botModels.get(bot.id);
+    if (model && model.getMuzzleWorldPos(this.scratchMuzzle)) {
+      ox = this.scratchMuzzle.x;
+      oy = this.scratchMuzzle.y;
+      oz = this.scratchMuzzle.z;
+    }
     this.effects.spawnTracer(ox, oy, oz, tx, ty, tz, spec.tracerColor);
     const dist = Math.hypot(ox - this.body.pos.x, oz - this.body.pos.z);
     if (dist < 34) this.sound.shot(bot.weapon, false);
@@ -1039,7 +1049,14 @@ export class GameEngine {
         b.pos.x = s.x;
         b.pos.z = s.z;
         b.pos.y = 0;
+        b.prevPos.x = s.x;
+        b.prevPos.z = s.z;
+        b.prevPos.y = 0;
+        b.vel.x = 0;
+        b.vel.z = 0;
         b.yaw = s.yaw;
+        b.prevYaw = s.yaw;
+        b.hitFlinch = 0;
         b.health = 100;
         b.armor = 100;
         b.alive = true;
@@ -1104,7 +1121,15 @@ export class GameEngine {
       const s = spawns[Math.floor(Math.random() * spawns.length)];
       b.pos.x = s.x;
       b.pos.z = s.z;
+      b.pos.y = 0;
+      b.prevPos.x = s.x;
+      b.prevPos.z = s.z;
+      b.prevPos.y = 0;
+      b.vel.x = 0;
+      b.vel.z = 0;
       b.yaw = s.yaw;
+      b.prevYaw = s.yaw;
+      b.hitFlinch = 0;
       b.health = 100;
       b.armor = 100;
       b.alive = true;
@@ -1140,6 +1165,12 @@ export class GameEngine {
       this.baseYaw -= this.mouseDx * sens;
       this.basePitch -= this.mouseDy * sens;
       this.basePitch = Math.max(-PITCH_LIMIT, Math.min(PITCH_LIMIT, this.basePitch));
+      if (this.mouseDx !== 0 || this.mouseDy !== 0) {
+        this.viewmodel.addSway(
+          Math.max(-36, Math.min(36, -this.mouseDx * 0.45)),
+          Math.max(-36, Math.min(36, this.mouseDy * 0.45)),
+        );
+      }
       void spec;
     }
     this.mouseDx = 0;
@@ -1295,11 +1326,17 @@ export class GameEngine {
     const px = this.prevPos.x + (this.body.pos.x - this.prevPos.x) * a;
     const py = this.prevPos.y + (this.body.pos.y - this.prevPos.y) * a;
     const pz = this.prevPos.z + (this.body.pos.z - this.prevPos.z) * a;
-    const deathDrop = this.alive ? 0 : 0.85;
-    this.camera.position.set(px, py + eye - deathDrop, pz);
+    if (this.alive) {
+      this.deathCamT = 0;
+    } else {
+      this.deathCamT = Math.min(1, this.deathCamT + dt * 2.8);
+    }
+    const deathEase = 1 - Math.pow(1 - this.deathCamT, 3);
+    const deathDrop = deathEase * 1.15;
+    this.camera.position.set(px, Math.max(0.24, py + eye - deathDrop), pz);
     this.camera.rotation.y = this.baseYaw + this.recoilYaw;
     this.camera.rotation.x = this.basePitch + this.recoilPitch;
-    this.camera.rotation.z = this.alive ? 0 : Math.min(0.5, 0.5);
+    this.camera.rotation.z = deathEase * 0.42;
 
     const targetFov = this.effectiveFov();
     this.currentFov += (targetFov - this.currentFov) * (1 - Math.exp(-22 * dt));
@@ -1319,15 +1356,24 @@ export class GameEngine {
       reloading: this.reloadTimer > 0,
     });
 
-    /* bot models */
+    /* bot models — interpolated with `alpha` so movement stays silky at 120–240 Hz */
     for (let i = 0; i < this.bots.bots.length; i++) {
       const b = this.bots.bots[i];
       const model = this.botModels.get(b.id);
       if (!model) continue;
+      const bx = b.alive ? b.prevPos.x + (b.pos.x - b.prevPos.x) * a : b.pos.x;
+      const bz = b.alive ? b.prevPos.z + (b.pos.z - b.prevPos.z) * a : b.pos.z;
+      let dyaw = b.yaw - b.prevYaw;
+      if (dyaw > Math.PI) dyaw -= Math.PI * 2;
+      if (dyaw < -Math.PI) dyaw += Math.PI * 2;
+      const byaw = b.alive ? b.prevYaw + dyaw * a : b.yaw;
+      const spec = WEAPONS[b.weapon];
+      const reloadProgress =
+        b.reloadT > 0 ? Math.max(0, Math.min(1, 1 - b.reloadT / Math.max(0.1, spec.reloadTime))) : 0;
       model.apply({
-        x: b.pos.x,
-        z: b.pos.z,
-        yaw: b.yaw + b.recoilYaw,
+        x: bx,
+        z: bz,
+        yaw: byaw + b.recoilYaw,
         /* The rifle climbs with the recoil the bot is fighting, so the
            visible muzzle matches where the bullets actually go. */
         pitch: b.pitch + b.recoilPitch,
@@ -1335,7 +1381,13 @@ export class GameEngine {
         move: b.moveAmt,
         phase: b.phase,
         speed: Math.hypot(b.vel.x, b.vel.z),
+        velX: b.vel.x,
+        velZ: b.vel.z,
         aiming: b.hasTarget,
+        weapon: b.weapon,
+        reloading: b.reloadT > 0,
+        reloadProgress,
+        hitFlinch: b.hitFlinch,
         dead: !b.alive,
         deathT: b.deathT,
         deathFromX: b.deathFromX,
@@ -1505,6 +1557,7 @@ export class GameEngine {
       next.mode !== this.settings.mode;
     this.settings = { ...next };
     this.bots.setDifficulty(next.difficulty);
+    this.viewmodel.setSkin(next.skin);
     this.applyAudioSettings();
     if (needsRebuild) {
       this.scoreCT = 0;

@@ -352,23 +352,33 @@ export function buildStaticScene(
   // ceiling and the floor never read as black voids.
   const hemi = new THREE.HemisphereLight(0x9c8664, 0x4e3f2e, 1.05);
   group.add(hemi);
-  // faint cool fill so enemy silhouettes read against warm stone
-  const fill = new THREE.DirectionalLight(0xa8bdd8, 0.4);
+  // crisp cool-neutral rim/fill so CT and T gear details read sharply against warm stone
+  const fill = new THREE.DirectionalLight(0xb8cde8, 0.65);
   fill.position.set(0.4, 1, 0.25);
   group.add(fill);
   // upward bounce off the earthen floor onto the ceiling slab
-  const bounce = new THREE.DirectionalLight(0xffb877, 0.28);
+  const bounce = new THREE.DirectionalLight(0xffb877, 0.3);
   bounce.position.set(0, -1, 0.15);
   group.add(bounce);
 
   /* ------------------------------------------------------- floor pickups */
-  const pickupBoxGeo = boxGeo(0.52, 0.13, 0.16, 1);
+  // Low-poly tactical rifle silhouette lying flat on the floor (single instanced draw call)
+  const pkReceiver = boxGeo(0.055, 0.075, 0.28, 1);
+  const pkBarrel = boxGeo(0.022, 0.024, 0.28, 1);
+  pkBarrel.translate(0, 0.012, -0.25);
+  const pkStock = boxGeo(0.046, 0.082, 0.2, 1);
+  pkStock.translate(0, -0.008, 0.22);
+  const pkMag = boxGeo(0.034, 0.13, 0.06, 1);
+  pkMag.rotateX(0.22);
+  pkMag.translate(0, -0.085, -0.05);
+  const pickupBoxGeo = mergeGeometries([pkReceiver, pkBarrel, pkStock, pkMag]);
+  pickupBoxGeo.rotateZ(Math.PI / 2);
   const pickupMat = new THREE.MeshStandardMaterial({
-    color: 0x3a3a42,
-    roughness: 0.45,
-    metalness: 0.8,
-    emissive: new THREE.Color(0x3a2408),
-    emissiveIntensity: 1.1,
+    color: 0x45474e,
+    roughness: 0.44,
+    metalness: 0.52,
+    emissive: new THREE.Color(0x2e1e0a),
+    emissiveIntensity: 0.85,
   });
   const pickups = new THREE.InstancedMesh(pickupBoxGeo, pickupMat, PICKUPS.length);
   const glowPlane = new THREE.PlaneGeometry(0.9, 0.9);
@@ -387,9 +397,9 @@ export function buildStaticScene(
   const scl = new THREE.Vector3(1, 1, 1);
   PICKUPS.forEach((p, i) => {
     q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), i * 0.7);
-    mat4.compose(new THREE.Vector3(p.x, 0.12, p.z), q, scl);
+    mat4.compose(new THREE.Vector3(p.x, 0.05, p.z), q, scl);
     pickups.setMatrixAt(i, mat4);
-    mat4.compose(new THREE.Vector3(p.x, 0.03, p.z), qFlat, scl);
+    mat4.compose(new THREE.Vector3(p.x, 0.025, p.z), qFlat, scl);
     pickupGlow.setMatrixAt(i, mat4);
   });
   pickups.instanceMatrix.needsUpdate = true;

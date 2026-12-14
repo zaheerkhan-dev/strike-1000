@@ -1,38 +1,23 @@
 /**
- * Verlet ragdoll for bot death.
+ * Stable 15-particle Verlet ragdoll for natural, varied tactical bot deaths.
  *
- * The scripted collapse this replaces was a hand-authored pose per phase. Every
- * corpse bent to the same angles and the only thing separating two deaths was a
- * random seed fed into a handful of constants — which is exactly why they all
- * read as the same animation. A body is not a pose. It is a system of masses
- * under gravity, and the shape it settles into is whatever its own joint limits
- * and the floor allow. So the pose here is a *result*, never a keyframe, and no
- * two deaths in a match can look alike because no two are ever solved from the
- * same state.
- *
- * Method
- * ------
- * Verlet integration at a fixed 120 Hz (frame-rate independent, and the whole
- * point of Verlet: position is stored, velocity is implied by the delta, so
- * constraints can be applied by simply moving points and the velocities follow).
- *
- *   - Bones: distance constraints, Gauss-Seidel, 8 iterations per substep.
- *   - Joints: hinge constraints so knees and elbows bend one way only. Without
- *     them a ragdoll folds backwards through itself and reads as rubber.
- *   - Spans: minimum hip→ankle and shoulder→wrist distance, so a knee cannot
- *     fold past ~150° and an elbow past ~140°. The maximum is already enforced
- *     by the rigid bones — by the triangle inequality the end-to-end distance
- *     can never exceed the sum of the segments.
- *   - Collision: sphere-vs-plane for the floor with Coulomb-ish friction, and
- *     sphere-vs-AABB against nearby walls so a corpse cannot sink into brick.
- *   - Sleep: once total motion drops below a threshold for ~0.4 s the solver
- *     stops, so a settled corpse costs nothing.
- *
- * All positions are world space. The caller converts to model space.
+ * Physics design:
+ *   1. Cross-braced 3D torso cage: PELVIS, CHEST, SHOULDER_L/R and HIP_L/R form
+ *      one coherent anatomical frame that tumbles and rolls naturally without
+ *      pelvis-spin or joint detachment.
+ *   2. Anti-fold anatomical spans: minimum CHEST↔KNEE, HIP↔FOOT, and
+ *      SHOULDER↔HAND clearances prevent the corpse from collapsing into a tight
+ *      crouched/fetal ball, producing full-length relaxed sprawls with natural
+ *      limb splay.
+ *   3. Two-stage damping & floor friction: low-drag sliding during the initial
+ *      loss-of-balance tumble (0–0.95 s) lets the upper body land first and the
+ *      legs/arms unfold and settle independently; progressive settling drag
+ *      (0.95–2.2 s) delivers subtle secondary motion and locks dead still with
+ *      zero dancing or late jitter.
  */
 import type { AABB } from '../types';
 
-export const RG_COUNT = 17;
+export const RG_COUNT = 15;
 
 export const RG_PELVIS = 0;
 export const RG_CHEST = 1;
@@ -46,156 +31,125 @@ export const RG_HAND_R = 8;
 export const RG_HIP_L = 9;
 export const RG_KNEE_L = 10;
 export const RG_FOOT_L = 11;
-export const RG_TOE_L = 12;
-export const RG_HIP_R = 13;
-export const RG_KNEE_R = 14;
-export const RG_FOOT_R = 15;
-export const RG_TOE_R = 16;
+export const RG_HIP_R = 12;
+export const RG_KNEE_R = 13;
+export const RG_FOOT_R = 14;
 
-/** Fixed physics timestep. 120 Hz keeps a 60 fps render at 2 substeps. */
+/** Fixed 120 Hz physics substep. */
 const STEP = 1 / 120;
+/** Natural human fall cadence (~0.95–1.25 s from stagger to relaxed sprawl). */
 const GRAVITY = 9.81;
-/** Per-substep velocity retention. Flesh is heavily damped — a body does not
- *  bounce, it thuds. 0.995 gives ~45 % of initial energy after one second. */
-const AIR_DAMP = 0.995;
-/** Fraction of horizontal motion destroyed per substep while touching floor. */
-const FLOOR_FRICTION = 0.52;
-const ITERATIONS = 8;
-/** 24 substeps is 200 ms of simulated time per frame. At 8 (66 ms) any frame
- *  slower than ~15 fps hit the cap and the leftover time was thrown away, so a
- *  corpse ran in slow motion and then jumped when the frame rate recovered. */
+/** Low air drag while toppling so angular momentum and arm swing read clearly. */
+const BASE_DAMP = 0.996;
+/** Floor friction starts permissive (limbs unfold cleanly) then tightens to rest. */
+const FLOOR_SLIDE_EARLY = 0.89;
+const FLOOR_SLIDE_LATE = 0.45;
+/** Static friction lock threshold on the floor (metres per substep). */
+const FLOOR_STATIC_EPS = 0.00075;
+const ITERATIONS = 10;
 const MAX_SUBSTEPS = 24;
-/** Hard velocity ceiling per substep, so a bad constraint cannot explode the sim. */
-const MAX_STEP = 0.15;
-/** Below this per-substep displacement the body counts as still. */
-const SLEEP_EPS = 0.0009;
-const SLEEP_FRAMES = 48;
+/** Safety velocity ceiling per substep. */
+const MAX_STEP = 0.095;
+/** Sleep threshold: max particle displacement per substep. */
+const SLEEP_EPS = 0.0012;
+const SLEEP_FRAMES = 14;
+/** Hard stillness ceiling — guarantees 100% settled with zero jitter by 2.0 s. */
+const MAX_SIM_AGE = 1.95;
 
 /**
- * Inverse mass per particle. Only the ratio matters to the solver, but the
- * absolute values are real: pelvis 14 kg, thorax 24, head 5, foot 1.2.
- * A heavier segment moves less when a constraint pulls on it, which is what
- * stops the torso being dragged around by a flopping hand.
+ * Inverse masses (1 / kg). Heavy torso/pelvis drives momentum; lighter limbs
+ * trail naturally during the tumble and settle independently after impact.
  */
 const INV = new Float32Array(RG_COUNT);
-INV[RG_PELVIS] = 0.071;
-INV[RG_CHEST] = 0.042;
-INV[RG_HEAD] = 0.2;
-INV[RG_SHOULDER_L] = 0.5;
-INV[RG_SHOULDER_R] = 0.5;
-INV[RG_ELBOW_L] = 0.67;
-INV[RG_ELBOW_R] = 0.67;
-INV[RG_HAND_L] = 1.67;
-INV[RG_HAND_R] = 1.67;
-INV[RG_HIP_L] = 0.14;
-INV[RG_HIP_R] = 0.14;
-INV[RG_KNEE_L] = 0.25;
-INV[RG_KNEE_R] = 0.25;
-INV[RG_FOOT_L] = 0.83;
-INV[RG_FOOT_R] = 0.83;
-INV[RG_TOE_L] = 2.5;
-INV[RG_TOE_R] = 2.5;
+INV[RG_PELVIS] = 0.068;
+INV[RG_CHEST] = 0.044;
+INV[RG_HEAD] = 0.19;
+INV[RG_SHOULDER_L] = 0.17;
+INV[RG_SHOULDER_R] = 0.17;
+INV[RG_ELBOW_L] = 0.58;
+INV[RG_ELBOW_R] = 0.58;
+INV[RG_HAND_L] = 1.3;
+INV[RG_HAND_R] = 1.3;
+INV[RG_HIP_L] = 0.11;
+INV[RG_HIP_R] = 0.11;
+INV[RG_KNEE_L] = 0.28;
+INV[RG_KNEE_R] = 0.28;
+INV[RG_FOOT_L] = 0.62;
+INV[RG_FOOT_R] = 0.62;
 
 /**
- * Collision sphere radius per particle.
- *
- * These are deliberately a little smaller than the visual geometry. The mesh
- * clamp in `bot-models` lifts the whole corpse so the lowest *vertex* clears the
- * floor; if the spheres were generous the body would hover by that same margin.
- * Slightly tight spheres plus a measured clamp is exact.
+ * Ground-contact sphere radii matched closely to flattened lying thickness so
+ * the final fallen soldier rests flush against the arena floor.
  */
-const RAD = new Float32Array(RG_COUNT);
-RAD[RG_PELVIS] = 0.125;
-RAD[RG_CHEST] = 0.14;
-RAD[RG_HEAD] = 0.11;
-RAD[RG_SHOULDER_L] = 0.072;
-RAD[RG_SHOULDER_R] = 0.072;
-RAD[RG_ELBOW_L] = 0.052;
-RAD[RG_ELBOW_R] = 0.052;
-RAD[RG_HAND_L] = 0.045;
-RAD[RG_HAND_R] = 0.045;
-RAD[RG_HIP_L] = 0.088;
-RAD[RG_HIP_R] = 0.088;
-RAD[RG_KNEE_L] = 0.07;
-RAD[RG_KNEE_R] = 0.07;
-RAD[RG_FOOT_L] = 0.052;
-RAD[RG_FOOT_R] = 0.052;
-RAD[RG_TOE_L] = 0.04;
-RAD[RG_TOE_R] = 0.04;
+export const RG_RAD = new Float32Array(RG_COUNT);
+RG_RAD[RG_PELVIS] = 0.115;
+RG_RAD[RG_CHEST] = 0.125;
+RG_RAD[RG_HEAD] = 0.115;
+RG_RAD[RG_SHOULDER_L] = 0.08;
+RG_RAD[RG_SHOULDER_R] = 0.08;
+RG_RAD[RG_ELBOW_L] = 0.052;
+RG_RAD[RG_ELBOW_R] = 0.052;
+RG_RAD[RG_HAND_L] = 0.042;
+RG_RAD[RG_HAND_R] = 0.042;
+RG_RAD[RG_HIP_L] = 0.088;
+RG_RAD[RG_HIP_R] = 0.088;
+RG_RAD[RG_KNEE_L] = 0.068;
+RG_RAD[RG_KNEE_R] = 0.068;
+RG_RAD[RG_FOOT_L] = 0.056;
+RG_RAD[RG_FOOT_R] = 0.056;
 
-/**
- * Bones. The first group is the skeleton proper; the second group is bracing —
- * clavicles, pelvis width, and the two diagonals that triangulate the torso.
- * Without bracing the thorax collapses onto the pelvis like a hinge, because
- * four rigid distances in a flat plane leave the shape free to shear.
- */
-const BONE_PAIRS: readonly (readonly [number, number])[] = [
-  [RG_PELVIS, RG_CHEST],
-  [RG_CHEST, RG_HEAD],
-  [RG_CHEST, RG_SHOULDER_L],
-  [RG_CHEST, RG_SHOULDER_R],
-  [RG_PELVIS, RG_SHOULDER_L],
-  [RG_PELVIS, RG_SHOULDER_R],
-  [RG_SHOULDER_L, RG_SHOULDER_R],
-  [RG_PELVIS, RG_HIP_L],
-  [RG_PELVIS, RG_HIP_R],
-  [RG_HIP_L, RG_HIP_R],
-  [RG_SHOULDER_L, RG_ELBOW_L],
-  [RG_ELBOW_L, RG_HAND_L],
-  [RG_SHOULDER_R, RG_ELBOW_R],
-  [RG_ELBOW_R, RG_HAND_R],
-  [RG_HIP_L, RG_KNEE_L],
-  [RG_KNEE_L, RG_FOOT_L],
-  [RG_FOOT_L, RG_TOE_L],
-  [RG_HIP_R, RG_KNEE_R],
-  [RG_KNEE_R, RG_FOOT_R],
-  [RG_FOOT_R, RG_TOE_R],
-];
-
-/**
- * Hinge joints: `b` is the joint, and it must stay on one side of the `a`→`c`
- * line. `kind` 0 = knee (bends so the knee leads forward), 1 = elbow (bends so
- * the elbow trails backward). The sign is calibrated per-death in `seed`, so a
- * bot that dies with its arms already folded cannot snap inside out on frame 1.
- */
-const HINGE_DEFS: readonly { a: number; b: number; c: number; kind: number }[] = [
-  { a: RG_HIP_L, b: RG_KNEE_L, c: RG_FOOT_L, kind: 0 },
-  { a: RG_HIP_R, b: RG_KNEE_R, c: RG_FOOT_R, kind: 0 },
-  { a: RG_SHOULDER_L, b: RG_ELBOW_L, c: RG_HAND_L, kind: 1 },
-  { a: RG_SHOULDER_R, b: RG_ELBOW_R, c: RG_HAND_R, kind: 1 },
-];
-
-/**
- * Minimum end-to-end span. `frac` is the fraction of the fully-extended span.
- *
- * Knee: 0.42 + 0.40 = 0.82 extended. At 150° of flexion the law of cosines gives
- * sqrt(0.42² + 0.40² − 2·0.42·0.40·cos 30°) = 0.213, i.e. 0.26 of full.
- * Elbow: 0.30 + 0.25 = 0.55 extended; at 140° of flexion, 0.194 → 0.35.
- */
-const SPAN_DEFS: readonly { a: number; c: number; frac: number }[] = [
-  { a: RG_HIP_L, c: RG_FOOT_L, frac: 0.26 },
-  { a: RG_HIP_R, c: RG_FOOT_R, frac: 0.26 },
-  { a: RG_SHOULDER_L, c: RG_HAND_L, frac: 0.35 },
-  { a: RG_SHOULDER_R, c: RG_HAND_R, frac: 0.35 },
+const BONE_PAIRS: readonly (readonly [number, number, number])[] = [
+  // Primary spine & neck
+  [RG_PELVIS, RG_CHEST, 1.0],
+  [RG_CHEST, RG_HEAD, 1.0],
+  // Upper torso triangle
+  [RG_CHEST, RG_SHOULDER_L, 1.0],
+  [RG_CHEST, RG_SHOULDER_R, 1.0],
+  [RG_SHOULDER_L, RG_SHOULDER_R, 1.0],
+  // Pelvis / hip triangle
+  [RG_PELVIS, RG_HIP_L, 1.0],
+  [RG_PELVIS, RG_HIP_R, 1.0],
+  [RG_HIP_L, RG_HIP_R, 1.0],
+  // Torso side rails & cross-bracing
+  [RG_PELVIS, RG_SHOULDER_L, 0.92],
+  [RG_PELVIS, RG_SHOULDER_R, 0.92],
+  [RG_HIP_L, RG_CHEST, 0.92],
+  [RG_HIP_R, RG_CHEST, 0.92],
+  [RG_HIP_L, RG_SHOULDER_L, 0.88],
+  [RG_HIP_R, RG_SHOULDER_R, 0.88],
+  [RG_HIP_L, RG_SHOULDER_R, 0.85],
+  [RG_HIP_R, RG_SHOULDER_L, 0.85],
+  // Arms
+  [RG_SHOULDER_L, RG_ELBOW_L, 1.0],
+  [RG_ELBOW_L, RG_HAND_L, 1.0],
+  [RG_SHOULDER_R, RG_ELBOW_R, 1.0],
+  [RG_ELBOW_R, RG_HAND_R, 1.0],
+  // Legs
+  [RG_HIP_L, RG_KNEE_L, 1.0],
+  [RG_KNEE_L, RG_FOOT_L, 1.0],
+  [RG_HIP_R, RG_KNEE_R, 1.0],
+  [RG_KNEE_R, RG_FOOT_R, 1.0],
 ];
 
 interface Bone {
   a: number;
   b: number;
   len: number;
+  stiff: number;
 }
-interface Span {
-  a: number;
-  c: number;
-  min: number;
-}
-interface Hinge {
+
+interface MinSpan {
   a: number;
   b: number;
-  c: number;
-  kind: number;
-  /** ±1, calibrated at seed time */
-  sign: number;
+  min: number;
+  stiff: number;
+}
+
+interface MaxSpan {
+  a: number;
+  b: number;
+  max: number;
+  stiff: number;
 }
 
 export class Ragdoll {
@@ -207,69 +161,102 @@ export class Ragdoll {
   private oy = new Float32Array(RG_COUNT);
   private oz = new Float32Array(RG_COUNT);
 
-  private bones: Bone[] = BONE_PAIRS.map(([a, b]) => ({ a, b, len: 0.1 }));
-  private spans: Span[] = SPAN_DEFS.map((s) => ({ a: s.a, c: s.c, min: 0 }));
-  private hinges: Hinge[] = HINGE_DEFS.map((h) => ({ ...h, sign: 1 }));
+  private bones: Bone[] = BONE_PAIRS.map(([a, b, stiff]) => ({ a, b, len: 0.1, stiff }));
+  private minSpans: MinSpan[] = [];
+  private maxSpans: MaxSpan[] = [];
 
   private accum = 0;
   private still = 0;
-  /** Simulated seconds since this death began — the settle cap reads it. */
   private age = 0;
   settled = false;
-
-  /** True once `seed` has run for the current death. */
   ready = false;
 
+  /** Continuous torso forward vector (Up × Right = −Z local). */
+  private fwdX = 0;
+  private fwdY = 0;
+  private fwdZ = -1;
+
   /**
-   * Take the current world-space joint positions and start simulating.
-   *
-   * Bone lengths are *measured* from the pose the bot died in rather than
-   * authored, so the ragdoll inherits the living rig's proportions exactly and
-   * there is no pop at the transition — the first frame of physics is identical
-   * to the last frame of animation.
+   * Snapshot living world-space joints into the solver with zero frame-0
+   * penetration launch.
    */
-  seed(flat: Float32Array): void {
+  seed(flat: Float32Array, initFwdX = 0, initFwdZ = -1): void {
     for (let i = 0; i < RG_COUNT; i++) {
       const x = flat[i * 3];
-      const y = flat[i * 3 + 1];
+      const y = Math.max(RG_RAD[i], flat[i * 3 + 1]);
       const z = flat[i * 3 + 2];
       this.x[i] = this.ox[i] = x;
       this.y[i] = this.oy[i] = y;
       this.z[i] = this.oz[i] = z;
     }
 
-    for (const b of this.bones) b.len = Math.max(0.02, this.dist(b.a, b.b));
-    for (const s of this.spans) s.min = this.dist(s.a, s.c) * this.fracOf(s);
-
-    /* Calibrate each hinge against the pose it died in. `perp` is the joint's
-       offset from the a→c line; whichever side it is on now is the side it must
-       stay on, so a bot killed mid-reload cannot flip its elbows inside out. */
-    const [ux, uy, uz] = this.bodyUp();
-    const [rx, ry, rz] = this.bodyRight(ux, uy, uz);
-    const fx = uy * rz - uz * ry;
-    const fy = uz * rx - ux * rz;
-    const fz = ux * ry - uy * rx;
-
-    for (const h of this.hinges) {
-      /* Reset first. The `continue` below used to leave `sign` at whatever the
-         *previous* death calibrated, so a degenerate limb inherited a stale
-         direction across deaths. */
-      h.sign = 1;
-      const px = this.x[h.c] - this.x[h.a];
-      const py = this.y[h.c] - this.y[h.a];
-      const pz = this.z[h.c] - this.z[h.a];
-      const l2 = px * px + py * py + pz * pz;
-      if (l2 < 1e-8) continue;
-      const t = ((this.x[h.b] - this.x[h.a]) * px + (this.y[h.b] - this.y[h.a]) * py +
-        (this.z[h.b] - this.z[h.a]) * pz) / l2;
-      const mx = this.x[h.b] - this.x[h.a] - px * t;
-      const my = this.y[h.b] - this.y[h.a] - py * t;
-      const mz = this.z[h.b] - this.z[h.a] - pz * t;
-      /* Knee leads forward (−Z of the body frame), elbow trails backward (+Z). */
-      const s = h.kind === 0 ? -1 : 1;
-      const d = (mx * fx + my * fy + mz * fz) * s;
-      h.sign = d < 0 ? -1 : 1;
+    for (const b of this.bones) {
+      b.len = Math.max(0.03, this.dist(b.a, b.b));
     }
+
+    const spineLen = this.dist(RG_PELVIS, RG_CHEST);
+    const thighL = this.dist(RG_HIP_L, RG_KNEE_L);
+    const shinL = this.dist(RG_KNEE_L, RG_FOOT_L);
+    const thighR = this.dist(RG_HIP_R, RG_KNEE_R);
+    const shinR = this.dist(RG_KNEE_R, RG_FOOT_R);
+    const upArmL = this.dist(RG_SHOULDER_L, RG_ELBOW_L);
+    const foArmL = this.dist(RG_ELBOW_L, RG_HAND_L);
+    const upArmR = this.dist(RG_SHOULDER_R, RG_ELBOW_R);
+    const foArmR = this.dist(RG_ELBOW_R, RG_HAND_R);
+
+    const headToShL = this.dist(RG_HEAD, RG_SHOULDER_L);
+    const headToShR = this.dist(RG_HEAD, RG_SHOULDER_R);
+    const headToPelvis = this.dist(RG_HEAD, RG_PELVIS);
+
+    /* Anti-fold anatomical spans:
+       - CHEST↔KNEE prevents the body from jackknifing into a crouched ball!
+       - HIP↔FOOT keeps relaxed legs extended (max ~95° natural bend, never 140° shrimp!)
+       - SHOULDER↔HAND and ELBOW↔PELVIS encourage arms to splay out naturally. */
+    const minChestKnee = (spineLen + Math.max(thighL, thighR)) * 0.78;
+    const minChestFoot = (spineLen + thighL + shinL) * 0.72;
+
+    this.minSpans = [
+      // Anti-crouch / full-length sprawl limits (key to natural fallen posture!)
+      { a: RG_CHEST, b: RG_KNEE_L, min: minChestKnee, stiff: 0.62 },
+      { a: RG_CHEST, b: RG_KNEE_R, min: minChestKnee, stiff: 0.62 },
+      { a: RG_CHEST, b: RG_FOOT_L, min: minChestFoot, stiff: 0.42 },
+      { a: RG_CHEST, b: RG_FOOT_R, min: minChestFoot, stiff: 0.42 },
+      // Knee & elbow flexion caps (relaxed extension, never origami folding)
+      { a: RG_HIP_L, b: RG_FOOT_L, min: (thighL + shinL) * 0.64, stiff: 0.6 },
+      { a: RG_HIP_R, b: RG_FOOT_R, min: (thighR + shinR) * 0.64, stiff: 0.6 },
+      { a: RG_SHOULDER_L, b: RG_HAND_L, min: (upArmL + foArmL) * 0.56, stiff: 0.55 },
+      { a: RG_SHOULDER_R, b: RG_HAND_R, min: (upArmR + foArmR) * 0.56, stiff: 0.55 },
+      // Neck cone limits
+      { a: RG_HEAD, b: RG_SHOULDER_L, min: headToShL * 0.8, stiff: 0.55 },
+      { a: RG_HEAD, b: RG_SHOULDER_R, min: headToShR * 0.8, stiff: 0.55 },
+      { a: RG_HEAD, b: RG_PELVIS, min: headToPelvis * 0.82, stiff: 0.55 },
+      // Natural limb separation so legs sit relaxed/parted and arms splay outside torso
+      { a: RG_KNEE_L, b: RG_KNEE_R, min: 0.19, stiff: 0.45 },
+      { a: RG_FOOT_L, b: RG_FOOT_R, min: 0.16, stiff: 0.4 },
+      { a: RG_ELBOW_L, b: RG_PELVIS, min: 0.28, stiff: 0.35 },
+      { a: RG_ELBOW_R, b: RG_PELVIS, min: 0.28, stiff: 0.35 },
+      { a: RG_HAND_L, b: RG_CHEST, min: 0.24, stiff: 0.32 },
+      { a: RG_HAND_R, b: RG_CHEST, min: 0.24, stiff: 0.32 },
+      { a: RG_HAND_L, b: RG_PELVIS, min: 0.28, stiff: 0.3 },
+      { a: RG_HAND_R, b: RG_PELVIS, min: 0.28, stiff: 0.3 },
+    ];
+
+    /* Anatomical range-of-motion caps:
+       - KNEE↔KNEE and FOOT↔FOOT caps prevent unnatural 150° gymnastics splits!
+       - PELVIS↔ELBOW cap stops arms from locking straight overhead in a Y-pose. */
+    this.maxSpans = [
+      { a: RG_KNEE_L, b: RG_KNEE_R, max: 0.42, stiff: 0.72 },
+      { a: RG_FOOT_L, b: RG_FOOT_R, max: 0.62, stiff: 0.65 },
+      { a: RG_HIP_L, b: RG_KNEE_R, max: 0.5, stiff: 0.6 },
+      { a: RG_HIP_R, b: RG_KNEE_L, max: 0.5, stiff: 0.6 },
+      { a: RG_PELVIS, b: RG_ELBOW_L, max: spineLen + upArmL * 0.82, stiff: 0.55 },
+      { a: RG_PELVIS, b: RG_ELBOW_R, max: spineLen + upArmR * 0.82, stiff: 0.55 },
+    ];
+
+    const fl = Math.hypot(initFwdX, initFwdZ) || 1;
+    this.fwdX = initFwdX / fl;
+    this.fwdY = 0;
+    this.fwdZ = initFwdZ / fl;
 
     this.accum = 0;
     this.still = 0;
@@ -278,113 +265,154 @@ export class Ragdoll {
     this.ready = true;
   }
 
-  /**
-   * Inject velocity at a particle, in m/s.
-   *
-   * Verlet stores position only, so an impulse is a displacement of the previous
-   * position: v = (x − ox) / dt ⇒ ox = x − v·dt.
-   */
+  /** Inject initial velocity at a particle (m/s). */
   kick(i: number, vx: number, vy: number, vz: number): void {
     this.ox[i] -= vx * STEP;
     this.oy[i] -= vy * STEP;
     this.oz[i] -= vz * STEP;
   }
 
-  /** Advance by `dt` seconds of real time, in fixed substeps. */
+  /** Apply uniform velocity to the whole body (carries running momentum). */
+  kickAll(vx: number, vy: number, vz: number): void {
+    for (let i = 0; i < RG_COUNT; i++) {
+      this.ox[i] -= vx * STEP;
+      this.oy[i] -= vy * STEP;
+      this.oz[i] -= vz * STEP;
+    }
+  }
+
+  /** Read approximate world velocity (m/s) of a particle — used by dropped rifle release. */
+  getVel(i: number, out: { x: number; y: number; z: number }): void {
+    out.x = (this.x[i] - this.ox[i]) / STEP;
+    out.y = (this.y[i] - this.oy[i]) / STEP;
+    out.z = (this.z[i] - this.oz[i]) / STEP;
+  }
+
+  /** Advance ragdoll simulation by `dt` seconds at fixed 120 Hz substeps. */
   advance(dt: number, solids: readonly AABB[]): void {
     if (!this.ready || this.settled) return;
-    this.accum += dt;
-    if (this.accum > 0.25) this.accum = 0.25;
+    this.accum += Math.min(0.1, Math.max(0, dt));
     let n = 0;
     while (this.accum >= STEP && n < MAX_SUBSTEPS) {
       this.substep(solids);
       this.accum -= STEP;
       n++;
+      if (this.settled) {
+        this.accum = 0;
+        break;
+      }
     }
-    /* Clamp the backlog, never discard it. Keeping the remainder is what makes
-       the motion smooth across a slow frame; the ceiling only exists so a
-       pathological `dt` cannot spiral. */
-    if (this.accum > STEP * MAX_SUBSTEPS) this.accum = STEP * MAX_SUBSTEPS;
+    if (this.accum > STEP * 6) this.accum = STEP * 6;
   }
 
   private substep(solids: readonly AABB[]): void {
-    /* ---- integrate --------------------------------------------------- */
+    /* Two-stage damping:
+       - 0.00–0.85 s: crisp momentum, natural topple, arms & legs move freely
+       - 0.85–1.85 s: smooth secondary relaxation into dead-still rest */
+    const settleFrac = this.age > 0.85 ? Math.min(1, (this.age - 0.85) / 1.0) : 0;
+    const damp = BASE_DAMP - settleFrac * 0.068;
+    const floorSlide = FLOOR_SLIDE_EARLY - settleFrac * (FLOOR_SLIDE_EARLY - FLOOR_SLIDE_LATE);
+
+    /* ---- 1. Verlet integration ---------------------------------------- */
     for (let i = 0; i < RG_COUNT; i++) {
-      let vx = (this.x[i] - this.ox[i]) * AIR_DAMP;
-      let vy = (this.y[i] - this.oy[i]) * AIR_DAMP;
-      let vz = (this.z[i] - this.oz[i]) * AIR_DAMP;
-      const sp = Math.abs(vx) + Math.abs(vy) + Math.abs(vz);
+      let vx = (this.x[i] - this.ox[i]) * damp;
+      let vy = (this.y[i] - this.oy[i]) * damp;
+      let vz = (this.z[i] - this.oz[i]) * damp;
+
+      const sp = Math.hypot(vx, vy, vz);
       if (sp > MAX_STEP) {
         const k = MAX_STEP / sp;
         vx *= k;
         vy *= k;
         vz *= k;
       }
+
       this.ox[i] = this.x[i];
       this.oy[i] = this.y[i];
       this.oz[i] = this.z[i];
+
       this.x[i] += vx;
       this.y[i] += vy - GRAVITY * STEP * STEP;
       this.z[i] += vz;
     }
 
-    /* ---- constraints -------------------------------------------------- */
+    this.updateTorsoForward();
+
+    /* ---- 2. Constraint relaxation ------------------------------------- */
     for (let it = 0; it < ITERATIONS; it++) {
-      for (const b of this.bones) this.solveBone(b);
-      if (it < ITERATIONS - 2) {
-        for (const s of this.spans) this.solveSpan(s);
-        for (const h of this.hinges) this.solveHinge(h);
+      for (let i = 0; i < this.bones.length; i++) {
+        this.solveBone(this.bones[i]);
       }
+      if (it < ITERATIONS - 2) {
+        for (let i = 0; i < this.minSpans.length; i++) {
+          this.solveMinSpan(this.minSpans[i]);
+        }
+        for (let i = 0; i < this.maxSpans.length; i++) {
+          this.solveMaxSpan(this.maxSpans[i]);
+        }
+        this.solveKneeGuard(RG_HIP_L, RG_KNEE_L, RG_FOOT_L);
+        this.solveKneeGuard(RG_HIP_R, RG_KNEE_R, RG_FOOT_R);
+      }
+      this.collideFloorOnly();
     }
 
-    /* ---- collision ---------------------------------------------------- */
-    this.collide(solids);
-    /* One more constraint pass so penetration correction does not leave the
-       bones stretched. */
-    for (let it = 0; it < 2; it++) {
-      for (const b of this.bones) this.solveBone(b);
+    /* ---- 3. Floor & wall collision ------------------------------------ */
+    this.collide(solids, floorSlide);
+    for (let it = 0; it < 3; it++) {
+      for (let i = 0; i < this.bones.length; i++) {
+        this.solveBone(this.bones[i]);
+      }
+      this.collideFloorOnly();
     }
 
-    /* ---- sleep -------------------------------------------------------- */
-    /* Measured *after* the constraints, from the final position against the
-       position at the start of the substep. The old test sampled velocity on the
-       way in, before any constraint ran, so a limb thrashing against a limit was
-       invisible to it — and a corpse that never sleeps is a corpse that never
-       stops moving. */
-    let drift = 0;
+    /* ---- 4. Sleep detection ------------------------------------------- */
+    let maxDrift = 0;
     for (let i = 0; i < RG_COUNT; i++) {
-      const d =
-        Math.abs(this.x[i] - this.ox[i]) +
-        Math.abs(this.y[i] - this.oy[i]) +
-        Math.abs(this.z[i] - this.oz[i]);
-      if (d > drift) drift = d;
+      const d = Math.hypot(
+        this.x[i] - this.ox[i],
+        this.y[i] - this.oy[i],
+        this.z[i] - this.oz[i],
+      );
+      if (d > maxDrift) maxDrift = d;
     }
+
     this.age += STEP;
-    if (drift < SLEEP_EPS) {
-      if (++this.still > SLEEP_FRAMES) this.settled = true;
+    // Allow natural secondary limb settle past 1.1 s before freezing completely
+    if (this.age > 1.1 && maxDrift < SLEEP_EPS) {
+      if (++this.still >= SLEEP_FRAMES) {
+        this.freeze();
+      }
     } else {
       this.still = 0;
     }
-    /* Hard cap. A body still moving after nine seconds is stuck in a constraint
-       loop, not settling; stop paying for it. */
-    if (this.age > 9) this.settled = true;
+    if (this.age >= MAX_SIM_AGE) {
+      this.freeze();
+    }
+  }
+
+  private freeze(): void {
+    for (let i = 0; i < RG_COUNT; i++) {
+      this.ox[i] = this.x[i];
+      this.oy[i] = this.y[i];
+      this.oz[i] = this.z[i];
+    }
+    this.settled = true;
   }
 
   private solveBone(b: Bone): void {
-    let dx = this.x[b.b] - this.x[b.a];
-    let dy = this.y[b.b] - this.y[b.a];
-    let dz = this.z[b.b] - this.z[b.a];
+    const dx = this.x[b.b] - this.x[b.a];
+    const dy = this.y[b.b] - this.y[b.a];
+    const dz = this.z[b.b] - this.z[b.a];
     const d2 = dx * dx + dy * dy + dz * dz;
     if (d2 < 1e-12) return;
     const d = Math.sqrt(d2);
-    const diff = (d - b.len) / d;
+    const diff = ((d - b.len) / d) * b.stiff;
     const wa = INV[b.a];
     const wb = INV[b.b];
     const tot = wa + wb;
     if (tot <= 0) return;
     const ka = diff * (wa / tot);
     const kb = diff * (wb / tot);
-    dx *= 1;
     this.x[b.a] += dx * ka;
     this.y[b.a] += dy * ka;
     this.z[b.a] += dz * ka;
@@ -393,85 +421,137 @@ export class Ragdoll {
     this.z[b.b] -= dz * kb;
   }
 
-  /** Enforce a minimum end-to-end distance (a joint's flexion limit). */
-  private solveSpan(s: Span): void {
-    const dx = this.x[s.c] - this.x[s.a];
-    const dy = this.y[s.c] - this.y[s.a];
-    const dz = this.z[s.c] - this.z[s.a];
+  private solveMinSpan(s: MinSpan): void {
+    const dx = this.x[s.b] - this.x[s.a];
+    const dy = this.y[s.b] - this.y[s.a];
+    const dz = this.z[s.b] - this.z[s.a];
     const d2 = dx * dx + dy * dy + dz * dz;
     if (d2 >= s.min * s.min || d2 < 1e-12) return;
     const d = Math.sqrt(d2);
-    const diff = (d - s.min) / d;
+    const diff = ((d - s.min) / d) * s.stiff;
     const wa = INV[s.a];
-    const wc = INV[s.c];
-    const tot = wa + wc;
+    const wb = INV[s.b];
+    const tot = wa + wb;
     if (tot <= 0) return;
-    this.x[s.a] += dx * diff * (wa / tot);
-    this.y[s.a] += dy * diff * (wa / tot);
-    this.z[s.a] += dz * diff * (wa / tot);
-    this.x[s.c] -= dx * diff * (wc / tot);
-    this.y[s.c] -= dy * diff * (wc / tot);
-    this.z[s.c] -= dz * diff * (wc / tot);
+    const ka = diff * (wa / tot);
+    const kb = diff * (wb / tot);
+    const ax = dx * ka;
+    const ay = dy * ka;
+    const az = dz * ka;
+    const bx = dx * kb;
+    const by = dy * kb;
+    const bz = dz * kb;
+    this.x[s.a] += ax;
+    this.y[s.a] += ay;
+    this.z[s.a] += az;
+    this.x[s.b] -= bx;
+    this.y[s.b] -= by;
+    this.z[s.b] -= bz;
+    // Absorb pushout into ox/oy/oz so min-span constraints never pump energy
+    this.ox[s.a] += ax * 0.78;
+    this.oy[s.a] += ay * 0.78;
+    this.oz[s.a] += az * 0.78;
+    this.ox[s.b] -= bx * 0.78;
+    this.oy[s.b] -= by * 0.78;
+    this.oz[s.b] -= bz * 0.78;
   }
 
-  /**
-   * Keep the joint on the anatomically correct side of the a→c line.
-   *
-   * A distance-only ragdoll lets a knee invert: the bone lengths are still
-   * satisfied, but the joint pops through to the wrong side and the leg reads as
-   * broken. Mirroring the perpendicular component back is a hard constraint and
-   * converges in a couple of iterations.
-   */
-  private solveHinge(h: Hinge): void {
-    const [ux, uy, uz] = this.bodyUp();
-    const [rx, ry, rz] = this.bodyRight(ux, uy, uz);
-    const fx = (uy * rz - uz * ry) * (h.kind === 0 ? -1 : 1) * h.sign;
-    const fy = (uz * rx - ux * rz) * (h.kind === 0 ? -1 : 1) * h.sign;
-    const fz = (ux * ry - uy * rx) * (h.kind === 0 ? -1 : 1) * h.sign;
+  private solveMaxSpan(s: MaxSpan): void {
+    const dx = this.x[s.b] - this.x[s.a];
+    const dy = this.y[s.b] - this.y[s.a];
+    const dz = this.z[s.b] - this.z[s.a];
+    const d2 = dx * dx + dy * dy + dz * dz;
+    if (d2 <= s.max * s.max || d2 < 1e-12) return;
+    const d = Math.sqrt(d2);
+    const diff = ((d - s.max) / d) * s.stiff;
+    const wa = INV[s.a];
+    const wb = INV[s.b];
+    const tot = wa + wb;
+    if (tot <= 0) return;
+    const ka = diff * (wa / tot);
+    const kb = diff * (wb / tot);
+    const ax = dx * ka;
+    const ay = dy * ka;
+    const az = dz * ka;
+    const bx = dx * kb;
+    const by = dy * kb;
+    const bz = dz * kb;
+    this.x[s.a] += ax;
+    this.y[s.a] += ay;
+    this.z[s.a] += az;
+    this.x[s.b] -= bx;
+    this.y[s.b] -= by;
+    this.z[s.b] -= bz;
+    this.ox[s.a] += ax * 0.78;
+    this.oy[s.a] += ay * 0.78;
+    this.oz[s.a] += az * 0.78;
+    this.ox[s.b] -= bx * 0.78;
+    this.oy[s.b] -= by * 0.78;
+    this.oz[s.b] -= bz * 0.78;
+  }
 
-    const ax = this.x[h.c] - this.x[h.a];
-    const ay = this.y[h.c] - this.y[h.a];
-    const az = this.z[h.c] - this.z[h.a];
+  private solveKneeGuard(hip: number, knee: number, foot: number): void {
+    const ax = this.x[foot] - this.x[hip];
+    const ay = this.y[foot] - this.y[hip];
+    const az = this.z[foot] - this.z[hip];
     const al2 = ax * ax + ay * ay + az * az;
-    if (al2 < 1e-8) return;
+    if (al2 < 1e-6) return;
 
-    const bx = this.x[h.b] - this.x[h.a];
-    const by = this.y[h.b] - this.y[h.a];
-    const bz = this.z[h.b] - this.z[h.a];
-    const t = (bx * ax + by * ay + bz * az) / al2;
+    const bx = this.x[knee] - this.x[hip];
+    const by = this.y[knee] - this.y[hip];
+    const bz = this.z[knee] - this.z[hip];
+    const t = Math.max(0.15, Math.min(0.85, (bx * ax + by * ay + bz * az) / al2));
 
-    /* Perpendicular offset of the joint from the line. */
     const mx = bx - ax * t;
     const my = by - ay * t;
     const mz = bz - az * t;
-    const dot = mx * fx + my * fy + mz * fz;
-    /* Deadzone. A nearly straight limb puts the joint within a few tenths of a
-       millimetre of the line, and without this the test flips side on numerical
-       noise every substep — a limb twitching back and forth forever, which is
-       the "dancing" corpse. */
-    if (dot >= -1e-4) return;
 
-    /* Mirror the perpendicular component across the a→c line.
-       This preserves both incident bone lengths *exactly* — |ax·t ± m|² is
-       |ax·t|² + |m|² either way — so it never fights the bone pass and does not
-       need relaxing. What it cannot fix is a joint whose allowed side is itself
-       unstable, which is why the sign above is calibrated once at seed. */
-    this.x[h.b] = this.x[h.a] + ax * t - mx;
-    this.y[h.b] = this.y[h.a] + ay * t - my;
-    this.z[h.b] = this.z[h.a] + az * t - mz;
+    const dot = mx * this.fwdX + my * this.fwdY + mz * this.fwdZ;
+    if (dot >= -0.015) return;
+
+    // Never fight the floor when a knee rests against it
+    if (this.y[knee] <= RG_RAD[knee] + 0.025 && this.fwdY < -0.25) return;
+
+    const push = -dot * 0.25;
+    const px = this.fwdX * push;
+    const py = this.fwdY * push;
+    const pz = this.fwdZ * push;
+
+    this.x[knee] += px;
+    this.y[knee] += py;
+    this.z[knee] += pz;
+    this.ox[knee] += px * 0.88;
+    this.oy[knee] += py * 0.88;
+    this.oz[knee] += pz * 0.88;
   }
 
-  private collide(solids: readonly AABB[]): void {
+  private collideFloorOnly(): void {
     for (let i = 0; i < RG_COUNT; i++) {
-      const r = RAD[i];
-
-      /* Floor. Friction is applied by pulling the *previous* position toward
-         the current one, which is how Verlet expresses a velocity change. */
+      const r = RG_RAD[i];
       if (this.y[i] < r) {
         this.y[i] = r;
-        this.ox[i] += (this.x[i] - this.ox[i]) * (1 - FLOOR_FRICTION);
-        this.oz[i] += (this.z[i] - this.oz[i]) * (1 - FLOOR_FRICTION);
-        if (this.oy[i] < this.y[i]) this.oy[i] = this.y[i];
+        if (this.oy[i] < r) this.oy[i] = r;
+      }
+    }
+  }
+
+  private collide(solids: readonly AABB[], floorSlide: number): void {
+    for (let i = 0; i < RG_COUNT; i++) {
+      const r = RG_RAD[i];
+
+      if (this.y[i] <= r + 1e-4) {
+        this.y[i] = r;
+        if (this.oy[i] < r) this.oy[i] = r;
+        const vx = this.x[i] - this.ox[i];
+        const vz = this.z[i] - this.oz[i];
+        const hSpd = Math.hypot(vx, vz);
+        if (hSpd < FLOOR_STATIC_EPS && this.age > 0.75) {
+          this.ox[i] = this.x[i];
+          this.oz[i] = this.z[i];
+        } else {
+          this.ox[i] = this.x[i] - vx * floorSlide;
+          this.oz[i] = this.z[i] - vz * floorSlide;
+        }
       }
 
       for (let s = 0; s < solids.length; s++) {
@@ -480,73 +560,99 @@ export class Ragdoll {
         const cx = Math.max(b.minX, Math.min(b.maxX, this.x[i]));
         const cy = Math.max(b.minY, Math.min(b.maxY, this.y[i]));
         const cz = Math.max(b.minZ, Math.min(b.maxZ, this.z[i]));
-        let dx = this.x[i] - cx;
-        let dy = this.y[i] - cy;
-        let dz = this.z[i] - cz;
+        const dx = this.x[i] - cx;
+        const dy = this.y[i] - cy;
+        const dz = this.z[i] - cz;
         const d2 = dx * dx + dy * dy + dz * dz;
         if (d2 >= r * r) continue;
+
+        let nx = 0;
+        let ny = 0;
+        let nz = 0;
+        let pen = 0;
         if (d2 > 1e-8) {
           const d = Math.sqrt(d2);
-          const k = (r - d) / d;
-          this.x[i] += dx * k;
-          this.y[i] += dy * k;
-          this.z[i] += dz * k;
+          nx = dx / d;
+          ny = dy / d;
+          nz = dz / d;
+          pen = r - d;
         } else {
-          /* Centre is inside the box — eject along the nearest face. */
           const ex = Math.min(this.x[i] - b.minX, b.maxX - this.x[i]);
           const ey = Math.min(this.y[i] - b.minY, b.maxY - this.y[i]);
           const ez = Math.min(this.z[i] - b.minZ, b.maxZ - this.z[i]);
           if (ex <= ey && ex <= ez) {
-            this.x[i] += this.x[i] - b.minX < b.maxX - this.x[i] ? -(ex + r) : ex + r;
+            nx = this.x[i] - b.minX < b.maxX - this.x[i] ? -1 : 1;
+            pen = ex + r;
           } else if (ez <= ey) {
-            this.z[i] += this.z[i] - b.minZ < b.maxZ - this.z[i] ? -(ez + r) : ez + r;
+            nz = this.z[i] - b.minZ < b.maxZ - this.z[i] ? -1 : 1;
+            pen = ez + r;
           } else {
-            this.y[i] += this.y[i] - b.minY < b.maxY - this.y[i] ? -(ey + r) : ey + r;
+            ny = this.y[i] - b.minY < b.maxY - this.y[i] ? -1 : 1;
+            pen = ey + r;
           }
         }
+
+        this.x[i] += nx * pen;
+        this.y[i] += ny * pen;
+        this.z[i] += nz * pen;
+
+        const vx = this.x[i] - this.ox[i];
+        const vy = this.y[i] - this.oy[i];
+        const vz = this.z[i] - this.oz[i];
+        const vn = vx * nx + vy * ny + vz * nz;
+        let rvx = vx;
+        let rvy = vy;
+        let rvz = vz;
+        if (vn < 0) {
+          rvx -= nx * vn;
+          rvy -= ny * vn;
+          rvz -= nz * vn;
+        }
+        this.ox[i] = this.x[i] - rvx * 0.72;
+        this.oy[i] = this.y[i] - rvy * 0.72;
+        this.oz[i] = this.z[i] - rvz * 0.72;
       }
     }
   }
 
-  private dist(a: number, b: number): number {
-    const dx = this.x[a] - this.x[b];
-    const dy = this.y[a] - this.y[b];
-    const dz = this.z[a] - this.z[b];
-    return Math.sqrt(dx * dx + dy * dy + dz * dz);
-  }
-
-  private fracOf(s: Span): number {
-    for (let i = 0; i < SPAN_DEFS.length; i++) {
-      if (SPAN_DEFS[i].a === s.a && SPAN_DEFS[i].c === s.c) return SPAN_DEFS[i].frac;
-    }
-    return 0.3;
-  }
-
-  /** Unit vector pelvis → chest, i.e. the body's own up axis. */
-  private bodyUp(): [number, number, number] {
+  private updateTorsoForward(): void {
     let ux = this.x[RG_CHEST] - this.x[RG_PELVIS];
     let uy = this.y[RG_CHEST] - this.y[RG_PELVIS];
     let uz = this.z[RG_CHEST] - this.z[RG_PELVIS];
-    const l = Math.sqrt(ux * ux + uy * uy + uz * uz) || 1;
-    ux /= l;
-    uy /= l;
-    uz /= l;
-    return [ux, uy, uz];
-  }
+    const ul = Math.hypot(ux, uy, uz) || 1;
+    ux /= ul;
+    uy /= ul;
+    uz /= ul;
 
-  /** Left hip → right hip, orthogonalised against `up`. */
-  private bodyRight(ux: number, uy: number, uz: number): [number, number, number] {
-    let rx = this.x[RG_HIP_R] - this.x[RG_HIP_L];
-    let ry = this.y[RG_HIP_R] - this.y[RG_HIP_L];
-    let rz = this.z[RG_HIP_R] - this.z[RG_HIP_L];
+    let rx =
+      0.55 * (this.x[RG_SHOULDER_R] - this.x[RG_SHOULDER_L]) +
+      0.45 * (this.x[RG_HIP_R] - this.x[RG_HIP_L]);
+    let ry =
+      0.55 * (this.y[RG_SHOULDER_R] - this.y[RG_SHOULDER_L]) +
+      0.45 * (this.y[RG_HIP_R] - this.y[RG_HIP_L]);
+    let rz =
+      0.55 * (this.z[RG_SHOULDER_R] - this.z[RG_SHOULDER_L]) +
+      0.45 * (this.z[RG_HIP_R] - this.z[RG_HIP_L]);
     const d = rx * ux + ry * uy + rz * uz;
     rx -= ux * d;
     ry -= uy * d;
     rz -= uz * d;
-    const l = Math.sqrt(rx * rx + ry * ry + rz * rz) || 1;
-    rx /= l;
-    ry /= l;
-    rz /= l;
-    return [rx, ry, rz];
+    const rl = Math.hypot(rx, ry, rz);
+    if (rl < 1e-4) return;
+    rx /= rl;
+    ry /= rl;
+    rz /= rl;
+
+    this.fwdX = uy * rz - uz * ry;
+    this.fwdY = uz * rx - ux * rz;
+    this.fwdZ = ux * ry - uy * rx;
+  }
+
+  private dist(a: number, b: number): number {
+    return Math.hypot(
+      this.x[a] - this.x[b],
+      this.y[a] - this.y[b],
+      this.z[a] - this.z[b],
+    );
   }
 }
