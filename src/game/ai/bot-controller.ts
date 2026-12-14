@@ -13,6 +13,7 @@ import {
   BOT_HEIGHT,
   BOT_RADIUS,
   CEILING_Y,
+  PLAYER_RADIUS,
 } from '../constants';
 import { WAYPOINTS } from '../map/map-1000';
 import type { AABB, BotDifficulty, BotState, MatchMode, Team, WeaponId } from '../types';
@@ -43,6 +44,20 @@ const REACQUIRE_GRACE = 0.6;
 const hitRadiusFor = (discipline: number): number => 0.3 + (1 - discipline) * 1.6;
 /** Hysteresis so brake/strafe does not oscillate every tick. */
 const GATE_HYSTERESIS = 1.35;
+
+/** Metres of personal space a body tries to keep from its neighbours. */
+const AVOID_RANGE = 1.7;
+/** How hard another body bends the desired heading. */
+const AVOID_BEND = 1.15;
+/** Below this range to its own waypoint a bot commits to a direct approach. */
+const AVOID_MIN_RANGE = 1.2;
+/** Seconds a travelling body may fail to make headway before it is wedged. */
+const STUCK_WINDOW = 0.75;
+/** Metres of travel below which a travelling body counts as wedged. */
+const STUCK_TRAVEL = 0.3;
+/** Arena clamp, kept in one place so separation cannot push a body outside. */
+const ARENA_X = 17.4;
+const ARENA_Z = 17.6;
 
 export interface BotParams {
   /** seconds between first sighting and the first shot */
@@ -186,11 +201,23 @@ export interface Bot {
   firing: number;
   deathT: number;
   headshotDeath: boolean;
+  /**
+   * World position of the shot that killed this bot.
+   *
+   * The renderer needs it to decide which way the body falls: a bullet carries
+   * momentum, so the victim is pushed *away* from the shooter. Without it every
+   * death played the same canned collapse regardless of where the shot came
+   * from, which is most of why they read as scripted rather than physical.
+   */
+  deathFromX: number;
+  deathFromZ: number;
   strafeDir: number;
   strafeT: number;
   crouchWanted: boolean;
   kills: number;
   deaths: number;
+  assists: number;
+  damage: number;
   stepDist: number;
   spawnProtect: number;
   alerted: number;
@@ -206,6 +233,14 @@ export interface Bot {
   aimReady: boolean;
   /** cone too wide to shoot — the bot will brake instead of firing */
   holdFire: boolean;
+  /* ---- locomotion watchdog (see `update`) ---- */
+  /** position at the start of the current headway sample */
+  stuckX: number;
+  stuckZ: number;
+  /** seconds accumulated in the current headway sample */
+  stuckT: number;
+  /** consecutive wedged samples — drives the unstick heading */
+  stuckN: number;
 }
 
 export interface BotWorld {
@@ -226,6 +261,7 @@ export interface BotWorld {
     headshot: boolean,
     attackerName: string,
     attackerTeam: Team,
+    attackerId: number,
     fromX: number,
     fromZ: number,
   ): void;
@@ -235,6 +271,7 @@ export interface BotWorld {
     headshot: boolean,
     attackerName: string,
     attackerTeam: Team,
+    attackerId: number,
     attackerIsPlayer: boolean,
     fromX: number,
     fromZ: number,
@@ -256,7 +293,18 @@ const scratchNormal = { x: 0, y: 0, z: 0 };
 const shotDir = v3();
 const zoneOut = { zone: -1 };
 
-function resolveCircle(pos: V3, r: number, h: number, solids: AABB[]): void {
+/**
+ * Push a body out of every solid it overlaps, and kill the velocity component
+ * driving it into the surface.
+ *
+ * Cancelling velocity is the whole point. The previous version moved only the
+ * position, so a bot pressed against the red barrier kept its full velocity:
+ * `moveAmt` stayed at 1 and the run cycle kept playing while the body did not
+ * move a millimetre. It also meant the tangential component survived, which is
+ * what makes a body slide naturally along a wall instead of stopping dead.
+ */
+function resolveCircle(pos: V3, vel: V3, r: number, h: number, solids: AABB[]): boolean {
+  let hit = false;
   for (let i = 0; i < solids.length; i++) {
     const b = solids[i];
     if (
@@ -269,16 +317,28 @@ function resolveCircle(pos: V3, r: number, h: number, solids: AABB[]): void {
     ) {
       continue;
     }
-    const dLeft = pos.x - (b.minX - r);
-    const dRight = b.maxX + r - pos.x;
-    const dBack = pos.z - (b.minZ - r);
-    const dFront = b.maxZ + r - pos.z;
-    const m = Math.min(dLeft, dRight, dBack, dFront);
-    if (m === dLeft) pos.x = b.minX - r;
-    else if (m === dRight) pos.x = b.maxX + r;
-    else if (m === dBack) pos.z = b.minZ - r;
-    else pos.z = b.maxZ + r;
+    /* minimum translation: how far to move on each face to clear the solid */
+    const penLeft = pos.x - b.minX + r;
+    const penRight = b.maxX - pos.x + r;
+    const penBack = pos.z - b.minZ + r;
+    const penFront = b.maxZ - pos.z + r;
+    const m = Math.min(penLeft, penRight, penBack, penFront);
+    if (m === penLeft) {
+      pos.x = b.minX - r - 1e-3;
+      if (vel.x > 0) vel.x = 0;
+    } else if (m === penRight) {
+      pos.x = b.maxX + r + 1e-3;
+      if (vel.x < 0) vel.x = 0;
+    } else if (m === penBack) {
+      pos.z = b.minZ - r - 1e-3;
+      if (vel.z > 0) vel.z = 0;
+    } else {
+      pos.z = b.maxZ + r + 1e-3;
+      if (vel.z < 0) vel.z = 0;
+    }
+    hit = true;
   }
+  return hit;
 }
 
 /* ----------------------------------------------------------- constructor */
@@ -341,11 +401,15 @@ export function createBot(
     firing: 0,
     deathT: 0,
     headshotDeath: false,
+    deathFromX: x,
+    deathFromZ: z - 1,
     strafeDir: Math.random() < 0.5 ? -1 : 1,
     strafeT: 0.6 + Math.random() * 0.8,
     crouchWanted: false,
     kills: 0,
     deaths: 0,
+    assists: 0,
+    damage: 0,
     stepDist: 0,
     spawnProtect: 1.2,
     alerted: 0,
@@ -357,6 +421,10 @@ export function createBot(
     aimHigh: false,
     aimReady: false,
     holdFire: false,
+    stuckX: x,
+    stuckZ: z,
+    stuckT: 0,
+    stuckN: 0,
   };
 }
 
@@ -573,19 +641,95 @@ export class BotController {
       bot.moveAmt += (0 - bot.moveAmt) * (1 - Math.exp(-10 * dt));
       return true;
     }
-    const nx = dx / d;
-    const nz = dz / d;
-    const targetVx = nx * speed;
-    const targetVz = nz * speed;
+    let nx = dx / d;
+    let nz = dz / d;
+
+    /* Curve around a body standing in the way.
+       Radial separation only acts once two bodies already overlap, which reads
+       as shoving. A human steps aside *before* contact, so a neighbour ahead
+       bends the desired heading laterally — the pair passes instead of
+       stalling head-on. Suppressed on final approach so a bot can still reach
+       its own waypoint. */
+    if (d > AVOID_MIN_RANGE) {
+      let bendX = 0;
+      let bendZ = 0;
+      const bots = this.bots;
+      for (let i = 0; i < bots.length; i++) {
+        const o = bots[i];
+        if (o === bot || !o.alive) continue;
+        const ox = o.pos.x - bot.pos.x;
+        const oz = o.pos.z - bot.pos.z;
+        const od = Math.hypot(ox, oz);
+        if (od >= AVOID_RANGE || od < 1e-4) continue;
+        const ahead = (ox * nx + oz * nz) / od;
+        if (ahead < 0.2) continue;
+        const w = ((AVOID_RANGE - od) / AVOID_RANGE) * ahead;
+        const perpX = -nz;
+        const perpZ = nx;
+        const side = ox * perpX + oz * perpZ;
+        /* Head-on pairs have no side to pick. Break the tie from the lower id
+           so both bodies choose the *same* relative side — which sends them in
+           opposite world directions instead of mirroring each other. */
+        const s =
+          Math.abs(side) > 0.05
+            ? side > 0
+              ? -1
+              : 1
+            : (bot.id < o.id ? bot.id : o.id) % 2 === 0
+              ? 1
+              : -1;
+        bendX += perpX * s * w;
+        bendZ += perpZ * s * w;
+      }
+
+      /* The player is an obstacle too. A body that only ever avoids other bots
+         walks straight into you and ends up standing in your face at contact
+         range — which reads as broken even though it is geometrically legal. */
+      const pw = this.worldRef;
+      if (pw !== null && pw.playerAlive) {
+        const ox = pw.playerPos.x - bot.pos.x;
+        const oz = pw.playerPos.z - bot.pos.z;
+        const od = Math.hypot(ox, oz);
+        if (od < AVOID_RANGE && od > 1e-4) {
+          const ahead = (ox * nx + oz * nz) / od;
+          if (ahead >= 0.2) {
+            const wt = ((AVOID_RANGE - od) / AVOID_RANGE) * ahead;
+            const perpX = -nz;
+            const perpZ = nx;
+            const side = ox * perpX + oz * perpZ;
+            const s = Math.abs(side) > 0.05 ? (side > 0 ? -1 : 1) : 1;
+            bendX += perpX * s * wt;
+            bendZ += perpZ * s * wt;
+          }
+        }
+      }
+      if (bendX !== 0 || bendZ !== 0) {
+        const bx = nx + bendX * AVOID_BEND;
+        const bz = nz + bendZ * AVOID_BEND;
+        const bl = Math.hypot(bx, bz);
+        if (bl > 1e-4) {
+          nx = bx / bl;
+          nz = bz / bl;
+        }
+      }
+    }
+
     const k = 1 - Math.exp(-11 * dt);
-    bot.vel.x += (targetVx - bot.vel.x) * k;
-    bot.vel.z += (targetVz - bot.vel.z) * k;
+    bot.vel.x += (nx * speed - bot.vel.x) * k;
+    bot.vel.z += (nz * speed - bot.vel.z) * k;
     bot.pos.x += bot.vel.x * dt;
     bot.pos.z += bot.vel.z * dt;
-    resolveCircle(bot.pos, BOT_RADIUS, bot.height, this.solidsRef);
+    resolveCircle(bot.pos, bot.vel, BOT_RADIUS, bot.height, this.solidsRef);
     const sp = Math.hypot(bot.vel.x, bot.vel.z);
     bot.moveAmt = Math.min(1, sp / 3.2);
-    bot.phase += dt * (3.4 + sp * 1.5);
+    /* Cadence is derived from stride length rather than a fixed rate, so the
+       distance the feet travel per cycle equals the distance the body actually
+       covers. A fixed rad/s made the feet skate by ~0.4 m per step at sprint
+       speed, because cadence and stride length disagreed. Step length here is a
+       linear fit to human gait data: ~0.30 m shuffling, ~1.14 m at 4 m/s. */
+    const stepLen = 0.3 + 0.21 * sp;
+    const cadence = sp > 0.15 ? sp / stepLen : 1.2;
+    bot.phase += dt * cadence * Math.PI;
     bot.stepDist += sp * dt;
     return false;
   }
@@ -597,15 +741,135 @@ export class BotController {
     bot.vel.z += (0 - bot.vel.z) * k;
     bot.pos.x += bot.vel.x * dt;
     bot.pos.z += bot.vel.z * dt;
-    resolveCircle(bot.pos, BOT_RADIUS, bot.height, this.solidsRef);
+    resolveCircle(bot.pos, bot.vel, BOT_RADIUS, bot.height, this.solidsRef);
     bot.moveAmt += (0 - bot.moveAmt) * (1 - Math.exp(-rate * dt));
   }
 
+  /**
+   * Step a wedged body toward the nearest heading with real clearance.
+   * Probing beats a random nudge: against a wall the only useful exits are
+   * parallel to it, and a blind shove usually re-enters the same face.
+   */
+  private unstick(bot: Bot): void {
+    const solids = this.solidsRef;
+    const ox = bot.pos.x;
+    const oz = bot.pos.z;
+    let bestX = ox;
+    let bestZ = oz;
+    let bestClear = -1;
+    for (let k = 0; k < 8; k++) {
+      const a = k * 0.7853981634 + bot.id * 0.7;
+      const tx = ox + Math.cos(a) * 0.5;
+      const tz = oz + Math.sin(a) * 0.5;
+      bot.pos.x = tx;
+      bot.pos.z = tz;
+      resolveCircle(bot.pos, bot.vel, BOT_RADIUS, bot.height, solids);
+      /* How little the probe had to be corrected — the freest heading wins. */
+      const clear = Math.hypot(bot.pos.x - tx, bot.pos.z - tz);
+      if (clear > bestClear) {
+        bestClear = clear;
+        bestX = bot.pos.x;
+        bestZ = bot.pos.z;
+      }
+    }
+    bot.pos.x = bestX;
+    bot.pos.z = bestZ;
+    bot.vel.x = 0;
+    bot.vel.z = 0;
+  }
+
+  /**
+   * Personal-space resolution between bodies.
+   *
+   * Nothing in the controller ever considered the *other* bots, so two bodies
+   * converging on one waypoint merged into a single silhouette. Overlapping
+   * pairs are split along their centre line, then re-resolved against geometry
+   * so the shove cannot bury either in a wall. Two passes settle a 12-bot
+   * crowd; the player is immovable and only the bot yields.
+   */
+  private separateBodies(world: BotWorld): void {
+    const bots = this.bots;
+    const n = bots.length;
+    const contact = BOT_RADIUS * 2;
+    const playerContact = PLAYER_RADIUS + BOT_RADIUS;
+
+    for (let pass = 0; pass < 2; pass++) {
+      for (let i = 0; i < n; i++) {
+        const a = bots[i];
+        if (!a.alive) continue;
+        for (let j = i + 1; j < n; j++) {
+          const b = bots[j];
+          if (!b.alive) continue;
+          if (a.pos.y + a.height <= b.pos.y || b.pos.y + b.height <= a.pos.y) continue;
+          const dx = b.pos.x - a.pos.x;
+          const dz = b.pos.z - a.pos.z;
+          const d2 = dx * dx + dz * dz;
+          if (d2 >= contact * contact) continue;
+          const d = Math.sqrt(d2);
+          let nx: number;
+          let nz: number;
+          if (d < 1e-4) {
+            /* Coincident centres have no axis to split along — derive one from
+               the ids so the pair still separates, deterministically. */
+            const ang = a.id * 2.399963 + b.id * 1.1;
+            nx = Math.cos(ang);
+            nz = Math.sin(ang);
+          } else {
+            nx = dx / d;
+            nz = dz / d;
+          }
+          const half = (contact - (d < 1e-4 ? 0 : d)) * 0.5;
+          a.pos.x -= nx * half;
+          a.pos.z -= nz * half;
+          b.pos.x += nx * half;
+          b.pos.z += nz * half;
+        }
+      }
+
+      /* The player is immovable: a bot that walks into them is the one that
+         yields, which stops an enemy standing inside the camera. */
+      if (world.playerAlive) {
+        const px = world.playerPos.x;
+        const pz = world.playerPos.z;
+        const py = world.playerPos.y;
+        const ph = world.playerHeight;
+        for (let i = 0; i < n; i++) {
+          const a = bots[i];
+          if (!a.alive) continue;
+          if (a.pos.y + a.height <= py || py + ph <= a.pos.y) continue;
+          const dx = a.pos.x - px;
+          const dz = a.pos.z - pz;
+          const d2 = dx * dx + dz * dz;
+          if (d2 >= playerContact * playerContact) continue;
+          const d = Math.sqrt(d2);
+          if (d < 1e-4) {
+            a.pos.x = px + playerContact;
+            continue;
+          }
+          const push = playerContact - d;
+          a.pos.x += (dx / d) * push;
+          a.pos.z += (dz / d) * push;
+        }
+      }
+
+      for (let i = 0; i < n; i++) {
+        const a = bots[i];
+        if (!a.alive) continue;
+        resolveCircle(a.pos, a.vel, BOT_RADIUS, a.height, this.solidsRef);
+        a.pos.x = Math.max(-ARENA_X, Math.min(ARENA_X, a.pos.x));
+        a.pos.z = Math.max(-ARENA_Z, Math.min(ARENA_Z, a.pos.z));
+      }
+    }
+  }
+
   private solidsRef: AABB[] = [];
+  /** World snapshot for the current tick — lets `moveTowards` see the player. */
+  private worldRef: BotWorld | null = null;
 
   /* ---------------------------------------------------------------- tick */
   update(dt: number, world: BotWorld): void {
     this.solidsRef = world.solids;
+    this.worldRef = world;
     const p = this.params;
 
     for (let i = 0; i < this.bots.length; i++) {
@@ -830,6 +1094,40 @@ export class BotController {
         }
       }
 
+      /* -------------------------------------------- locomotion watchdog */
+      /* A body that wants to travel but covers no ground is wedged on
+         geometry, or pathing through something it cannot pass. Left alone it
+         grinds in place for the rest of the match — which is exactly what the
+         red barrier looked like. Sampling headway over a window is the cheap
+         way to tell "walking" from "pushing". */
+      const wantsToTravel =
+        (bot.state === 'PATROL' || bot.state === 'FLANK') && bot.path.length > 0;
+      if (!wantsToTravel) {
+        bot.stuckT = 0;
+        bot.stuckN = 0;
+        bot.stuckX = bot.pos.x;
+        bot.stuckZ = bot.pos.z;
+      } else {
+        bot.stuckT += dt;
+        if (bot.stuckT >= STUCK_WINDOW) {
+          const travelled = Math.hypot(bot.pos.x - bot.stuckX, bot.pos.z - bot.stuckZ);
+          bot.stuckT = 0;
+          bot.stuckX = bot.pos.x;
+          bot.stuckZ = bot.pos.z;
+          if (travelled < STUCK_TRAVEL) {
+            bot.stuckN++;
+            this.unstick(bot);
+            bot.path.length = 0;
+            bot.pathIdx = 0;
+            this.pickPatrolGoal(bot);
+            bot.state = 'PATROL';
+            bot.stateT = 0;
+          } else {
+            bot.stuckN = 0;
+          }
+        }
+      }
+
       /* footstep audio */
       if (bot.stepDist > 2.0) {
         bot.stepDist = 0;
@@ -956,9 +1254,9 @@ export class BotController {
             const dmg = spec.damage * zoneMult * Math.pow(spec.rangeModifier, hitT / 12.5);
             const headshot = hitZone === ZONE_HEAD;
             if (hitBot) {
-              world.damageBot(hitBot, dmg, headshot, bot.name, bot.team, false, ox, oz);
+              world.damageBot(hitBot, dmg, headshot, bot.name, bot.team, bot.id, false, ox, oz);
             } else if (hitPlayer) {
-              world.damagePlayer(dmg, headshot, bot.name, bot.team, ox, oz);
+              world.damagePlayer(dmg, headshot, bot.name, bot.team, bot.id, ox, oz);
             }
           }
 
@@ -976,9 +1274,13 @@ export class BotController {
       }
 
       /* keep inside the arena */
-      bot.pos.x = Math.max(-17.4, Math.min(17.4, bot.pos.x));
-      bot.pos.z = Math.max(-17.6, Math.min(17.6, bot.pos.z));
+      bot.pos.x = Math.max(-ARENA_X, Math.min(ARENA_X, bot.pos.x));
+      bot.pos.z = Math.max(-ARENA_Z, Math.min(ARENA_Z, bot.pos.z));
       bot.pos.y = Math.max(0, Math.min(CEILING_Y - bot.height, bot.pos.y));
     }
+
+    /* Bodies are separated *after* everyone has moved, so the pass sees one
+       consistent set of positions rather than a half-updated list. */
+    this.separateBodies(world);
   }
 }

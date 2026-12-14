@@ -49,6 +49,15 @@ import { WEAPONS, computeSpread, patternAt } from '../weapons/weapon-specs';
 
 const DEG = Math.PI / 180;
 
+/** One round, in seconds. Shared by every mode so the clock always runs. */
+const ROUND_SECONDS = 115;
+/** Breather between rounds, in seconds. */
+const ROUND_BREAK = 3.2;
+/** Damage older than this stops counting toward an assist, in seconds. */
+const ASSIST_WINDOW = 5;
+/** Damage-credit key for the local player; bots are keyed by their own id. */
+const PLAYER_REF = -1;
+
 export interface EngineOptions {
   canvas: HTMLCanvasElement;
   settings: MatchSettings;
@@ -91,6 +100,8 @@ export class GameEngine {
   private respawnIn = 0;
   private playerKills = 0;
   private playerDeaths = 0;
+  private playerAssists = 0;
+  private playerDamage = 0;
 
   /* weapons */
   private weaponId: WeaponId = 1;
@@ -144,12 +155,14 @@ export class GameEngine {
   private scoreCT = 0;
   private scoreT = 0;
   private round = 1;
-  private roundTime = 115;
+  private roundTime = ROUND_SECONDS;
   private roundState: 'LIVE' | 'ROUND_OVER' | 'MATCH_OVER' = 'LIVE';
   private roundOverT = 0;
   private matchOver = false;
   private winner = '';
   private matchTime = 0;
+  /** Recent damage per victim, for assists. Keyed by bot id, or PLAYER_REF. */
+  private hurtLog = new Map<number, { id: number; t: number }[]>();
 
   /* hud */
   private killfeed: KillFeedEntry[] = [];
@@ -215,6 +228,7 @@ export class GameEngine {
     this.scene.add(this.effects.group);
 
     this.viewmodel = new ViewModel(this.textures);
+    this.viewmodel.setSkin(this.settings.skin);
 
     this.resetWeapons();
     this.spawnPlayer(true);
@@ -234,9 +248,9 @@ export class GameEngine {
       noiseX: 0,
       noiseZ: 0,
       noiseT: 0,
-      damagePlayer: (a, h, name, team, fx, fz) => this.damagePlayer(a, h, name, team, fx, fz),
-      damageBot: (t, a, h, name, team, isPlayer, fx, fz) =>
-        this.damageBot(t, a, h, name, team, isPlayer, fx, fz),
+      damagePlayer: (a, h, name, team, id, fx, fz) => this.damagePlayer(a, h, name, team, id, fx, fz),
+      damageBot: (t, a, h, name, team, id, isPlayer, fx, fz) =>
+        this.damageBot(t, a, h, name, team, id, isPlayer, fx, fz),
       botFired: (bot, tx, ty, tz) => this.onBotFired(bot, tx, ty, tz),
       botStep: () => undefined,
     };
@@ -667,13 +681,26 @@ export class GameEngine {
     const mz = oz + dz * 0.5 + rightZ * 0.14;
     this.effects.spawnTracer(mx, my, mz, hx, hy, hz, spec.tracerColor);
 
+    /* Brass out of the ejection port, right of the bore. Suppressed weapons
+       throw a shorter, slower casing, which is the only per-weapon difference. */
+    const brassPower = this.silenced && spec.canSilence ? 0.55 : 1;
+    this.effects.spawnShell(
+      ox + dx * 0.24 + rightX * 0.15,
+      oy - 0.11,
+      oz + dz * 0.24 + rightZ * 0.15,
+      rightX * (1.7 + Math.random() * 0.5),
+      1.9 + Math.random() * 0.6,
+      rightZ * (1.7 + Math.random() * 0.5),
+      brassPower,
+    );
+
     if (bestBot && bestZone >= 0) {
       const zoneMult =
         bestZone === 0 ? spec.headMult : bestZone === 2 ? spec.legMult : 1;
       const dmg = spec.damage * zoneMult * Math.pow(spec.rangeModifier, bestT / 12.5);
       const headshot = bestZone === 0;
       this.effects.spawnImpact(hx, hy, hz, -dx, -dy, -dz, 'stone');
-      this.damageBot(bestBot, dmg, headshot, 'YOU', 'CT', true, ox, oz);
+      this.damageBot(bestBot, dmg, headshot, 'YOU', 'CT', PLAYER_REF, true, ox, oz);
       this.hitmarkerT = 0.22;
       if (headshot) {
         this.headshotT = 0.3;
@@ -718,6 +745,7 @@ export class GameEngine {
     headshot: boolean,
     attackerName: string,
     attackerTeam: Team,
+    attackerId: number,
     fromX: number,
     fromZ: number,
   ): void {
@@ -728,7 +756,12 @@ export class GameEngine {
       this.armor = Math.max(0, this.armor - absorbed);
       dmg -= absorbed * 0.85;
     }
+    const before = this.health;
     this.health -= dmg;
+    /* Credit the shooter and log the hit, so a kill finished by someone else
+       still pays out the assist it earned. */
+    this.creditDamage(attackerId, Math.min(dmg, before));
+    this.recordHurt(PLAYER_REF, attackerId);
     this.hitmarkerT = 0.18;
     // screen-space bearing: 0 = dead ahead, +ve = clockwise
     const ddx = fromX - this.body.pos.x;
@@ -749,7 +782,17 @@ export class GameEngine {
       this.vibrate(30);
       this.scoped = 0;
       this.sound.death();
-      this.pushFeed(attackerName, 'YOU', 'WEAPON', headshot, attackerTeam, 'CT');
+      const killer = this.botById(attackerId);
+      if (killer) killer.kills++;
+      this.awardAssists(PLAYER_REF, attackerId);
+      this.pushFeed(
+        attackerName,
+        'YOU',
+        this.weaponShortOf(attackerId),
+        headshot,
+        attackerTeam,
+        'CT',
+      );
       if (this.settings.mode !== 'FFA') {
         if (attackerTeam === 'T') this.scoreT++;
         else this.scoreCT++;
@@ -765,6 +808,7 @@ export class GameEngine {
     headshot: boolean,
     attackerName: string,
     attackerTeam: Team,
+    attackerId: number,
     attackerIsPlayer: boolean,
     fromX: number,
     fromZ: number,
@@ -776,7 +820,10 @@ export class GameEngine {
       target.armor = Math.max(0, target.armor - absorbed);
       dmg -= absorbed * 0.85;
     }
+    const before = target.health;
     target.health -= dmg;
+    this.creditDamage(attackerId, Math.min(dmg, before));
+    this.recordHurt(target.id, attackerId);
     if (attackerIsPlayer) this.vibrate(12);
     target.alerted = 3;
     if (!target.hasTarget && attackerIsPlayer) {
@@ -790,13 +837,25 @@ export class GameEngine {
       target.deathT = 0;
       target.deaths++;
       target.headshotDeath = headshot;
-      if (attackerIsPlayer) this.playerKills++;
-      if (attackerIsPlayer) this.vibrate(30);
+      /* Remember where the killing shot came from: the corpse falls away from
+         it, so a death is different depending on which side it was taken. */
+      target.deathFromX = fromX;
+      target.deathFromZ = fromZ;
+      /* Bot-on-bot kills used to be credited to nobody, which is why every
+         operator but the player sat on 0 K for the whole match. */
+      if (attackerIsPlayer) {
+        this.playerKills++;
+        this.vibrate(30);
+      } else {
+        const killer = this.botById(attackerId);
+        if (killer && killer !== target) killer.kills++;
+      }
+      this.awardAssists(target.id, attackerId);
       this.sound.death();
       this.pushFeed(
         attackerName,
         target.name,
-        WEAPONS[this.weaponId].short,
+        this.weaponShortOf(attackerId),
         headshot,
         attackerTeam,
         target.team,
@@ -831,6 +890,65 @@ export class GameEngine {
     if (this.killfeed.length > 6) this.killfeed.shift();
   }
 
+  /* ------------------------------------------------------------- stats */
+  /** 12 bots at most, and only ever on a damage or kill event. */
+  private botById(id: number): Bot | undefined {
+    if (id < 0) return undefined;
+    for (const b of this.bots.bots) if (b.id === id) return b;
+    return undefined;
+  }
+
+  /** Credit health actually removed — overkill must not inflate the number. */
+  private creditDamage(attackerId: number, amount: number): void {
+    if (!(amount > 0)) return;
+    if (attackerId === PLAYER_REF) {
+      this.playerDamage += amount;
+      return;
+    }
+    const b = this.botById(attackerId);
+    if (b) b.damage += amount;
+  }
+
+  /** Remember who hurt this victim, so a later kill can pay them an assist. */
+  private recordHurt(victimId: number, attackerId: number): void {
+    let log = this.hurtLog.get(victimId);
+    if (!log) {
+      log = [];
+      this.hurtLog.set(victimId, log);
+    }
+    log.push({ id: attackerId, t: this.time });
+    if (log.length > 10) log.shift();
+  }
+
+  /**
+   * Assist = damaged the victim inside `ASSIST_WINDOW` but did not land the
+   * killing blow. A chip from ten seconds ago is not teamwork, so the window
+   * is what separates a real assist from incidental contact.
+   */
+  private awardAssists(victimId: number, killerId: number): void {
+    const log = this.hurtLog.get(victimId);
+    this.hurtLog.delete(victimId);
+    if (!log) return;
+    const seen = new Set<number>([killerId]);
+    for (const e of log) {
+      if (this.time - e.t > ASSIST_WINDOW) continue;
+      if (seen.has(e.id)) continue;
+      seen.add(e.id);
+      if (e.id === PLAYER_REF) {
+        this.playerAssists++;
+      } else {
+        const b = this.botById(e.id);
+        if (b) b.assists++;
+      }
+    }
+  }
+
+  /** Kill-feed weapon: the shooter's, not whatever the player happens to hold. */
+  private weaponShortOf(attackerId: number): string {
+    const b = this.botById(attackerId);
+    return WEAPONS[b ? b.weapon : this.weaponId].short;
+  }
+
   private onBotFired(bot: Bot, tx: number, ty: number, tz: number): void {
     const spec = WEAPONS[bot.weapon];
     const ox = bot.pos.x;
@@ -863,37 +981,47 @@ export class GameEngine {
     this.onMatchOver(winner);
   }
 
+  /**
+   * Match clock and round cycle.
+   *
+   * The old version ticked `roundTime` only inside the ELIMINATION branch and
+   * returned early for everything else, so TDM — the default mode — showed a
+   * frozen 1:55 forever and never advanced past round 1. Rounds are now real in
+   * every mode: TDM/FFA time out into a short break, ELIMINATION additionally
+   * ends a round when one side is wiped.
+   */
   private updateMatch(dt: number): void {
     this.matchTime += dt;
 
+    if (this.roundState === 'ROUND_OVER') {
+      this.roundOverT -= dt;
+      if (this.roundOverT <= 0) this.beginNextRound();
+      return;
+    }
+    if (this.roundState !== 'LIVE') return;
+
+    this.roundTime -= dt;
+
     if (this.settings.mode === 'ELIMINATION') {
-      if (this.roundState === 'LIVE') {
-        this.roundTime -= dt;
-        const ctAlive =
-          (this.alive ? 1 : 0) + this.bots.bots.filter((b) => b.alive && b.team === 'CT').length;
-        const tAlive = this.bots.bots.filter((b) => b.alive && b.team === 'T').length;
-        if (ctAlive === 0 || tAlive === 0 || this.roundTime <= 0) {
-          this.roundState = 'ROUND_OVER';
-          this.roundOverT = 3.2;
-          if (ctAlive > tAlive) this.scoreCT++;
-          else if (tAlive > ctAlive) this.scoreT++;
-          if (this.scoreCT >= this.settings.roundLimit || this.scoreT >= this.settings.roundLimit) {
-            this.endMatch(this.scoreCT > this.scoreT ? 'COUNTER-TERRORISTS' : 'TERRORISTS');
-          }
-        }
-      } else if (this.roundState === 'ROUND_OVER') {
-        this.roundOverT -= dt;
-        if (this.roundOverT <= 0) {
-          this.round++;
-          this.roundTime = 115;
-          this.roundState = 'LIVE';
-          this.startNewRound();
-        }
+      const ctAlive =
+        (this.alive ? 1 : 0) + this.bots.bots.filter((b) => b.alive && b.team === 'CT').length;
+      const tAlive = this.bots.bots.filter((b) => b.alive && b.team === 'T').length;
+      if (ctAlive === 0 || tAlive === 0 || this.roundTime <= 0) {
+        if (ctAlive > tAlive) this.scoreCT++;
+        else if (tAlive > ctAlive) this.scoreT++;
+        this.roundState = 'ROUND_OVER';
+        this.roundOverT = ROUND_BREAK;
       }
       return;
     }
 
-    /* TDM / FFA — respawns */
+    /* TDM / FFA — the horn ends the round; respawns stay live until then. */
+    if (this.roundTime <= 0) {
+      this.roundState = 'ROUND_OVER';
+      this.roundOverT = ROUND_BREAK;
+      return;
+    }
+
     if (!this.alive) {
       this.respawnIn -= dt;
       if (this.respawnIn <= 0) {
@@ -903,7 +1031,8 @@ export class GameEngine {
     }
     for (const b of this.bots.bots) {
       if (b.alive) continue;
-      b.deathT += dt;
+      /* `BotController.update` already advances `deathT`; incrementing it here
+         too halved every respawn timer in the match. */
       if (b.deathT > RESPAWN_TIME) {
         const spawns = b.team === 'CT' ? CT_SPAWNS : T_SPAWNS;
         const s = spawns[Math.floor(Math.random() * spawns.length)];
@@ -923,6 +1052,45 @@ export class GameEngine {
         this.botModels.get(b.id)?.reset();
       }
     }
+  }
+
+  /**
+   * Close the round that just ended: start the next one, or stop the match.
+   *
+   * ELIMINATION scores round wins, so a side that can no longer be caught has
+   * already won and the remaining rounds would be dead time. TDM/FFA score
+   * kills, so the round budget simply runs out and the higher score takes it.
+   */
+  private beginNextRound(): void {
+    const limit = this.settings.roundLimit;
+
+    if (this.settings.mode === 'ELIMINATION') {
+      const left = Math.max(0, limit - this.round);
+      if (this.scoreCT > this.scoreT + left) {
+        this.endMatch('COUNTER-TERRORISTS');
+        return;
+      }
+      if (this.scoreT > this.scoreCT + left) {
+        this.endMatch('TERRORISTS');
+        return;
+      }
+    }
+
+    if (this.round >= limit) {
+      this.endMatch(
+        this.scoreCT === this.scoreT
+          ? 'DRAW'
+          : this.scoreCT > this.scoreT
+            ? 'COUNTER-TERRORISTS'
+            : 'TERRORISTS',
+      );
+      return;
+    }
+
+    this.round++;
+    this.roundTime = ROUND_SECONDS;
+    this.roundState = 'LIVE';
+    this.startNewRound();
   }
 
   private startNewRound(): void {
@@ -1166,8 +1334,13 @@ export class GameEngine {
         crouch: b.crouch,
         move: b.moveAmt,
         phase: b.phase,
+        speed: Math.hypot(b.vel.x, b.vel.z),
+        aiming: b.hasTarget,
         dead: !b.alive,
         deathT: b.deathT,
+        deathFromX: b.deathFromX,
+        deathFromZ: b.deathFromZ,
+        deathHeadshot: b.headshotDeath,
         firing: b.firing,
       });
     }
@@ -1279,12 +1452,16 @@ export class GameEngine {
     this.scoreCT = 0;
     this.scoreT = 0;
     this.round = 1;
-    this.roundTime = 115;
+    this.roundTime = ROUND_SECONDS;
     this.roundState = 'LIVE';
+    this.roundOverT = 0;
     this.killfeed.length = 0;
     this.damageArcs.length = 0;
     this.playerKills = 0;
     this.playerDeaths = 0;
+    this.playerAssists = 0;
+    this.playerDamage = 0;
+    this.hurtLog.clear();
     this.resetWeapons();
     this.effects.reset();
     this.spawnPlayer(true);
@@ -1334,7 +1511,11 @@ export class GameEngine {
       this.scoreT = 0;
       this.round = 1;
       this.roundState = 'LIVE';
-      this.roundTime = 115;
+      this.roundTime = ROUND_SECONDS;
+      this.roundOverT = 0;
+      this.playerAssists = 0;
+      this.playerDamage = 0;
+      this.hurtLog.clear();
       this.buildBots();
     }
     this.resize();
@@ -1561,6 +1742,8 @@ export class GameEngine {
         team: 'CT',
         kills: this.playerKills,
         deaths: this.playerDeaths,
+        assists: this.playerAssists,
+        damage: Math.round(this.playerDamage),
         isPlayer: true,
         alive: this.alive,
         ping: 6,
@@ -1570,12 +1753,14 @@ export class GameEngine {
         team: b.team,
         kills: b.kills,
         deaths: b.deaths,
+        assists: b.assists,
+        damage: Math.round(b.damage),
         isPlayer: false,
         alive: b.alive,
         ping: 12 + ((b.id * 7) % 40),
       })),
     ];
-    rows.sort((x, y) => y.kills - x.kills || x.deaths - y.deaths);
+    rows.sort((x, y) => y.kills - x.kills || y.damage - x.damage || x.deaths - y.deaths);
 
     const speed = horizSpeed(this.body.vel);
     const spread = computeSpread(
@@ -1609,6 +1794,7 @@ export class GameEngine {
       roundLimit: this.settings.roundLimit,
       roundTime: Math.max(0, this.roundTime),
       roundState: this.roundState,
+      roundOverIn: this.roundState === 'ROUND_OVER' ? Math.max(0, this.roundOverT) : 0,
       matchOver: this.matchOver,
       winner: this.winner,
       killfeed: this.killfeed.slice(-5),

@@ -54,8 +54,11 @@ export const RESPAWN_TIME = 3.0;
 export const MAX_TRACERS = 32;
 export const MAX_SPARKS = 64;
 export const MAX_DECALS = 48;
+export const MAX_SHELLS = 16;
 export const MAX_FLASHES = 8;
 export const TRACER_LIFE = 0.075;
+/** Ejected brass lives this long before the instance is parked off-screen. */
+export const SHELL_LIFE = 1.7;
 
 /* ------------------------------------------------------------- lighting */
 export const POINT_LIGHT_COUNT = 5;

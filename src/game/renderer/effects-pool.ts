@@ -1,9 +1,20 @@
 /**
  * Fixed-capacity effect pools. Everything is pre-allocated at construction:
- * 32 tracers (1 draw call), 64 sparks (1), 48 decals (1).
+ * 32 tracers (1 draw call), 64 sparks (1), 48 decals (1), 16 casings (1).
+ *
+ * Every emitter here is allocation-free by design — see the module-level scratch
+ * vectors. Sustained fire must not hand the GC work, or the frame pacing hitches
+ * exactly when the player is holding the trigger.
  */
 import * as THREE from '../three';
-import { MAX_DECALS, MAX_SPARKS, MAX_TRACERS, TRACER_LIFE } from '../constants';
+import {
+  MAX_DECALS,
+  MAX_SHELLS,
+  MAX_SPARKS,
+  MAX_TRACERS,
+  SHELL_LIFE,
+  TRACER_LIFE,
+} from '../constants';
 import type { V3 } from '../math/pool';
 import type { TextureSet } from './textures';
 
@@ -18,12 +29,34 @@ interface Spark {
   max: number;
 }
 
+interface Shell {
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  /** angular velocity, rad/s */
+  ax: number;
+  ay: number;
+  az: number;
+  /** accumulated rotation, rad */
+  rx: number;
+  ry: number;
+  rz: number;
+  life: number;
+}
+
 /* pre-allocated scratch — no per-shot / per-frame allocation */
 const scratchColor = new THREE.Color();
 const scratchColor2 = new THREE.Color();
 const scratchNormalVec = new THREE.Vector3();
 const scratchUp = new THREE.Vector3(0, 0, 1);
 const scratchMatrix = new THREE.Matrix4();
+const scratchEuler = new THREE.Euler();
+const scratchQuat = new THREE.Quaternion();
+const scratchPos = new THREE.Vector3();
+const UNIT_SCALE = new THREE.Vector3(1, 1, 1);
 
 export class EffectsPool {
   readonly group = new THREE.Group();
@@ -49,6 +82,10 @@ export class EffectsPool {
   private decalQuat: THREE.Quaternion;
   private decalScale: THREE.Vector3;
   private decalPos: THREE.Vector3;
+
+  private shellMesh: THREE.InstancedMesh;
+  private shells: Shell[] = [];
+  private shellCursor = 0;
 
   private textures: TextureSet;
 
@@ -120,6 +157,30 @@ export class EffectsPool {
     for (let i = 0; i < MAX_DECALS; i++) this.decalMesh.setMatrixAt(i, zero);
     this.decalMesh.instanceMatrix.needsUpdate = true;
     this.group.add(this.decalMesh);
+
+    /* ------------------------------------------------------- casings */
+    const shellGeo = new THREE.BoxGeometry(0.017, 0.017, 0.042);
+    const shellMat = new THREE.MeshStandardMaterial({
+      color: 0xc9a227,
+      roughness: 0.38,
+      metalness: 0.3,
+      emissive: 0x241a06,
+    });
+    this.shellMesh = new THREE.InstancedMesh(shellGeo, shellMat, MAX_SHELLS);
+    this.shellMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.shellMesh.frustumCulled = false;
+    for (let i = 0; i < MAX_SHELLS; i++) {
+      this.shells.push({
+        x: 0, y: -999, z: 0,
+        vx: 0, vy: 0, vz: 0,
+        ax: 0, ay: 0, az: 0,
+        rx: 0, ry: 0, rz: 0,
+        life: 0,
+      });
+      this.shellMesh.setMatrixAt(i, zero);
+    }
+    this.shellMesh.instanceMatrix.needsUpdate = true;
+    this.group.add(this.shellMesh);
   }
 
   /* --------------------------------------------------------- emitters */
@@ -148,6 +209,37 @@ export class EffectsPool {
     this.tracerBase[i * 3 + 2] = scratchColor.b;
     this.tracerGeo.attributes.position.needsUpdate = true;
     this.tracerGeo.attributes.color.needsUpdate = true;
+  }
+
+  /**
+   * Brass from the ejection port. `power` scales the whole arc, so a suppressed
+   * weapon throws a shorter, slower casing than an unsuppressed one.
+   */
+  spawnShell(
+    x: number,
+    y: number,
+    z: number,
+    vx: number,
+    vy: number,
+    vz: number,
+    power: number,
+  ): void {
+    const i = this.shellCursor;
+    this.shellCursor = (this.shellCursor + 1) % MAX_SHELLS;
+    const s = this.shells[i];
+    s.x = x;
+    s.y = y;
+    s.z = z;
+    s.vx = vx * power;
+    s.vy = vy * (0.55 + power * 0.45);
+    s.vz = vz * power;
+    s.ax = (Math.random() - 0.5) * 26;
+    s.ay = (Math.random() - 0.5) * 22;
+    s.az = (Math.random() - 0.5) * 26;
+    s.rx = Math.random() * 6.283;
+    s.ry = Math.random() * 6.283;
+    s.rz = Math.random() * 6.283;
+    s.life = SHELL_LIFE;
   }
 
   spawnImpact(
@@ -259,6 +351,41 @@ export class EffectsPool {
       this.sparkGeo.attributes.position.needsUpdate = true;
       this.sparkGeo.attributes.color.needsUpdate = true;
     }
+
+    /* casings — same integrator as the sparks, with spin and a floor bounce */
+    let shellDirty = false;
+    for (let i = 0; i < MAX_SHELLS; i++) {
+      const s = this.shells[i];
+      if (s.life <= 0) continue;
+      s.life -= dt;
+      s.vy -= 11.5 * dt;
+      s.x += s.vx * dt;
+      s.y += s.vy * dt;
+      s.z += s.vz * dt;
+      s.rx += s.ax * dt;
+      s.ry += s.ay * dt;
+      s.rz += s.az * dt;
+      if (s.y < 0.018) {
+        s.y = 0.018;
+        s.vy *= -0.33;
+        s.vx *= 0.55;
+        s.vz *= 0.55;
+        s.ax *= 0.45;
+        s.ay *= 0.45;
+        s.az *= 0.45;
+      }
+      if (s.life <= 0) {
+        scratchMatrix.makeScale(0, 0, 0);
+      } else {
+        scratchEuler.set(s.rx, s.ry, s.rz);
+        scratchQuat.setFromEuler(scratchEuler);
+        scratchPos.set(s.x, s.y, s.z);
+        scratchMatrix.compose(scratchPos, scratchQuat, UNIT_SCALE);
+      }
+      this.shellMesh.setMatrixAt(i, scratchMatrix);
+      shellDirty = true;
+    }
+    if (shellDirty) this.shellMesh.instanceMatrix.needsUpdate = true;
   }
 
   reset(): void {
@@ -273,6 +400,11 @@ export class EffectsPool {
     const zero = scratchMatrix.makeScale(0, 0, 0);
     for (let i = 0; i < MAX_DECALS; i++) this.decalMesh.setMatrixAt(i, zero);
     this.decalMesh.instanceMatrix.needsUpdate = true;
+    for (let i = 0; i < MAX_SHELLS; i++) {
+      this.shells[i].life = 0;
+      this.shellMesh.setMatrixAt(i, zero);
+    }
+    this.shellMesh.instanceMatrix.needsUpdate = true;
     void this.textures;
   }
 
@@ -283,6 +415,8 @@ export class EffectsPool {
     (this.sparkPoints.material as THREE.Material).dispose();
     this.decalMesh.geometry.dispose();
     (this.decalMesh.material as THREE.Material).dispose();
+    this.shellMesh.geometry.dispose();
+    (this.shellMesh.material as THREE.Material).dispose();
     this.group.clear();
   }
 }

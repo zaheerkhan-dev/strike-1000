@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import type { BotDifficulty, MatchMode, MatchSettings, WeaponId } from '../game/types';
 import { WEAPONS } from '../game/weapons/weapon-specs';
+import { SKINS, SKIN_ORDER } from '../game/renderer/skins';
 import { MobileSettings } from './MobileSettings';
 
 /* --------------------------------------------------------------- pieces */
@@ -215,6 +216,26 @@ export function SettingsPanel({
               { label: 'OFF', value: 'off' },
             ]}
           />
+        </Row>
+        <Row label="Weapon Finish" hint="Cosmetic — no effect on handling">
+          <div className="flex gap-1">
+            {SKIN_ORDER.map((id) => (
+              <button
+                key={id}
+                type="button"
+                data-active={settings.skin === id}
+                onClick={() => set('skin', id)}
+                className="tactical-btn px-1.5 py-1"
+                title={SKINS[id].name}
+                aria-label={SKINS[id].name}
+              >
+                <span
+                  className="block h-3 w-3 border border-[rgba(0,0,0,0.55)]"
+                  style={{ backgroundColor: `#${SKINS[id].swatch.toString(16).padStart(6, '0')}` }}
+                />
+              </button>
+            ))}
+          </div>
         </Row>
         <Row label="Starting Weapon">
           <div className="flex gap-1">

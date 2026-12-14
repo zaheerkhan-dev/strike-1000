@@ -35,10 +35,22 @@ export function MatchResult({
   const rows = snap.scoreboard;
   const me = rows.find((r) => r.isPlayer);
   const mvp = rows[0];
-  const winTeam: Team = winner === 'COUNTER-TERRORISTS' ? 'CT' : 'T';
-  const winColor = TEAM_COLOR[winTeam];
+  /* Rounds can run out level, so the result is not always a win for someone. */
+  const isDraw = winner === 'DRAW';
+  const winTeam: Team | null = isDraw
+    ? null
+    : winner === 'COUNTER-TERRORISTS'
+      ? 'CT'
+      : 'T';
+  const winColor = winTeam ? TEAM_COLOR[winTeam] : 'var(--orunk-accent)';
   const teamMode = settings.mode !== 'FFA';
-  const won = !!me && me.team === winTeam;
+  const won = !!me && winTeam !== null && me.team === winTeam;
+  const headline = isDraw ? 'MATCH DRAWN' : `${winner} WIN`;
+  const outcome = isDraw
+    ? 'THE MATCH ENDED LEVEL'
+    : won
+      ? 'YOUR TEAM TOOK THE MATCH'
+      : 'YOUR TEAM LOST THE MATCH';
   const scoreWord = settings.mode === 'ELIMINATION' ? 'ROUNDS' : 'SCORE';
   const pad = compact ? 'px-1.5 py-1' : 'px-2 py-[5px]';
 
@@ -67,7 +79,7 @@ export function MatchResult({
           }`}
           style={{ color: winColor }}
         >
-          {winner} WIN
+          {headline}
         </div>
 
         {teamMode && (
@@ -75,7 +87,7 @@ export function MatchResult({
             className="hud-caption mt-1.5"
             style={{ color: won ? 'var(--orunk-accent)' : 'var(--orunk-muted)' }}
           >
-            {won ? 'YOUR TEAM TOOK THE MATCH' : 'YOUR TEAM LOST THE MATCH'}
+            {outcome}
           </div>
         )}
 
@@ -86,7 +98,7 @@ export function MatchResult({
             style={{
               borderColor: `${TEAM_COLOR.CT}55`,
               background: 'rgba(91,155,213,0.10)',
-              opacity: winTeam === 'CT' ? 1 : 0.62,
+              opacity: winTeam === 'CT' ? 1 : winTeam === null ? 0.85 : 0.62,
             }}
           >
             <span className="hud-caption" style={{ color: TEAM_COLOR.CT }}>
@@ -112,7 +124,7 @@ export function MatchResult({
             style={{
               borderColor: `${TEAM_COLOR.T}55`,
               background: 'rgba(224,103,74,0.10)',
-              opacity: winTeam === 'T' ? 1 : 0.62,
+              opacity: winTeam === 'T' ? 1 : winTeam === null ? 0.85 : 0.62,
             }}
           >
             <span className="hud-caption" style={{ color: TEAM_COLOR.T }}>
@@ -133,6 +145,8 @@ export function MatchResult({
               <th className="w-10 pb-1 text-center font-normal">TEAM</th>
               <th className="w-9 pb-1 text-right font-normal">K</th>
               <th className="w-9 pb-1 text-right font-normal">D</th>
+              <th className="w-9 pb-1 text-right font-normal">A</th>
+              <th className="w-12 pb-1 text-right font-normal">DMG</th>
               <th className="w-11 pb-1 text-right font-normal">K/D</th>
             </tr>
           </thead>
@@ -169,6 +183,8 @@ export function MatchResult({
                     {r.kills}
                   </td>
                   <td className={`${pad} text-right text-[var(--orunk-muted)]`}>{r.deaths}</td>
+                  <td className={`${pad} text-right text-[var(--orunk-muted)]`}>{r.assists}</td>
+                  <td className={`${pad} text-right text-[11px] text-[#c8bda8]`}>{r.damage}</td>
                   <td className={`${pad} text-right text-[11px] text-[var(--orunk-muted)]`}>
                     {kdRatio(r)}
                   </td>
@@ -187,6 +203,10 @@ export function MatchResult({
               <span className="text-[var(--orunk-muted)]"> K / </span>
               <span className="text-[var(--orunk-fg)]">{me.deaths}</span>
               <span className="text-[var(--orunk-muted)]"> D · </span>
+              <span className="text-[var(--orunk-fg)]">{me.assists}</span>
+              <span className="text-[var(--orunk-muted)]"> A · </span>
+              <span className="text-[var(--orunk-fg)]">{me.damage}</span>
+              <span className="text-[var(--orunk-muted)]"> DMG · </span>
               <span className="text-[var(--orunk-accent)]">{kdRatio(me)}</span>
               <span className="text-[var(--orunk-muted)]"> K/D</span>
             </span>

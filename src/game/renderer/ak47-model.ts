@@ -32,6 +32,13 @@ export interface Ak47Model {
   tip: THREE.Vector3;
   /** Owned materials, so the viewmodel can release them on dispose. */
   materials: THREE.Material[];
+  /** Materials keyed by authored primitive name, for skin recolouring. */
+  slots: Map<string, THREE.MeshStandardMaterial>;
+  /**
+   * Each slot's authored base colour, captured before any skin is applied, so
+   * switching back to the factory finish restores the asset exactly.
+   */
+  authored: Map<string, THREE.Color>;
 }
 
 function decodeBase64(b64: string): ArrayBuffer {
@@ -48,9 +55,14 @@ function decodeBase64(b64: string): ArrayBuffer {
  * materials call out in `viewmodel.ts`. Keep each authored base colour, cap
  * metalness, and hold roughness in a readable band.
  */
-function rematerialize(root: THREE.Object3D): THREE.Material[] {
+function rematerialize(root: THREE.Object3D): {
+  materials: THREE.Material[];
+  slots: Map<string, THREE.MeshStandardMaterial>;
+  authored: Map<string, THREE.Color>;
+} {
   const made: THREE.Material[] = [];
   const cache = new Map<string, THREE.MeshStandardMaterial>();
+  const authored = new Map<string, THREE.Color>();
 
   root.traverse((obj) => {
     const mesh = obj as THREE.Mesh;
@@ -68,6 +80,7 @@ function rematerialize(root: THREE.Object3D): THREE.Material[] {
         metalness: Math.min(0.42, src.metalness ?? 0.3),
       });
       cache.set(key, mat);
+      authored.set(key, mat.color.clone());
       made.push(mat);
     }
 
@@ -75,7 +88,7 @@ function rematerialize(root: THREE.Object3D): THREE.Material[] {
     src.dispose();
   });
 
-  return made;
+  return { materials: made, slots: cache, authored };
 }
 
 /**
@@ -137,7 +150,7 @@ export async function loadAk47Model(target: THREE.Box3): Promise<Ak47Model> {
   });
 
   const scene = gltf.scene;
-  const materials = rematerialize(scene);
+  const { materials, slots, authored } = rematerialize(scene);
 
   /* Barrel axis. three.js forward is −Z, so rotate any X- or Y-long export into
    * place. This asset is already Z-long, making both branches a no-op. */
@@ -183,5 +196,5 @@ export async function loadAk47Model(target: THREE.Box3): Promise<Ak47Model> {
   const group = new THREE.Group();
   group.add(inner);
 
-  return { group, tip, materials };
+  return { group, tip, materials, slots, authored };
 }

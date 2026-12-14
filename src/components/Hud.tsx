@@ -51,6 +51,24 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
   const lowHp = snap.health <= 35;
   const radarSize = compact ? 96 : 156;
 
+  /* Round clock. LIVE counts down; the break shows the next round starting;
+     a finished match shows neither. */
+  const roundLabel =
+    snap.roundState === 'LIVE'
+      ? compact
+        ? 'TIME'
+        : 'ROUND TIME'
+      : snap.roundState === 'ROUND_OVER'
+        ? 'NEXT ROUND'
+        : 'MATCH OVER';
+  const roundClock =
+    snap.roundState === 'LIVE'
+      ? fmtTime(snap.roundTime)
+      : snap.roundState === 'ROUND_OVER'
+        ? `${Math.max(1, Math.ceil(snap.roundOverIn))}`
+        : '—';
+  const clockLow = snap.roundState === 'LIVE' && snap.roundTime <= 10;
+
   /* ------------------------------------------------------------- blocks */
   const radarBlock = (
     <button
@@ -239,15 +257,12 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
           compact ? 'w-[62px] px-1 py-1' : 'w-24 px-3 py-1.5'
         }`}
       >
-        <span className="hud-caption">
-          {snap.roundState === 'LIVE' ? (compact ? 'TIME' : 'ROUND TIME') : snap.roundState}
-        </span>
+        <span className="hud-caption">{roundLabel}</span>
         <span
-          className={`hud-value font-semibold text-[var(--orunk-fg)] ${
-            compact ? 'text-sm' : 'text-lg'
-          }`}
+          className={`hud-value font-semibold ${compact ? 'text-sm' : 'text-lg'}`}
+          style={{ color: clockLow ? '#ff6b4a' : 'var(--orunk-fg)' }}
         >
-          {snap.roundState === 'LIVE' ? fmtTime(snap.roundTime) : '—'}
+          {roundClock}
         </span>
         <span className="hud-caption mt-0.5 text-[9px] opacity-70">
           R{snap.round} / {snap.roundLimit}
@@ -459,6 +474,8 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
                   <th className="pb-1 font-normal">TEAM</th>
                   <th className="pb-1 text-right font-normal">K</th>
                   <th className="pb-1 text-right font-normal">D</th>
+                  <th className="pb-1 text-right font-normal">A</th>
+                  <th className="pb-1 text-right font-normal">DMG</th>
                   <th className="pb-1 text-right font-normal">PING</th>
                 </tr>
               </thead>
@@ -486,6 +503,8 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
                     </td>
                     <td className="py-1 text-right">{r.kills}</td>
                     <td className="py-1 text-right text-[var(--orunk-muted)]">{r.deaths}</td>
+                    <td className="py-1 text-right text-[var(--orunk-muted)]">{r.assists}</td>
+                    <td className="py-1 text-right text-[var(--orunk-muted)]">{r.damage}</td>
                     <td className="py-1 text-right text-[var(--orunk-muted)]">{r.ping}</td>
                   </tr>
                 ))}

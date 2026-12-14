@@ -1,17 +1,44 @@
 /**
- * First-person weapon viewmodels — procedural boxes, rendered in a second
- * pass (own scene + camera) so they never clip into the arena walls.
+ * First-person weapon viewmodels — procedural boxes plus gloved hands, rendered
+ * in a second pass (own scene + camera) so they never clip into the arena walls.
+ *
+ * The hands are children of the active weapon's `Build.group`, so every motion
+ * the weapon already has — bob, sway, recoil spring, draw drop, reload arc —
+ * carries them at no extra cost and with no second animation system.
+ *
+ * Their anchors are **measured** from each build's local bounds rather than
+ * hard-coded. That is not incidental: the glTF AK is fitted to the procedural
+ * rifle's bounding box at runtime (`ak47-model.ts`), and only the barrel length
+ * is matched — width and height come from the asset's own proportions. A
+ * literal offset would therefore drift the moment the asset is swapped.
  */
 import * as THREE from '../three';
 import { WEAPONS } from '../weapons/weapon-specs';
-import type { WeaponId } from '../types';
+import type { SkinId, WeaponId } from '../types';
 import type { TextureSet } from './textures';
 import { loadAk47Model, type Ak47Model } from './ak47-model';
+import { SKINS, type GltfSlot, type ProcSlot } from './skins';
 
 interface Build {
   group: THREE.Group;
   tip: THREE.Vector3;
   base: THREE.Vector3;
+  /** Right-hand anchor — the trigger grip. Group-local. */
+  grip: THREE.Vector3;
+  /** Left-hand anchor — the support grip. Group-local. */
+  support: THREE.Vector3;
+  /** Magazine well, where the support hand travels during a reload. */
+  mag: THREE.Vector3;
+}
+
+/**
+ * A gloved hand. `wrist` is a separate pivot inside `group`, so the hand can
+ * deviate from the forearm under recoil and during a reload — the previous rig
+ * welded a single 8 cm box to the end of the sleeve with no joint at all.
+ */
+interface Hand {
+  group: THREE.Group;
+  wrist: THREE.Group;
 }
 
 export interface VmState {
@@ -24,6 +51,15 @@ export interface VmState {
   reloading: boolean;
 }
 
+/** Hands are modelled hanging −Y from the glove; this is that axis. */
+const DOWN = new THREE.Vector3(0, -1, 0);
+const UP = new THREE.Vector3(0, 1, 0);
+/**
+ * Forearm direction, weapon space. Down and back toward the camera, so the
+ * sleeve leaves the bottom of a 58° frame instead of floating in mid-air.
+ */
+const FOREARM_BACK = new THREE.Vector3(0.2, -0.6, 0.77).normalize();
+
 export class ViewModel {
   readonly scene = new THREE.Scene();
   readonly camera = new THREE.PerspectiveCamera(58, 1, 0.01, 6);
@@ -31,6 +67,7 @@ export class ViewModel {
   private builds = new Map<WeaponId, Build>();
   private current: Build | null = null;
   private weaponId: WeaponId = 1;
+  private skinId: SkinId = 'factory';
   private flash: THREE.Mesh;
   private flashLife = 0;
   private bobT = 0;
@@ -47,6 +84,7 @@ export class ViewModel {
   private swayY = 0;
   private silencerMesh: THREE.Mesh | null = null;
   private ak47: Ak47Model | null = null;
+  private hands: { left: Hand; right: Hand } | null = null;
 
   private mats = {
     // NOTE: keep metalness well under ~0.5. There is no environment map in the
@@ -63,6 +101,12 @@ export class ViewModel {
       metalness: 0.45,
       emissive: new THREE.Color(0x0e2632),
     }),
+  };
+
+  /** Hand materials are separate from `mats` so skins never recolour the body. */
+  private handMats = {
+    glove: new THREE.MeshStandardMaterial({ color: 0x2b241d, roughness: 0.86, metalness: 0.05 }),
+    sleeve: new THREE.MeshStandardMaterial({ color: 0x3a4553, roughness: 0.92, metalness: 0.02 }),
   };
 
   private geometries: THREE.BufferGeometry[] = [];
@@ -94,6 +138,8 @@ export class ViewModel {
     this.flash = new THREE.Mesh(flashGeo, flashMat);
     this.flash.visible = false;
     this.scene.add(this.flash);
+
+    this.hands = { right: this.makeHand(1, 'grip'), left: this.makeHand(-1, 'support') };
 
     this.builds.set(1, this.buildAK());
     this.builds.set(2, this.buildM4());
@@ -142,6 +188,192 @@ export class ViewModel {
     return mesh;
   }
 
+  /** Cylinder that keeps its Y axis, for limbs hanging from the glove. */
+  private yCyl(rTop: number, rBot: number, len: number, m: THREE.Material, y: number): THREE.Mesh {
+    const g = new THREE.CylinderGeometry(rTop, rBot, len, 8);
+    this.geometries.push(g);
+    const mesh = new THREE.Mesh(g, m);
+    mesh.position.y = y;
+    return mesh;
+  }
+
+  /* -------------------------------------------------------------- hands */
+
+  /** Sphere, for wrists and knuckle joints. */
+  private ball(r: number, m: THREE.Material, x: number, y: number, z: number): THREE.Mesh {
+    const g = new THREE.SphereGeometry(r, 8, 6);
+    this.geometries.push(g);
+    const mesh = new THREE.Mesh(g, m);
+    mesh.position.set(x, y, z);
+    return mesh;
+  }
+
+  /**
+   * Tapered segment between two points, for finger phalanges. `rBase` is the
+   * radius at `a` and `rTip` at `b`, so a finger narrows toward its tip.
+   */
+  private bone(
+    a: [number, number, number],
+    b: [number, number, number],
+    rTip: number,
+    rBase: number,
+    m: THREE.Material,
+  ): THREE.Mesh {
+    const va = new THREE.Vector3(a[0], a[1], a[2]);
+    const vb = new THREE.Vector3(b[0], b[1], b[2]);
+    const dir = vb.clone().sub(va);
+    const len = Math.max(1e-4, dir.length());
+    const g = new THREE.CylinderGeometry(rTip, rBase, len, 6, 1);
+    g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(UP, dir.normalize()));
+    g.translate((va.x + vb.x) / 2, (va.y + vb.y) / 2, (va.z + vb.z) / 2);
+    this.geometries.push(g);
+    return new THREE.Mesh(g, m);
+  }
+
+  /**
+   * One hand, authored forearm-back along −Y with the glove at the origin, then
+   * rotated so −Y points at the elbow. `side` mirrors the thumb, so the two hands
+   * are chiral rather than identical copies of one mesh.
+   *
+   * Proportions are human: an 8.0 cm palm, 1.9 cm fingers, and a forearm that
+   * tapers from 4.4 cm at the elbow to a 3.0 cm wrist. The previous build was a
+   * single 8.0 × 9.2 × 8.2 cm cube plus one thumb box — a fist-sized block with
+   * no fingers, no wrist and no taper, which is why it read as a stump.
+   *
+   * The old forearm also ran 4.2 cm at the wrist down to 3.4 cm at the elbow,
+   * i.e. **inverted** — thicker where the hand meets it than at the elbow.
+   */
+  private makeHand(side: 1 | -1, mode: 'grip' | 'support'): Hand {
+    const g = new THREE.Group();
+    const sleeve = this.handMats.sleeve;
+    const glove = this.handMats.glove;
+
+    /*
+     * Forearm — authored along −Y inside its own sub-group, then rotated to leave
+     * the frame down and back toward the camera. Keeping it separate is what lets
+     * the hand itself stay axis-aligned in **weapon space**, and that is the only
+     * way the fingers can wrap the weapon reliably: the previous build rotated
+     * the whole hand by the elbow direction, so the fingers pointed up and away
+     * from the gun instead of curling around it.
+     */
+    const arm = new THREE.Group();
+    arm.quaternion.setFromUnitVectors(
+      DOWN,
+      new THREE.Vector3(side * FOREARM_BACK.x, FOREARM_BACK.y, FOREARM_BACK.z).normalize(),
+    );
+    arm.add(this.yCyl(0.03, 0.044, 0.34, sleeve, -0.17));
+    arm.add(this.yCyl(0.033, 0.033, 0.045, sleeve, -0.015));
+    g.add(arm);
+
+    /* wrist — its own pivot, so the hand can deviate from the forearm */
+    const wrist = new THREE.Group();
+    g.add(wrist);
+    wrist.add(this.ball(0.029, glove, 0, 0, 0.006));
+
+    /* two-segment phalanx with a rounded joint at the bend */
+    const seg = (a: [number, number, number], b: [number, number, number], r: number): void => {
+      wrist.add(this.bone(a, b, r * 0.88, r, glove));
+      wrist.add(this.ball(r * 0.88, glove, b[0], b[1], b[2]));
+    };
+
+    if (mode === 'grip') {
+      /*
+       * Trigger hand. The pistol grip is a near-vertical block, so the fingers
+       * stack **along Y** and wrap around its front face in the XZ plane.
+       */
+      wrist.add(this.part(0.07, 0.088, 0.026, glove, 0, 0.004, 0.03));
+      for (let i = 0; i < 4; i++) {
+        const y = 0.034 - i * 0.022;
+        seg([side * 0.022, y, 0.018], [side * 0.02, y, -0.024], 0.0105);
+        seg([side * 0.02, y, -0.024], [0, y, -0.04], 0.0095);
+      }
+      seg([-side * 0.028, 0.03, 0.026], [-side * 0.042, 0.05, -0.004], 0.0135);
+      seg([-side * 0.042, 0.05, -0.004], [-side * 0.026, 0.056, -0.032], 0.0118);
+    } else {
+      /*
+       * Support hand. The handguard is a horizontal tube running along Z, so the
+       * fingers stack **along Z** and wrap up and over it in the XY plane.
+       */
+      wrist.add(this.part(0.07, 0.026, 0.09, glove, 0, -0.038, 0));
+      for (let i = 0; i < 4; i++) {
+        const z = 0.034 - i * 0.022;
+        seg([side * 0.022, -0.026, z], [side * 0.02, 0.014, z], 0.0105);
+        seg([side * 0.02, 0.014, z], [0, 0.03, z], 0.0095);
+      }
+      seg([-side * 0.03, -0.028, 0.012], [-side * 0.042, 0.0, -0.012], 0.0135);
+      seg([-side * 0.042, 0.0, -0.012], [-side * 0.028, 0.018, -0.034], 0.0118);
+    }
+
+    return { group: g, wrist };
+  }
+
+  private attachHands(build: Build): void {
+    if (!this.hands) return;
+    const { right, left } = this.hands;
+    build.group.add(right.group, left.group);
+    right.group.position.copy(build.grip);
+    left.group.position.copy(build.support);
+  }
+
+  /* ----------------------------------------------------------- geometry */
+
+  /**
+   * Group-local bounds over **visible** meshes only.
+   *
+   * `Box3.setFromObject` expands through invisible meshes, and the M4's
+   * suppressor is hidden by default — using it here would stretch every hand
+   * anchor forward onto a part that is not on screen.
+   */
+  private localBounds(group: THREE.Group): THREE.Box3 {
+    const box = new THREE.Box3();
+    const tmp = new THREE.Box3();
+    const saved = group.position.clone();
+    group.position.set(0, 0, 0);
+    group.updateMatrixWorld(true);
+    group.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      if (!mesh.isMesh || !mesh.visible) return;
+      const geo = mesh.geometry;
+      if (!geo) return;
+      if (!geo.boundingBox) geo.computeBoundingBox();
+      if (!geo.boundingBox) return;
+      tmp.copy(geo.boundingBox).applyMatrix4(mesh.matrixWorld);
+      box.union(tmp);
+    });
+    group.position.copy(saved);
+    group.updateMatrixWorld(true);
+    return box;
+  }
+
+  /**
+   * Seat a finished weapon and derive its hand anchors from the silhouette.
+   *
+   * Fractions rather than literals: the trigger grip always sits low and toward
+   * the stock, the support hand forward and near the bore line. Measured this
+   * way, the same numbers hold for a box-built rifle and for a fitted glTF asset
+   * whose proportions differ.
+   */
+  private finish(g: THREE.Group, base: THREE.Vector3, tip: THREE.Vector3, id: WeaponId): Build {
+    g.position.copy(base);
+    const box = this.localBounds(g);
+    const size = box.getSize(new THREE.Vector3());
+    const h = Math.max(1e-4, size.y);
+    const d = Math.max(1e-4, size.z);
+
+    const grip = new THREE.Vector3(-0.035, box.min.y + h * 0.5, box.min.z + d * 0.74 + 0.02);
+    /* A pistol is held two-handed around the firing hand, not out on the frame. */
+    const support =
+      id === 4
+        ? new THREE.Vector3(-0.05, box.min.y + h * 0.54, box.min.z + d * 0.64 + 0.03)
+        : new THREE.Vector3(-0.045, box.min.y + h * 0.54, box.min.z + d * 0.33 + 0.03);
+    const mag =
+      id === 4
+        ? grip.clone().add(new THREE.Vector3(0, -0.07, 0.01))
+        : new THREE.Vector3(0, box.min.y + h * 0.1, box.min.z + d * 0.64);
+
+    return { group: g, tip, base, grip, support, mag };
+  }
+
   /* ------------------------------------------------------------ models */
   private buildAK(): Build {
     const g = new THREE.Group();
@@ -161,8 +393,7 @@ export class ViewModel {
     g.add(grip);
     g.add(this.part(0.02, 0.028, 0.03, this.mats.dark, 0, 0.078, -0.02));
     g.add(this.part(0.012, 0.012, 0.02, this.mats.steel, 0, 0.1, -0.02));
-    g.position.copy(base);
-    return { group: g, tip: new THREE.Vector3(0, 0.024, -0.74), base };
+    return this.finish(g, base, new THREE.Vector3(0, 0.024, -0.74), 1);
   }
 
   private buildM4(): Build {
@@ -181,13 +412,13 @@ export class ViewModel {
     grip.rotation.x = -0.22;
     g.add(grip);
     g.add(this.part(0.03, 0.036, 0.05, this.mats.metal, 0, 0.086, -0.06));
-    // suppressor (toggled)
+    // suppressor (toggled) — invisible here, and excluded from the anchors by
+    // `localBounds`, so the support hand stays on the handguard when it appears.
     const sil = this.cyl(0.031, 0.031, 0.22, this.mats.metal, 0, 0.014, -0.72);
     sil.visible = false;
     g.add(sil);
     this.silencerMesh = sil;
-    g.position.copy(base);
-    return { group: g, tip: new THREE.Vector3(0, 0.014, -0.84), base };
+    return this.finish(g, base, new THREE.Vector3(0, 0.014, -0.84), 2);
   }
 
   private buildMP5(): Build {
@@ -204,8 +435,7 @@ export class ViewModel {
     g.add(grip);
     g.add(this.part(0.042, 0.042, 0.22, this.mats.metal, 0, 0.022, 0.2));
     g.add(this.part(0.036, 0.05, 0.03, this.mats.dark, 0, 0.026, 0.32));
-    g.position.copy(base);
-    return { group: g, tip: new THREE.Vector3(0, 0.008, -0.4), base };
+    return this.finish(g, base, new THREE.Vector3(0, 0.008, -0.4), 3);
   }
 
   private buildDeagle(): Build {
@@ -219,8 +449,7 @@ export class ViewModel {
     g.add(grip);
     g.add(this.part(0.012, 0.014, 0.02, this.mats.dark, 0, 0.064, -0.24));
     g.add(this.part(0.036, 0.03, 0.04, this.mats.dark, 0, 0.052, 0.02));
-    g.position.copy(base);
-    return { group: g, tip: new THREE.Vector3(0, 0.024, -0.37), base };
+    return this.finish(g, base, new THREE.Vector3(0, 0.024, -0.37), 4);
   }
 
   private buildAWP(): Build {
@@ -243,8 +472,7 @@ export class ViewModel {
     // mag
     const mag = this.part(0.042, 0.12, 0.08, this.mats.dark, 0, -0.1, -0.02);
     g.add(mag);
-    g.position.copy(base);
-    return { group: g, tip: new THREE.Vector3(0, 0.026, -0.9), base };
+    return this.finish(g, base, new THREE.Vector3(0, 0.026, -0.9), 5);
   }
 
   /**
@@ -259,24 +487,12 @@ export class ViewModel {
     const procedural = this.builds.get(1);
     if (!procedural) return;
 
-    /* Local bounds of the procedural AK, measured with the group transform
-     * neutralised so the result is group-local rather than world. */
-    const savedPos = procedural.group.position.clone();
-    procedural.group.position.set(0, 0, 0);
-    procedural.group.updateMatrixWorld(true);
-    const target = new THREE.Box3().setFromObject(procedural.group);
-    procedural.group.position.copy(savedPos);
-    procedural.group.updateMatrixWorld(true);
+    const target = this.localBounds(procedural.group);
 
     loadAk47Model(target)
       .then((model) => {
         this.ak47 = model;
-        const build: Build = {
-          group: model.group,
-          tip: model.tip,
-          base: procedural.base.clone(),
-        };
-        model.group.position.copy(build.base);
+        const build = this.finish(model.group, procedural.base.clone(), model.tip, 1);
         this.scene.add(model.group);
         this.builds.set(1, build);
 
@@ -286,13 +502,42 @@ export class ViewModel {
 
         if (this.weaponId === 1) {
           this.current = build;
+          this.attachHands(build);
         } else {
           model.group.visible = false;
         }
+        /* Slots only exist now, so a skin chosen before the load lands here. */
+        this.applySkin();
       })
       .catch((err: unknown) => {
         console.warn('[viewmodel] AK-47 asset unavailable, keeping procedural build', err);
       });
+  }
+
+  /* -------------------------------------------------------------- skins */
+
+  /**
+   * Resolve a finish against both material systems. `factory` omits every glTF
+   * slot on purpose — those primitives keep the asset's authored colour, which
+   * is restored from the captured base rather than re-guessed.
+   */
+  setSkin(id: SkinId): void {
+    this.skinId = SKINS[id] ? id : 'factory';
+    this.applySkin();
+  }
+
+  private applySkin(): void {
+    const skin = SKINS[this.skinId] ?? SKINS.factory;
+    (Object.keys(skin.proc) as ProcSlot[]).forEach((slot) => {
+      this.mats[slot].color.setHex(skin.proc[slot]);
+    });
+    if (!this.ak47) return;
+    this.ak47.slots.forEach((mat, name) => {
+      const hex = skin.gltf[name as GltfSlot];
+      const authored = this.ak47?.authored.get(name);
+      if (hex !== undefined) mat.color.setHex(hex);
+      else if (authored) mat.color.copy(authored);
+    });
   }
 
   /* ----------------------------------------------------------- controls */
@@ -302,6 +547,7 @@ export class ViewModel {
       b.group.visible = k === id;
     });
     this.current = this.builds.get(id) ?? null;
+    if (this.current) this.attachHands(this.current);
     if (this.silencerMesh) this.silencerMesh.visible = silenced;
     this.drawT = 0;
     this.drawDur = WEAPONS[id].drawTime;
@@ -359,13 +605,17 @@ export class ViewModel {
     /* reload */
     let reloadDrop = 0;
     let reloadRot = 0;
+    let reloadArc = 0;
     if (this.reloadT > 0) {
       this.reloadT += dt;
       const p = Math.min(1, this.reloadT / this.reloadDur);
-      const arc = Math.sin(p * Math.PI);
-      reloadDrop = arc * 0.2;
-      reloadRot = arc * 0.85;
-      if (p >= 1) this.reloadT = 0;
+      reloadArc = Math.sin(p * Math.PI);
+      reloadDrop = reloadArc * 0.2;
+      reloadRot = reloadArc * 0.85;
+      if (p >= 1) {
+        this.reloadT = 0;
+        reloadArc = 0;
+      }
     }
 
     /* bob */
@@ -398,6 +648,23 @@ export class ViewModel {
       reloadRot * 0.45,
     );
 
+    /* the support hand leaves the handguard for the magwell and comes back */
+    if (this.hands) {
+      this.hands.left.group.position.copy(b.support).lerp(b.mag, reloadArc * 0.85);
+
+      /*
+       * Wrist deviation. This joint did not exist before — the glove was welded
+       * to the sleeve — so the hand now lags the recoil and rolls with the reload
+       * instead of travelling as a rigid block on the end of the arm.
+       */
+      const rw = this.hands.right.wrist;
+      const lw = this.hands.left.wrist;
+      rw.rotation.x = -reloadArc * 0.5 + this.recoilPitch * 0.85;
+      rw.rotation.z = this.recoilYaw * 1.4;
+      lw.rotation.x = -reloadArc * 0.95;
+      lw.rotation.z = reloadArc * 0.3;
+    }
+
     /* muzzle flash follows the barrel tip */
     if (this.flashLife > 0) {
       this.flashLife -= dt;
@@ -415,6 +682,11 @@ export class ViewModel {
   }
 
   dispose(): void {
+    if (this.hands) {
+      this.hands.left.group.removeFromParent();
+      this.hands.right.group.removeFromParent();
+      this.hands = null;
+    }
     if (this.ak47) {
       /* The loaded asset owns its geometries, which are not in `this.geometries`. */
       this.ak47.group.traverse((obj) => {
@@ -427,6 +699,7 @@ export class ViewModel {
     }
     this.geometries.forEach((g) => g.dispose());
     Object.values(this.mats).forEach((m) => m.dispose());
+    Object.values(this.handMats).forEach((m) => m.dispose());
     (this.flash.material as THREE.Material).dispose();
   }
 }

@@ -16,6 +16,9 @@ export type BotDifficulty = 'low' | 'medium' | 'high' | 'expert';
 
 export type WeaponId = 1 | 2 | 3 | 4 | 5;
 
+/** Cosmetic weapon finish. Purely visual — no gameplay path reads this. */
+export type SkinId = 'factory' | 'desert' | 'winter' | 'night' | 'blaze';
+
 /** Plain axis-aligned solid used by physics + ballistics + the radar. */
 export interface AABB {
   minX: number;
@@ -67,6 +70,8 @@ export interface MatchSettings {
   roundLimit: number;
   allWeapons: boolean;
   startWeapon: WeaponId;
+  /** Weapon finish applied to every viewmodel. Cosmetic only. */
+  skin: SkinId;
   sensitivity: number;
   zoomSensRatio: number;
   baseFov: number;
@@ -136,6 +141,7 @@ export const DEFAULT_SETTINGS: MatchSettings = {
   roundLimit: 10,
   allWeapons: true,
   startWeapon: 1,
+  skin: 'factory',
   sensitivity: 2.2,
   zoomSensRatio: 1.0,
   baseFov: 75,
@@ -174,6 +180,10 @@ export interface ScoreRow {
   team: Team;
   kills: number;
   deaths: number;
+  /** kills where the victim had been damaged by this operator inside the window */
+  assists: number;
+  /** total health actually removed from opponents this match */
+  damage: number;
   isPlayer: boolean;
   alive: boolean;
   ping: number;
@@ -217,6 +227,8 @@ export interface HudSnapshot {
   roundLimit: number;
   roundTime: number;
   roundState: string;
+  /** seconds until the next round starts; 0 unless the round just ended */
+  roundOverIn: number;
   matchOver: boolean;
   winner: string;
   killfeed: KillFeedEntry[];
