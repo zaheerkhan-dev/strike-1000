@@ -2,11 +2,15 @@
  * Hitscan ballistics: slab ray-vs-AABB, articulated hitboxes, Box–Muller
  * polar cone spread, distance falloff. Zero allocation on the hot path.
  */
-import { BRICK_HEIGHT } from '../constants';
+import { BRICK_HEIGHT, CEILING_Y } from '../constants';
 import type { AABB } from '../types';
 import { gaussian, tmpDir, type V3 } from '../math/pool';
 
 export const NO_HIT = -1;
+export const HIT_FLOOR = -2;
+export const HIT_CEILING = -3;
+
+export type SurfaceKind = 'none' | 'solid' | 'floor' | 'ceiling';
 
 /**
  * Ray vs AABB (slab method). Returns entry distance `t` (>=0) or NO_HIT.
@@ -75,7 +79,7 @@ export function rayAABB(
   return tmin;
 }
 
-/** Nearest world hit along a ray. Writes the surface normal into `normalOut`. */
+/** Nearest world hit along a ray (solids + floor y=0 + ceiling y=CEILING_Y). Writes surface normal into `normalOut`. */
 export function raycastSolids(
   ox: number,
   oy: number,
@@ -86,17 +90,41 @@ export function raycastSolids(
   maxDist: number,
   solids: AABB[],
   normalOut: V3,
-): { t: number; index: number } {
+): { t: number; index: number; surface: SurfaceKind } {
   let best = maxDist;
   let bestIdx = -1;
+  let surface: SurfaceKind = 'none';
+
   for (let i = 0; i < solids.length; i++) {
     const t = rayAABB(ox, oy, oz, dx, dy, dz, solids[i]);
     if (t >= 0 && t < best) {
       best = t;
       bestIdx = i;
+      surface = 'solid';
     }
   }
-  if (bestIdx >= 0) {
+
+  // Floor plane (y = 0)
+  if (dy < -1e-7 && oy > 0) {
+    const tf = -oy / dy;
+    if (tf >= 0 && tf < best) {
+      best = tf;
+      bestIdx = HIT_FLOOR;
+      surface = 'floor';
+    }
+  }
+
+  // Ceiling slab (y = CEILING_Y)
+  if (dy > 1e-7 && oy < CEILING_Y) {
+    const tc = (CEILING_Y - oy) / dy;
+    if (tc >= 0 && tc < best) {
+      best = tc;
+      bestIdx = HIT_CEILING;
+      surface = 'ceiling';
+    }
+  }
+
+  if (surface === 'solid' && bestIdx >= 0) {
     const b = solids[bestIdx];
     const hx = ox + dx * best;
     const hy = oy + dy * best;
@@ -110,8 +138,16 @@ export function raycastSolids(
     if (ex <= ey && ex <= ez) normalOut.x = hx - b.minX < b.maxX - hx ? -1 : 1;
     else if (ey <= ez) normalOut.y = hy - b.minY < b.maxY - hy ? -1 : 1;
     else normalOut.z = hz - b.minZ < b.maxZ - hz ? -1 : 1;
+  } else if (surface === 'floor') {
+    normalOut.x = 0;
+    normalOut.y = 1;
+    normalOut.z = 0;
+  } else if (surface === 'ceiling') {
+    normalOut.x = 0;
+    normalOut.y = -1;
+    normalOut.z = 0;
   }
-  return { t: best, index: bestIdx };
+  return { t: best, index: bestIdx, surface };
 }
 
 /* ------------------------------------------------------------ hitboxes */
@@ -147,19 +183,22 @@ export function writeHitboxes(
 ): void {
   const hw = height >= BRICK_HEIGHT ? 0.28 : 0.26;
   const headHalf = 0.135;
-  const fwd = Math.sin(yaw) * 0.0; // hitboxes stay axis-aligned (slab friendly)
+  // When crouched, the torso leans forward along facing (-sin(yaw), -cos(yaw))
+  const lean = height < BRICK_HEIGHT + 0.2 ? 0.09 : 0;
+  const fwdX = -Math.sin(yaw) * lean;
+  const fwdZ = -Math.cos(yaw) * lean;
   const headTop = y + height;
   const headBot = y + height * 0.86;
   const torsoTop = headBot;
   const torsoBot = y + height * 0.5;
 
   const h = hitboxes[0];
-  h.minX = x + fwd - headHalf;
-  h.maxX = x + fwd + headHalf;
+  h.minX = x + fwdX - headHalf;
+  h.maxX = x + fwdX + headHalf;
   h.minY = headBot;
   h.maxY = headTop;
-  h.minZ = z - headHalf;
-  h.maxZ = z + headHalf;
+  h.minZ = z + fwdZ - headHalf;
+  h.maxZ = z + fwdZ + headHalf;
 
   const t = hitboxes[1];
   t.minX = x - hw;

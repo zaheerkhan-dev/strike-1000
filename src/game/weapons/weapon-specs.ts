@@ -17,6 +17,8 @@ export interface WeaponSpec {
   damage: number;
   headMult: number;
   legMult: number;
+  /** CS 1.6 armor penetration ratio (fraction of raw damage passing directly to HP vs kevlar/helmet). */
+  armorPen: number;
   maxSpeed: number;
   baseSpread: number;
   moveSpread: number;
@@ -120,6 +122,7 @@ export const WEAPONS: Record<WeaponId, WeaponSpec> = {
     interval: 0.1,
     damage: 36,
     headMult: 4.0,
+    armorPen: 0.775,
     maxSpeed: 5.35,
     baseSpread: 0.0032,
     moveSpread: 0.055,
@@ -143,7 +146,8 @@ export const WEAPONS: Record<WeaponId, WeaponSpec> = {
     rpm: 666,
     interval: 60 / 666,
     damage: 33,
-    headMult: 3.58,
+    headMult: 3.7,
+    armorPen: 0.7,
     maxSpeed: 5.45,
     baseSpread: 0.0026,
     moveSpread: 0.046,
@@ -170,6 +174,7 @@ export const WEAPONS: Record<WeaponId, WeaponSpec> = {
     interval: 0.075,
     damage: 24,
     headMult: 3.5,
+    armorPen: 0.5,
     maxSpeed: 5.85,
     baseSpread: 0.004,
     moveSpread: 0.03,
@@ -195,6 +200,7 @@ export const WEAPONS: Record<WeaponId, WeaponSpec> = {
     interval: 0.225,
     damage: 44,
     headMult: 3.36,
+    armorPen: 0.93,
     maxSpeed: 5.85,
     baseSpread: 0.0016,
     moveSpread: 0.07,
@@ -220,6 +226,7 @@ export const WEAPONS: Record<WeaponId, WeaponSpec> = {
     interval: 1.45,
     damage: 115,
     headMult: 3.65,
+    armorPen: 0.975,
     maxSpeed: 5.05,
     baseSpread: 0.0012,
     moveSpread: 0.15,
@@ -266,4 +273,28 @@ export function computeSpread(
   if (scoped) s *= spec.scopeSpreadMult;
   if (silenced) s *= spec.silencedSpreadMult;
   return Math.max(0.0004, s);
+}
+
+/**
+ * CS 1.6 armor penetration formula:
+ *  - Leg hits bypass kevlar completely.
+ *  - Head/torso hits deal `raw * armorPen` to HP and drain `(raw - hpLoss) * 0.5` from armor.
+ *  - If armor breaks mid-hit, remaining unabsorbed damage bleeds cleanly into HP.
+ */
+export function computeArmorDamage(
+  rawDamage: number,
+  armor: number,
+  armorPen: number,
+  isLeg: boolean,
+): { hpLoss: number; armorLoss: number } {
+  if (rawDamage <= 0) return { hpLoss: 0, armorLoss: 0 };
+  if (isLeg || armor <= 0) return { hpLoss: rawDamage, armorLoss: 0 };
+  let hpLoss = rawDamage * armorPen;
+  let armorLoss = (rawDamage - hpLoss) * 0.5;
+  if (armorLoss > armor) {
+    const absorbed = armor * 2;
+    hpLoss = Math.max(0, rawDamage - absorbed);
+    armorLoss = armor;
+  }
+  return { hpLoss, armorLoss };
 }

@@ -325,10 +325,12 @@ export function buildStaticScene(
   const lightDefs: { x: number; y: number; z: number; intensity: number }[] = [
     { x: 0, y: 2.55, z: -2.6, intensity: 30 },
     { x: 0, y: 2.55, z: 2.6, intensity: 30 },
-    { x: -11.4, y: 2.5, z: 0, intensity: 24 },
-    { x: 11.4, y: 2.5, z: 0, intensity: 24 },
-    { x: 0, y: 2.5, z: -13.2, intensity: 21 },
-    { x: 0, y: 2.5, z: 13.2, intensity: 21 },
+    { x: -7.6, y: 2.5, z: 0, intensity: 22 },
+    { x: 7.6, y: 2.5, z: 0, intensity: 22 },
+    { x: -14.2, y: 2.45, z: 0, intensity: 18 },
+    { x: 14.2, y: 2.45, z: 0, intensity: 18 },
+    { x: 0, y: 2.5, z: -13.2, intensity: 22 },
+    { x: 0, y: 2.5, z: 13.2, intensity: 22 },
   ];
   const lights: THREE.PointLight[] = [];
   const lightPhase: number[] = [];

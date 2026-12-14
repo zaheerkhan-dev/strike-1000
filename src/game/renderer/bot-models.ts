@@ -16,6 +16,12 @@ import type { AABB, Team, WeaponId } from '../types';
 import { disposeBotTextures, getBotTextures } from './bot-textures';
 import { disposeBotWeapons, getBotWeapon, type BotWeaponSpec } from './bot-weapons';
 import {
+  SkinnedBotRig,
+  disposeSkinnedBots,
+  loadSkinnedCharacter,
+  loadWorldWeaponGlb,
+} from './skinned-bot';
+import {
   Ragdoll,
   RG_CHEST,
   RG_ELBOW_L,
@@ -1479,12 +1485,21 @@ export class BotModel {
   private foreL = new THREE.Group();
   private foreR = new THREE.Group();
 
-  private gun: THREE.Mesh;
+  private gun: THREE.Group;
+  private gunProcMesh: THREE.Mesh;
+  private gunGlbNodes = new Map<WeaponId, THREE.Object3D>();
   private weaponId: WeaponId;
   private weaponSpec: BotWeaponSpec;
   private flash: THREE.Mesh;
   private flashMat: THREE.MeshBasicMaterial;
   private shadow: THREE.Mesh;
+
+  /** High-detail rigged PBR SkinnedMesh (swaps in automatically when `/models/{ct,t}.glb` loads). */
+  private skinned: SkinnedBotRig | null = null;
+  private procMeshes: THREE.Mesh[] = [];
+  private disposed = false;
+  /** Resolves once the async PBR character & weapon `.glb` assets finish loading (or fallback). */
+  readonly ready: Promise<void>;
 
   private prevYaw = 0;
   private wasDead = false;
@@ -1508,6 +1523,7 @@ export class BotModel {
   private floorLift = 0;
 
   private trackBody(m: THREE.Mesh): THREE.Mesh {
+    this.procMeshes.push(m);
     this.bodyMeshes.push(m);
     const pos = m.geometry.attributes.position as THREE.BufferAttribute;
     const n = pos.count;
@@ -1517,6 +1533,11 @@ export class BotModel {
       out.push(pos.getX(i), pos.getY(i), pos.getZ(i));
     }
     this.bodySamples.push(new Float32Array(out));
+    return m;
+  }
+
+  private trackProc(m: THREE.Mesh): THREE.Mesh {
+    this.procMeshes.push(m);
     return m;
   }
 
@@ -1539,13 +1560,13 @@ export class BotModel {
     // Legs (mirrored L/R thighs!)
     this.thighL.position.set(-HIP_X, 0, 0);
     this.thighR.position.set(HIP_X, 0, 0);
-    this.thighL.add(this.trackBody(new THREE.Mesh(geos.thighLCloth, tm.cloth)), new THREE.Mesh(geos.thighLGear, tm.gear));
-    this.thighR.add(this.trackBody(new THREE.Mesh(geos.thighRCloth, tm.cloth)), new THREE.Mesh(geos.thighRGear, tm.gear));
+    this.thighL.add(this.trackBody(new THREE.Mesh(geos.thighLCloth, tm.cloth)), this.trackProc(new THREE.Mesh(geos.thighLGear, tm.gear)));
+    this.thighR.add(this.trackBody(new THREE.Mesh(geos.thighRCloth, tm.cloth)), this.trackProc(new THREE.Mesh(geos.thighRGear, tm.gear)));
 
     this.shinL.position.set(0, -THIGH_LEN, 0);
     this.shinR.position.set(0, -THIGH_LEN, 0);
-    this.shinL.add(this.trackBody(new THREE.Mesh(geos.shinCloth, tm.cloth)), new THREE.Mesh(geos.shinGear, tm.gear));
-    this.shinR.add(this.trackBody(new THREE.Mesh(geos.shinCloth, tm.cloth)), new THREE.Mesh(geos.shinGear, tm.gear));
+    this.shinL.add(this.trackBody(new THREE.Mesh(geos.shinCloth, tm.cloth)), this.trackProc(new THREE.Mesh(geos.shinGear, tm.gear)));
+    this.shinR.add(this.trackBody(new THREE.Mesh(geos.shinCloth, tm.cloth)), this.trackProc(new THREE.Mesh(geos.shinGear, tm.gear)));
 
     this.footL.position.set(0, -SHIN_LEN, 0);
     this.footR.position.set(0, -SHIN_LEN, 0);
@@ -1560,19 +1581,19 @@ export class BotModel {
 
     // Spine (waist pivot) → Torso (ribcage pivot) → Head & Arms
     this.spine.position.set(0, SPINE_Y, 0);
-    this.spine.add(new THREE.Mesh(geos.spine, tm.cloth));
+    this.spine.add(this.trackProc(new THREE.Mesh(geos.spine, tm.cloth)));
     this.hips.add(this.spine);
 
     this.torso.position.set(0, TORSO_Y, 0);
-    this.torso.add(this.trackBody(new THREE.Mesh(geos.chestCloth, tm.cloth)), new THREE.Mesh(geos.chestGear, tm.gear));
+    this.torso.add(this.trackBody(new THREE.Mesh(geos.chestCloth, tm.cloth)), this.trackProc(new THREE.Mesh(geos.chestGear, tm.gear)));
     this.spine.add(this.torso);
 
     this.head.position.set(0, HEAD_Y, 0);
     this.head.add(
       this.trackBody(new THREE.Mesh(geos.headCloth, tm.cloth)),
       this.trackBody(new THREE.Mesh(geos.headGear, tm.gear)),
-      new THREE.Mesh(geos.headSkin, tm.skin),
-      new THREE.Mesh(geos.headLens, tm.lens),
+      this.trackProc(new THREE.Mesh(geos.headSkin, tm.skin)),
+      this.trackProc(new THREE.Mesh(geos.headLens, tm.lens)),
     );
     this.torso.add(this.head);
 
@@ -1594,7 +1615,9 @@ export class BotModel {
     // Per-weapon 3rd-person firearm + per-bot crossed-plane muzzle flash
     this.weaponId = initialWeapon;
     this.weaponSpec = getBotWeapon(initialWeapon);
-    this.gun = new THREE.Mesh(this.weaponSpec.geo, mats.weapon);
+    this.gun = new THREE.Group();
+    this.gunProcMesh = new THREE.Mesh(this.weaponSpec.geo, mats.weapon);
+    this.gun.add(this.gunProcMesh);
     this.gun.position.set(GUN_X, GUN_Y, GUN_Z);
     this.torso.add(this.gun);
 
@@ -1613,6 +1636,46 @@ export class BotModel {
     this.gun.add(this.flash);
 
     this.captureRigBase();
+
+    // Stream high-detail rigged PBR character & GLB weapon asynchronously (instant procedural fallback)
+    const pChar = loadSkinnedCharacter(team).then((cached) => {
+      if (this.disposed || !cached) return;
+      this.skinned = new SkinnedBotRig(cached);
+      this.root.add(this.skinned.root);
+      for (let i = 0; i < this.procMeshes.length; i++) {
+        this.procMeshes[i].visible = false;
+      }
+      if (this.rag.ready) {
+        this.skinned.applyFromRagdoll(this.rag, this.group.position.x, this.group.position.z);
+      }
+    });
+    const pWep = this.ensureWeaponGlb(initialWeapon);
+    this.ready = Promise.all([pChar, pWep]).then(() => undefined);
+  }
+
+  private async ensureWeaponGlb(id: WeaponId): Promise<void> {
+    if (this.gunGlbNodes.has(id)) {
+      this.refreshWeaponVisual();
+      return;
+    }
+    const tpl = await loadWorldWeaponGlb(id);
+    if (this.disposed || !tpl) return;
+    if (!this.gunGlbNodes.has(id)) {
+      const inst = tpl.clone(true);
+      this.gun.add(inst);
+      this.gunGlbNodes.set(id, inst);
+    }
+    this.refreshWeaponVisual();
+  }
+
+  private refreshWeaponVisual(): void {
+    let hasGlb = false;
+    this.gunGlbNodes.forEach((node, wid) => {
+      const active = wid === this.weaponId;
+      node.visible = active;
+      if (active) hasGlb = true;
+    });
+    this.gunProcMesh.visible = !hasGlb;
   }
 
   private captureRigBase(): void {
@@ -1657,8 +1720,9 @@ export class BotModel {
     if (!id || id === this.weaponId) return;
     this.weaponId = id;
     this.weaponSpec = getBotWeapon(id);
-    this.gun.geometry = this.weaponSpec.geo;
+    this.gunProcMesh.geometry = this.weaponSpec.geo;
     this.flash.position.copy(this.weaponSpec.muzzle);
+    void this.ensureWeaponGlb(id);
   }
 
   /** World-space position of the rifle barrel tip, for accurate tracer spawn. */
@@ -1813,36 +1877,76 @@ export class BotModel {
     this.gun.rotation.set(gunPitch, gunYaw, gunRoll);
 
     /* ---- real-time 2-bone arm IK (hands locked to weapon!) ------------ */
-    // Transform weapon grip & support anchors directly into torso space
-    this.gun.updateMatrix();
-    vIkGripR.copy(this.weaponSpec.grip).applyMatrix4(this.gun.matrix);
-    vIkGripL
-      .copy(this.weaponSpec.support)
-      .lerp(this.weaponSpec.mag, reloadArc * 0.92)
-      .applyMatrix4(this.gun.matrix);
+    if (this.skinned) {
+      this.group.updateMatrixWorld(true);
+      vGripRWorld.copy(this.weaponSpec.grip).applyMatrix4(this.gun.matrixWorld);
+      vGripLWorld
+        .copy(this.weaponSpec.support)
+        .lerp(this.weaponSpec.mag, reloadArc * 0.92)
+        .applyMatrix4(this.gun.matrixWorld);
 
-    solveArmRealtime(
-      SHOULDER_X,
-      SHOULDER_Y,
-      vIkGripR,
-      0.88,
-      -0.62,
-      0.34,
-      1,
-      this.armR,
-      this.foreR,
-    );
-    solveArmRealtime(
-      -SHOULDER_X,
-      SHOULDER_Y,
-      vIkGripL,
-      -0.88,
-      -0.62,
-      0.34,
-      -1,
-      this.armL,
-      this.foreL,
-    );
+      this.skinned.applyLiving({
+        yaw: p.yaw,
+        pitch,
+        crouch,
+        move,
+        hipY,
+        hipX: swayX,
+        hipZ: hipBack,
+        pelvisYaw,
+        pelvisList,
+        spinePitch: this.spine.rotation.x,
+        spineYaw: this.spine.rotation.y,
+        spineRoll: this.spine.rotation.z,
+        torsoPitch: this.torso.rotation.x,
+        torsoYaw: this.torso.rotation.y,
+        torsoRoll: this.torso.rotation.z,
+        headPitch: this.head.rotation.x,
+        headYaw: this.head.rotation.y,
+        headRoll: this.head.rotation.z,
+        legLHip: legL.hip,
+        legLKnee: legL.knee,
+        legLAnkle: legL.ankle,
+        legLSpread: -pelvisList - idleSpread + strafeStep,
+        legRHip: legR.hip,
+        legRKnee: legR.knee,
+        legRAnkle: legR.ankle,
+        legRSpread: -pelvisList + idleSpread + strafeStep,
+        gripRWorld: vGripRWorld,
+        gripLWorld: vGripLWorld,
+      });
+    } else {
+      // Transform weapon grip & support anchors directly into torso space
+      this.gun.updateMatrix();
+      vIkGripR.copy(this.weaponSpec.grip).applyMatrix4(this.gun.matrix);
+      vIkGripL
+        .copy(this.weaponSpec.support)
+        .lerp(this.weaponSpec.mag, reloadArc * 0.92)
+        .applyMatrix4(this.gun.matrix);
+
+      solveArmRealtime(
+        SHOULDER_X,
+        SHOULDER_Y,
+        vIkGripR,
+        0.88,
+        -0.62,
+        0.34,
+        1,
+        this.armR,
+        this.foreR,
+      );
+      solveArmRealtime(
+        -SHOULDER_X,
+        SHOULDER_Y,
+        vIkGripL,
+        -0.88,
+        -0.62,
+        0.34,
+        -1,
+        this.armL,
+        this.foreL,
+      );
+    }
 
     /* ---- per-bot crossed-plane muzzle flash --------------------------- */
     this.flash.visible = p.firing > 0;
@@ -2011,58 +2115,62 @@ export class BotModel {
     this.group.updateMatrixWorld(true);
 
     const flat = seedFlat;
-    const put = (i: number, v: THREE.Vector3): void => {
-      flat[i * 3] = v.x;
-      flat[i * 3 + 1] = v.y;
-      flat[i * 3 + 2] = v.z;
-    };
+    if (this.skinned) {
+      this.skinned.captureRagdollSeed(flat);
+    } else {
+      const put = (i: number, v: THREE.Vector3): void => {
+        flat[i * 3] = v.x;
+        flat[i * 3 + 1] = v.y;
+        flat[i * 3 + 2] = v.z;
+      };
 
-    this.hips.getWorldPosition(tmpV1);
-    put(RG_PELVIS, tmpV1);
+      this.hips.getWorldPosition(tmpV1);
+      put(RG_PELVIS, tmpV1);
 
-    // Chest particle sits at mid-upper thorax (between shoulders)
-    this.torso.getWorldPosition(tmpV1);
-    this.torso.getWorldQuaternion(tmpQ1);
-    tmpV2.set(0, 0.2, 0).applyQuaternion(tmpQ1);
-    put(RG_CHEST, tmpV3.copy(tmpV1).add(tmpV2));
+      // Chest particle sits at mid-upper thorax (between shoulders)
+      this.torso.getWorldPosition(tmpV1);
+      this.torso.getWorldQuaternion(tmpQ1);
+      tmpV2.set(0, 0.2, 0).applyQuaternion(tmpQ1);
+      put(RG_CHEST, tmpV3.copy(tmpV1).add(tmpV2));
 
-    this.head.getWorldPosition(tmpV1);
-    put(RG_HEAD, tmpV1);
+      this.head.getWorldPosition(tmpV1);
+      put(RG_HEAD, tmpV1);
 
-    this.armL.getWorldPosition(tmpV1);
-    put(RG_SHOULDER_L, tmpV1);
-    this.armR.getWorldPosition(tmpV1);
-    put(RG_SHOULDER_R, tmpV1);
+      this.armL.getWorldPosition(tmpV1);
+      put(RG_SHOULDER_L, tmpV1);
+      this.armR.getWorldPosition(tmpV1);
+      put(RG_SHOULDER_R, tmpV1);
 
-    this.foreL.getWorldPosition(tmpV1);
-    put(RG_ELBOW_L, tmpV1);
-    this.foreR.getWorldPosition(tmpV1);
-    put(RG_ELBOW_R, tmpV1);
+      this.foreL.getWorldPosition(tmpV1);
+      put(RG_ELBOW_L, tmpV1);
+      this.foreR.getWorldPosition(tmpV1);
+      put(RG_ELBOW_R, tmpV1);
 
-    this.foreL.getWorldQuaternion(tmpQ1);
-    this.foreL.getWorldPosition(tmpV1);
-    tmpV2.set(0, -FORE_LEN, 0).applyQuaternion(tmpQ1);
-    put(RG_HAND_L, tmpV3.copy(tmpV1).add(tmpV2));
+      this.foreL.getWorldQuaternion(tmpQ1);
+      this.foreL.getWorldPosition(tmpV1);
+      tmpV2.set(0, -FORE_LEN, 0).applyQuaternion(tmpQ1);
+      put(RG_HAND_L, tmpV3.copy(tmpV1).add(tmpV2));
 
-    this.foreR.getWorldQuaternion(tmpQ1);
-    this.foreR.getWorldPosition(tmpV1);
-    tmpV2.set(0, -FORE_LEN, 0).applyQuaternion(tmpQ1);
-    put(RG_HAND_R, tmpV3.copy(tmpV1).add(tmpV2));
+      this.foreR.getWorldQuaternion(tmpQ1);
+      this.foreR.getWorldPosition(tmpV1);
+      tmpV2.set(0, -FORE_LEN, 0).applyQuaternion(tmpQ1);
+      put(RG_HAND_R, tmpV3.copy(tmpV1).add(tmpV2));
 
-    this.thighL.getWorldPosition(tmpV1);
-    put(RG_HIP_L, tmpV1);
-    this.thighR.getWorldPosition(tmpV1);
-    put(RG_HIP_R, tmpV1);
+      this.thighL.getWorldPosition(tmpV1);
+      put(RG_HIP_L, tmpV1);
+      this.thighR.getWorldPosition(tmpV1);
+      put(RG_HIP_R, tmpV1);
 
-    this.shinL.getWorldPosition(tmpV1);
-    put(RG_KNEE_L, tmpV1);
-    this.shinR.getWorldPosition(tmpV1);
-    put(RG_KNEE_R, tmpV1);
+      this.shinL.getWorldPosition(tmpV1);
+      put(RG_KNEE_L, tmpV1);
+      this.shinR.getWorldPosition(tmpV1);
+      put(RG_KNEE_R, tmpV1);
 
-    this.footL.getWorldPosition(tmpV1);
-    put(RG_FOOT_L, tmpV1);
-    this.footR.getWorldPosition(tmpV1);
-    put(RG_FOOT_R, tmpV1);
+      this.footL.getWorldPosition(tmpV1);
+      put(RG_FOOT_L, tmpV1);
+      this.footR.getWorldPosition(tmpV1);
+      put(RG_FOOT_R, tmpV1);
+    }
 
     const initFwdX = -Math.sin(p.yaw);
     const initFwdZ = -Math.cos(p.yaw);
@@ -2287,6 +2395,10 @@ export class BotModel {
     this.footR.position.set(0, -SHIN_LEN, 0);
     this.footL.rotation.set(-0.24, -0.18, 0.08);
     this.footR.rotation.set(-0.24, 0.18, -0.08);
+
+    if (this.skinned) {
+      this.skinned.applyFromRagdoll(this.rag, gx, gz);
+    }
   }
 
   /**
@@ -2373,9 +2485,11 @@ export class BotModel {
     this.shadow.position.set(0, 0.012, 0);
     this.shadow.scale.set(1, 1, 1);
     this.shadow.visible = true;
+    this.skinned?.resetToBind();
   }
 
   dispose(): void {
+    this.disposed = true;
     this.flashMat.dispose();
     this.group.removeFromParent();
     this.group.clear();
@@ -2390,6 +2504,8 @@ const tmpV2 = new THREE.Vector3();
 const tmpV3 = new THREE.Vector3();
 const tmpQ1 = new THREE.Quaternion();
 
+const vGripRWorld = new THREE.Vector3();
+const vGripLWorld = new THREE.Vector3();
 const vIkGripR = new THREE.Vector3();
 const vIkGripL = new THREE.Vector3();
 const vIkTo = new THREE.Vector3();
@@ -2454,5 +2570,6 @@ export function disposeBotMaterials(): void {
   flashGeo?.dispose();
   flashGeo = null;
   disposeBotTextures();
+  disposeSkinnedBots();
   void RG_RAD;
 }

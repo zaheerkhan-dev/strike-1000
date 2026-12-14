@@ -445,7 +445,7 @@ export function Lobby({
               </div>
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                 {[
-                  ['FOOTPRINT', '36 × 32 m'],
+                  ['FOOTPRINT', '36 × 36.4 m'],
                   ['CEILING', '3.20 m'],
                   ['PILLARS', '4 + 2 flank'],
                   ['BRICK COVER', '4 × 1.20 m'],
@@ -510,8 +510,8 @@ export function Lobby({
                       </div>
                       <div className="font-mono-t text-right text-[9px] text-[var(--orunk-accent)]">
                         {w.zoomFovs.length > 1
-                          ? `${w.zoomFovs.map((z) => `${Math.round(75 / z)}×`).join(' / ')}`
-                          : `${Math.round(75 / w.zoomFovs[0])}× ZOOM`}
+                          ? `${w.zoomFovs.map((z) => `${Math.round(75 / z)}×`).join(' / ')} SCOPE`
+                          : `${(75 / w.zoomFovs[0]).toFixed(1)}× ADS`}
                       </div>
                     </div>
                   );
@@ -545,7 +545,7 @@ export function Lobby({
 
         <div className="mt-6 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--orunk-border)] pt-3">
           <span className="hud-caption">
-            SHEET BP-01 · 1200 HU × 1080 HU · CEILING 2.80 m SECTION A-A
+            SHEET BP-01 · 36.0 × 36.4 m · CEILING 3.20 m SECTION A-A
           </span>
           <span className="hud-caption">
             PROCEDURAL GEOMETRY · PROCEDURAL TEXTURES · PROCEDURAL AUDIO

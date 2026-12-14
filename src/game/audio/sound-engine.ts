@@ -1,8 +1,9 @@
 /**
  * Procedural WebAudio synth — no samples, no external files.
  * AK punch, M4 crack (+ suppressed thwip), MP5 snap, Deagle pop,
- * AWP thunder + bolt cycle, reload clicks, stone footsteps,
- * headshot dink, hit tick, zoom click, subterranean torch crackle.
+ * AWP thunder + bolt cycle, reload clicks, stone footsteps, landing thud,
+ * headshot dink, kill chime, hurt thud, weapon draw, round horn,
+ * plus stereo-panned distance-attenuated spatial voices for enemy audio.
  */
 export class SoundEngine {
   private ctx: AudioContext | null = null;
@@ -51,6 +52,18 @@ export class SoundEngine {
   }
 
   /* ------------------------------------------------------------- voices */
+  private connectOut(node: AudioNode, pan = 0): void {
+    const ctx = this.ctx;
+    if (!ctx || !this.master) return;
+    if (Math.abs(pan) > 0.02 && typeof ctx.createStereoPanner === 'function') {
+      const p = ctx.createStereoPanner();
+      p.pan.value = Math.max(-1, Math.min(1, pan));
+      node.connect(p).connect(this.master);
+    } else {
+      node.connect(this.master);
+    }
+  }
+
   private noiseVoice(
     dur: number,
     freq: number,
@@ -58,22 +71,24 @@ export class SoundEngine {
     gain: number,
     type: BiquadFilterType = 'bandpass',
     rate = 1,
+    pan = 0,
   ): void {
     const ctx = this.ctx;
-    if (!ctx || !this.master || !this.noise) return;
+    if (!ctx || !this.master || !this.noise || gain <= 0.0005) return;
     const src = ctx.createBufferSource();
     src.buffer = this.noise;
     src.playbackRate.value = rate;
     const filter = ctx.createBiquadFilter();
     filter.type = type;
-    filter.frequency.value = freq;
+    filter.frequency.value = Math.max(80, Math.min(14000, freq));
     filter.Q.value = q;
     const g = ctx.createGain();
     const now = ctx.currentTime;
     g.gain.setValueAtTime(0.0001, now);
     g.gain.exponentialRampToValueAtTime(Math.max(0.0002, gain), now + 0.004);
     g.gain.exponentialRampToValueAtTime(0.0001, now + dur);
-    src.connect(filter).connect(g).connect(this.master);
+    src.connect(filter).connect(g);
+    this.connectOut(g, pan);
     src.start(now, Math.random() * 1.5, dur + 0.05);
     src.stop(now + dur + 0.06);
   }
@@ -85,9 +100,10 @@ export class SoundEngine {
     gain: number,
     type: OscillatorType = 'sine',
     delay = 0,
+    pan = 0,
   ): void {
     const ctx = this.ctx;
-    if (!ctx || !this.master) return;
+    if (!ctx || !this.master || gain <= 0.0005) return;
     const osc = ctx.createOscillator();
     osc.type = type;
     const g = ctx.createGain();
@@ -97,46 +113,66 @@ export class SoundEngine {
     g.gain.setValueAtTime(0.0001, now);
     g.gain.exponentialRampToValueAtTime(Math.max(0.0002, gain), now + 0.006);
     g.gain.exponentialRampToValueAtTime(0.0001, now + dur);
-    osc.connect(g).connect(this.master);
+    osc.connect(g);
+    this.connectOut(g, pan);
     osc.start(now);
     osc.stop(now + dur + 0.03);
   }
 
+  /** Smooth inverse-distance rolloff with subtle high-frequency air absorption. */
+  private atten(dist: number, refDist: number, maxDist: number): number {
+    if (dist >= maxDist) return 0;
+    const raw = 1 / (1 + Math.pow(Math.max(0, dist) / refDist, 1.35));
+    const edge = Math.max(0, 1 - Math.pow(dist / maxDist, 3));
+    return raw * edge;
+  }
+
   /* ------------------------------------------------------------- weapons */
-  shot(weapon: number, silenced = false): void {
-    if (!this.ctx) return;
+  shot(weapon: number, silenced = false, gainScale = 1, pan = 0, freqScale = 1): void {
+    if (!this.ctx || gainScale <= 0.01) return;
+    const g = gainScale;
+    const f = freqScale;
     switch (weapon) {
       case 1: // AK — hard punch + bright crack
-        this.noiseVoice(0.16, 1500, 0.8, 0.55, 'bandpass', 1);
-        this.noiseVoice(0.1, 420, 0.6, 0.5, 'lowpass', 1);
-        this.tone(150, 55, 0.13, 0.42, 'triangle');
+        this.noiseVoice(0.16, 1500 * f, 0.8, 0.55 * g, 'bandpass', 1, pan);
+        this.noiseVoice(0.1, 420 * f, 0.6, 0.5 * g, 'lowpass', 1, pan);
+        this.tone(150, 55, 0.13, 0.42 * g, 'triangle', 0, pan);
         break;
       case 2: // M4 — sharper, tighter
         if (silenced) {
-          this.noiseVoice(0.075, 950, 2.4, 0.2, 'bandpass', 0.8);
-          this.tone(230, 120, 0.05, 0.1, 'sine');
+          this.noiseVoice(0.075, 950 * f, 2.4, 0.2 * g, 'bandpass', 0.8, pan);
+          this.tone(230, 120, 0.05, 0.1 * g, 'sine', 0, pan);
         } else {
-          this.noiseVoice(0.12, 2100, 0.9, 0.45, 'bandpass', 1.05);
-          this.tone(190, 70, 0.09, 0.3, 'triangle');
+          this.noiseVoice(0.12, 2100 * f, 0.9, 0.45 * g, 'bandpass', 1.05, pan);
+          this.tone(190, 70, 0.09, 0.3 * g, 'triangle', 0, pan);
         }
         break;
       case 3: // MP5 — snappy
-        this.noiseVoice(0.075, 2400, 1.2, 0.32, 'bandpass', 1.15);
-        this.tone(260, 110, 0.06, 0.2, 'square');
+        this.noiseVoice(0.075, 2400 * f, 1.2, 0.32 * g, 'bandpass', 1.15, pan);
+        this.tone(260, 110, 0.06, 0.2 * g, 'square', 0, pan);
         break;
       case 4: // Deagle — sharp pop
-        this.noiseVoice(0.18, 1200, 0.7, 0.5, 'bandpass', 0.95);
-        this.tone(120, 45, 0.16, 0.45, 'sawtooth');
+        this.noiseVoice(0.18, 1200 * f, 0.7, 0.5 * g, 'bandpass', 0.95, pan);
+        this.tone(120, 45, 0.16, 0.45 * g, 'sawtooth', 0, pan);
         break;
       case 5: // AWP — thunder
-        this.noiseVoice(0.42, 700, 0.5, 0.7, 'lowpass', 0.9);
-        this.noiseVoice(0.2, 2600, 0.9, 0.45, 'bandpass', 0.85);
-        this.tone(90, 32, 0.36, 0.55, 'triangle');
-        this.tone(58, 26, 0.5, 0.35, 'sine', 0.02);
+        this.noiseVoice(0.42, 700 * f, 0.5, 0.7 * g, 'lowpass', 0.9, pan);
+        this.noiseVoice(0.2, 2600 * f, 0.9, 0.45 * g, 'bandpass', 0.85, pan);
+        this.tone(90, 32, 0.36, 0.55 * g, 'triangle', 0, pan);
+        this.tone(58, 26, 0.5, 0.35 * g, 'sine', 0.02, pan);
         break;
       default:
-        this.noiseVoice(0.12, 1600, 1, 0.4);
+        this.noiseVoice(0.12, 1600 * f, 1, 0.4 * g, 'bandpass', 1, pan);
     }
+  }
+
+  /** Spatialized gunshot from another combatant (distance rolloff + stereo pan + air dulling). */
+  shotAt(weapon: number, silenced: boolean, dist: number, pan: number): void {
+    const maxDist = weapon === 5 ? 48 : silenced ? 22 : 38;
+    const gain = this.atten(dist, weapon === 5 ? 11 : 7.5, maxDist) * 0.78;
+    if (gain <= 0.015) return;
+    const freqScale = Math.max(0.48, 1 - (dist / maxDist) * 0.45);
+    this.shot(weapon, silenced, gain, pan, freqScale);
   }
 
   bolt(): void {
@@ -151,6 +187,11 @@ export class SoundEngine {
     this.tone(220, 120, 0.06, 0.1, 'square', 0.22);
     this.noiseVoice(0.06, 1200, 2, 0.18, 'bandpass', 0.9);
     this.tone(340, 160, 0.05, 0.12, 'square', 0.5);
+  }
+
+  weaponDraw(): void {
+    this.noiseVoice(0.045, 2200, 2.4, 0.1, 'bandpass', 1.15);
+    this.tone(260, 410, 0.045, 0.055, 'triangle', 0.02);
   }
 
   empty(): void {
@@ -173,18 +214,61 @@ export class SoundEngine {
     this.noiseVoice(0.05, 4200, 6, 0.14, 'bandpass', 1.3);
   }
 
-  footstep(): void {
-    this.noiseVoice(0.055, 320 + Math.random() * 140, 1.1, 0.1, 'lowpass', 0.85);
-    this.noiseVoice(0.03, 1400, 2, 0.04, 'bandpass', 1);
+  killConfirm(headshot: boolean): void {
+    if (headshot) {
+      this.tone(1480, 1980, 0.08, 0.1, 'triangle', 0.03);
+      this.tone(2220, 2640, 0.11, 0.08, 'sine', 0.07);
+    } else {
+      this.tone(980, 1320, 0.075, 0.085, 'triangle', 0.025);
+    }
+  }
+
+  hurt(): void {
+    this.tone(145, 62, 0.11, 0.22, 'triangle');
+    this.noiseVoice(0.07, 620, 1.0, 0.16, 'lowpass', 0.9);
+  }
+
+  footstep(gainScale = 1, pan = 0): void {
+    if (gainScale <= 0.01) return;
+    this.noiseVoice(0.055, 320 + Math.random() * 140, 1.1, 0.11 * gainScale, 'lowpass', 0.85, pan);
+    this.noiseVoice(0.03, 1400, 2, 0.045 * gainScale, 'bandpass', 1, pan);
+  }
+
+  footstepAt(dist: number, pan: number): void {
+    const gain = this.atten(dist, 4.5, 18) * 1.15;
+    if (gain <= 0.02) return;
+    this.footstep(gain, pan);
+  }
+
+  land(intensity: number): void {
+    const g = Math.max(0.2, Math.min(1, intensity));
+    this.tone(95, 42, 0.12, 0.18 * g, 'triangle');
+    this.noiseVoice(0.08, 280, 0.9, 0.16 * g, 'lowpass', 0.8);
   }
 
   crackle(): void {
     this.noiseVoice(0.02 + Math.random() * 0.03, 2600 + Math.random() * 2400, 3, 0.02, 'bandpass', 1.4);
   }
 
-  death(): void {
-    this.tone(180, 60, 0.4, 0.16, 'triangle');
-    this.noiseVoice(0.3, 500, 0.8, 0.14, 'lowpass', 0.9);
+  death(gainScale = 1, pan = 0): void {
+    if (gainScale <= 0.015) return;
+    this.tone(180, 60, 0.4, 0.16 * gainScale, 'triangle', 0, pan);
+    this.noiseVoice(0.3, 500, 0.8, 0.14 * gainScale, 'lowpass', 0.9, pan);
+  }
+
+  deathAt(dist: number, pan: number): void {
+    const gain = this.atten(dist, 6.5, 28) * 0.85;
+    this.death(gain, pan);
+  }
+
+  roundBell(won: boolean): void {
+    if (won) {
+      this.tone(520, 660, 0.18, 0.11, 'triangle', 0);
+      this.tone(660, 880, 0.24, 0.1, 'triangle', 0.12);
+    } else {
+      this.tone(420, 310, 0.24, 0.11, 'triangle', 0);
+      this.tone(310, 220, 0.3, 0.1, 'triangle', 0.14);
+    }
   }
 
   /* ------------------------------------------------------------ ambience */

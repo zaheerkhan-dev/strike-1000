@@ -47,9 +47,11 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
   }, []);
 
   const gap = Math.max(4, Math.min(46, 4 + snap.spread * 620));
-  const scoped = snap.scoped > 0;
+  const sniperScoped = snap.weapon === 5 && snap.scoped > 0;
+  const rifleAds = snap.weapon !== 5 && snap.scoped > 0;
   const lowHp = snap.health <= 35;
   const radarSize = compact ? 96 : 156;
+  const isFfa = snap.mode === 'FFA';
 
   /* Round clock. LIVE counts down; the break shows the next round starting;
      a finished match shows neither. */
@@ -105,7 +107,7 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
         className="overflow-hidden border border-[rgba(249,115,22,0.18)]"
         style={{ width: radarSize, height: radarSize }}
       >
-        <Radar blips={snap.radar} />
+        <Radar blips={snap.radar} ffa={isFfa} />
       </div>
       {compact && (
         <div className="mt-1 flex items-center justify-between px-0.5">
@@ -153,6 +155,7 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
           <div className="flex items-center gap-2">
             <span className="hud-caption">{snap.weaponName}</span>
             {snap.silenced && <span className="hud-caption text-[var(--orunk-accent)]">SUPP</span>}
+            {rifleAds && <span className="hud-caption text-[#cfe6fa]">ADS</span>}
             {snap.boltProgress > 0 && <span className="hud-caption text-[#ffd08a]">BOLT</span>}
           </div>
           <div className="flex items-baseline gap-1">
@@ -171,23 +174,27 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
         </div>
         {!compact && (
           <div className="mb-1 flex flex-col gap-0.5">
-            {WEAPON_KEYS.map((id) => (
-              <div
-                key={id}
-                className="flex items-center gap-1"
-                style={{ opacity: snap.weapon === id ? 1 : 0.35 }}
-              >
-                <span className="hud-caption w-2 text-[8px]">{id}</span>
-                <span
-                  className="text-[9px]"
-                  style={{
-                    color: snap.weapon === id ? 'var(--orunk-accent)' : 'var(--orunk-muted)',
-                  }}
+            {WEAPON_KEYS.map((id) => {
+              const unlocked = snap.unlockedWeapons.includes(id);
+              return (
+                <div
+                  key={id}
+                  className="flex items-center gap-1"
+                  style={{ opacity: snap.weapon === id ? 1 : unlocked ? 0.42 : 0.16 }}
                 >
-                  {WEAPONS[id].short}
-                </span>
-              </div>
-            ))}
+                  <span className="hud-caption w-2 text-[8px]">{id}</span>
+                  <span
+                    className="text-[9px]"
+                    style={{
+                      color: snap.weapon === id ? 'var(--orunk-accent)' : 'var(--orunk-muted)',
+                      textDecoration: unlocked ? 'none' : 'line-through',
+                    }}
+                  >
+                    {WEAPONS[id].short}
+                  </span>
+                </div>
+              );
+            })}
           </div>
         )}
       </div>
@@ -244,12 +251,12 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
     <div className="hud-plate flex items-stretch">
       <div
         className={`flex flex-col items-center justify-center bg-[rgba(91,155,213,0.14)] ${
-          compact ? 'w-10 px-1.5 py-1' : 'w-16 px-3 py-1.5'
+          compact ? 'w-12 px-1.5 py-1' : 'w-20 px-3 py-1.5'
         }`}
       >
-        <span className="hud-caption text-[#8fc0e8]">CT</span>
+        <span className="hud-caption text-[#8fc0e8]">{isFfa ? 'YOU' : 'CT'}</span>
         <span className={`hud-value font-bold text-[#cfe6fa] ${compact ? 'text-base' : 'text-2xl'}`}>
-          {snap.scoreCT}
+          {isFfa ? snap.playerKills : snap.scoreCT}
         </span>
       </div>
       <div
@@ -270,12 +277,14 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
       </div>
       <div
         className={`flex flex-col items-center justify-center bg-[rgba(224,103,74,0.14)] ${
-          compact ? 'w-10 px-1.5 py-1' : 'w-16 px-3 py-1.5'
+          compact ? 'w-12 px-1.5 py-1' : 'w-20 px-3 py-1.5'
         }`}
       >
-        <span className="hud-caption text-[#e8a08f]">T</span>
+        <span className="hud-caption max-w-full truncate text-[#e8a08f]">
+          {isFfa ? 'LEAD' : 'T'}
+        </span>
         <span className={`hud-value font-bold text-[#f7d0c6] ${compact ? 'text-base' : 'text-2xl'}`}>
-          {snap.scoreT}
+          {isFfa ? snap.leaderKills : snap.scoreT}
         </span>
       </div>
     </div>
@@ -284,12 +293,14 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
   return (
     <div className="hud-layer">
       {/* -------------------------------------------------- damage vignette */}
-      {lowHp && snap.alive && (
+      {(lowHp || snap.hurtFlash > 0) && snap.alive && (
         <div
           className="absolute inset-0"
           style={{
-            background:
-              'radial-gradient(circle at 50% 50%, transparent 45%, rgba(150,20,10,0.45) 100%)',
+            background: `radial-gradient(circle at 50% 50%, transparent ${snap.hurtFlash > 0 ? '38%' : '45%'}, rgba(175,24,12,${Math.min(
+              0.68,
+              (lowHp ? 0.42 : 0) + snap.hurtFlash * 1.15,
+            ).toFixed(2)}) 100%)`,
           }}
         />
       )}
@@ -316,8 +327,8 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
         </svg>
       )}
 
-      {/* ------------------------------------------------------------- scope */}
-      {scoped && snap.alive && (
+      {/* ------------------------------------------------------------- scope (AWP ONLY) */}
+      {sniperScoped && snap.alive && (
         <div className="absolute inset-0">
           <div className="scope-mask" />
           <div className="absolute left-1/2 top-1/2 h-px w-[72vmin] -translate-x-1/2 -translate-y-1/2 bg-[rgba(10,10,10,0.85)]" />
@@ -340,14 +351,14 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
           ))}
           <div className="absolute bottom-[calc(50%+38vmin)] left-1/2 -translate-x-1/2">
             <span className="hud-caption text-[#e8dcc6]">
-              {snap.scoped === 1 ? '4× ZOOM' : '9× ZOOM'}
+              {snap.scoped === 1 ? '3× ZOOM' : '8× ZOOM'}
             </span>
           </div>
         </div>
       )}
 
       {/* --------------------------------------------------------- crosshair */}
-      {!scoped && snap.alive && (
+      {!sniperScoped && snap.alive && (
         <div className="absolute left-1/2 top-1/2 h-0 w-0">
           <div className="crosshair-line" style={{ width: 2, height: 9, left: -1, top: -gap - 9 }} />
           <div className="crosshair-line" style={{ width: 2, height: 9, left: -1, top: gap }} />
@@ -357,6 +368,21 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
             className="absolute rounded-full bg-[rgba(255,244,226,0.85)]"
             style={{ width: 2, height: 2, left: -1, top: -1 }}
           />
+        </div>
+      )}
+
+      {/* ------------------------------------------------------- kill confirm */}
+      {snap.killConfirm > 0 && snap.alive && (
+        <div
+          className="absolute left-1/2 top-[calc(50%+26px)] -translate-x-1/2"
+          style={{ opacity: Math.min(1, snap.killConfirm * 3.5) }}
+        >
+          <span
+            className="hud-caption tracking-[0.22em]"
+            style={{ color: snap.headshot > 0 ? '#ff6b4a' : 'var(--orunk-accent)' }}
+          >
+            {snap.headshot > 0 ? 'HEADSHOT +1' : 'ELIMINATION +1'}
+          </span>
         </div>
       )}
 
@@ -439,6 +465,20 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
         {scoreBlock}
       </div>
 
+      {/* ------------------------------------------------------- round banner */}
+      {snap.roundState === 'ROUND_OVER' && snap.roundBanner && (
+        <div className="absolute left-1/2 top-[22%] -translate-x-1/2">
+          <div className="hud-plate border border-[var(--orunk-accent)] px-5 py-2.5 text-center">
+            <div className="hud-caption text-[var(--orunk-accent)]">
+              NEXT ROUND IN {Math.max(1, Math.ceil(snap.roundOverIn))}
+            </div>
+            <div className="font-heading mt-0.5 whitespace-nowrap text-lg tracking-[0.18em] text-[var(--orunk-fg)] sm:text-2xl">
+              {snap.roundBanner}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* ----------------------------------------------------------- dead UI */}
       {!snap.alive && (
         <div className="absolute inset-0 flex flex-col items-center justify-center bg-[rgba(8,6,5,0.45)]">
@@ -464,7 +504,9 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
                 $1000$ — SCOREBOARD
               </span>
               <span className="hud-caption">
-                CT {snap.scoreCT} · T {snap.scoreT} · ROUND {snap.round}
+                {isFfa
+                  ? `FFA · YOU ${snap.playerKills} · LEAD ${snap.leaderName} (${snap.leaderKills}) · ROUND ${snap.round}`
+                  : `CT ${snap.scoreCT} · T ${snap.scoreT} · ROUND ${snap.round}`}
               </span>
             </div>
             <table className="w-full text-left text-[12px]">

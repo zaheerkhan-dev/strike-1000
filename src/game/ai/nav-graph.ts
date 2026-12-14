@@ -1,17 +1,13 @@
 /**
  * $1000$ waypoint graph + A* (binary heap, pre-allocated scratch).
  *
- * The authored node table is only as good as its edges, and nothing ever
- * checked that an edge was walkable. Several of them ran straight through
- * solid geometry — most visibly the north cross-pass (5) → west lane (11)
- * edge, which cut through the 1.20 m red brick barrier at z ≈ -11.15. Bots
- * following it walked into the wall and never arrived.
- *
  * `pruneBlockedEdges()` validates every edge against the map once at load and
- * drops the ones that cross a solid — but only while the graph stays fully
- * connected without them, so pathfinding can never be stranded.
+ * drops any that cross a solid — while preserving full connectivity so bots
+ * can never be stranded. `nearestNode()` prefers nodes reachable by a clear
+ * straight walk from the caller's position so bots next to a brick barrier or
+ * pillar never pick a node on the opposite side of the wall.
  */
-import { BOT_RADIUS } from '../constants';
+import { BOT_EYE_CROUCH, BOT_RADIUS } from '../constants';
 import { SOLIDS, WAYPOINTS } from '../map/map-1000';
 import type { Waypoint } from '../types';
 
@@ -62,17 +58,188 @@ function heapPop(): number {
 
 const dist = (a: Waypoint, b: Waypoint): number => Math.hypot(a.x - b.x, a.z - b.z);
 
+/* ------------------------------------------------------- edge validation */
+
+/**
+ * Clearance an edge needs from geometry to count as walkable.
+ */
+const EDGE_CLEARANCE = BOT_RADIUS * 0.65;
+
+/**
+ * Ignore a short cap on each end before testing so nodes placed cleanly near
+ * cover are still reachable without rejecting grazing approach lines.
+ */
+const EDGE_ENDPOINT_TRIM = 0.28;
+
+/** Solids shorter than this are curbs; a walking body is not blocked by them. */
+const BLOCKING_HEIGHT = 0.5;
+
+/**
+ * 2D Liang–Barsky segment/AABB overlap. Returns true when the segment enters
+ * the box.
+ */
+function segmentHitsBox(
+  x1: number,
+  z1: number,
+  x2: number,
+  z2: number,
+  minX: number,
+  maxX: number,
+  minZ: number,
+  maxZ: number,
+): boolean {
+  const dx = x2 - x1;
+  const dz = z2 - z1;
+  let t0 = 0;
+  let t1 = 1;
+
+  if (Math.abs(dx) < 1e-9) {
+    if (x1 < minX || x1 > maxX) return false;
+  } else {
+    let a = (minX - x1) / dx;
+    let b = (maxX - x1) / dx;
+    if (a > b) {
+      const t = a;
+      a = b;
+      b = t;
+    }
+    if (a > t0) t0 = a;
+    if (b < t1) t1 = b;
+    if (t0 > t1) return false;
+  }
+
+  if (Math.abs(dz) < 1e-9) {
+    if (z1 < minZ || z1 > maxZ) return false;
+  } else {
+    let a = (minZ - z1) / dz;
+    let b = (maxZ - z1) / dz;
+    if (a > b) {
+      const t = a;
+      a = b;
+      b = t;
+    }
+    if (a > t0) t0 = a;
+    if (b < t1) t1 = b;
+    if (t0 > t1) return false;
+  }
+
+  return true;
+}
+
+/** True when walking the straight line between two points would cross a solid. */
+export function edgeBlocked(
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number,
+  clearance = EDGE_CLEARANCE,
+): boolean {
+  const dx = bx - ax;
+  const dz = bz - az;
+  const len = Math.hypot(dx, dz);
+  if (len < 1e-6) return false;
+
+  const trim = Math.min(EDGE_ENDPOINT_TRIM, len * 0.45);
+  const ux = dx / len;
+  const uz = dz / len;
+  const x1 = ax + ux * trim;
+  const z1 = az + uz * trim;
+  const x2 = bx - ux * trim;
+  const z2 = bz - uz * trim;
+
+  for (let i = 0; i < SOLIDS.length; i++) {
+    const s = SOLIDS[i];
+    if (s.maxY - s.minY <= BLOCKING_HEIGHT) continue;
+    if (
+      segmentHitsBox(
+        x1,
+        z1,
+        x2,
+        z2,
+        s.minX - clearance,
+        s.maxX + clearance,
+        s.minZ - clearance,
+        s.maxZ + clearance,
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** True when a straight walk between two points is unobstructed. */
+export function lineWalkable(ax: number, az: number, bx: number, bz: number): boolean {
+  return !edgeBlocked(ax, az, bx, bz, BOT_RADIUS * 0.6);
+}
+
+/** True when a solid of at least crouch eye height stands between (ax, az) and (bx, bz). */
+export function isShieldedAtCrouch(ax: number, az: number, bx: number, bz: number): boolean {
+  for (let i = 0; i < SOLIDS.length; i++) {
+    const s = SOLIDS[i];
+    if (s.maxY < BOT_EYE_CROUCH) continue;
+    if (segmentHitsBox(ax, az, bx, bz, s.minX, s.maxX, s.minZ, s.maxZ)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Closest waypoint to (x, z), preferring nodes that have an unobstructed
+ * straight-line approach so bots next to cover never pick a node across a wall.
+ */
 export function nearestNode(x: number, z: number): number {
-  let best = 0;
-  let bestD = Infinity;
+  let bestClear = -1;
+  let bestClearD = Infinity;
+  let bestAny = 0;
+  let bestAnyD = Infinity;
   for (let i = 0; i < N; i++) {
-    const d = (WAYPOINTS[i].x - x) ** 2 + (WAYPOINTS[i].z - z) ** 2;
-    if (d < bestD) {
-      bestD = d;
+    const wp = WAYPOINTS[i];
+    const d = (wp.x - x) ** 2 + (wp.z - z) ** 2;
+    if (d < bestAnyD) {
+      bestAnyD = d;
+      bestAny = i;
+    }
+    if (d < bestClearD && !edgeBlocked(x, z, wp.x, wp.z, BOT_RADIUS * 0.5)) {
+      bestClearD = d;
+      bestClear = i;
+    }
+  }
+  return bestClear >= 0 ? bestClear : bestAny;
+}
+
+/**
+ * Choose the best tactical cover node relative to the bot's position and a
+ * threat position. Strongly prefers nodes shielded at crouch height by a solid
+ * (typically a 1.20 m brick wall) and close enough to reach quickly.
+ */
+export function bestCoverNode(
+  x: number,
+  z: number,
+  threatX: number,
+  threatZ: number,
+  hasThreat: boolean,
+): number {
+  let best = -1;
+  let bestScore = Infinity;
+  for (let i = 0; i < N; i++) {
+    const wp = WAYPOINTS[i];
+    if (!wp.cover) continue;
+    const dSelf = Math.hypot(wp.x - x, wp.z - z);
+    let score = dSelf + Math.random() * 1.4;
+    if (hasThreat) {
+      const shielded = isShieldedAtCrouch(wp.x, wp.z, threatX, threatZ);
+      const dThreat = Math.hypot(wp.x - threatX, wp.z - threatZ);
+      if (shielded) score -= 9.5;
+      if (dThreat < 3.5) score += 6.0;
+    }
+    if (score < bestScore) {
+      bestScore = score;
       best = i;
     }
   }
-  return best;
+  return best >= 0 ? best : nearestNode(x, z);
 }
 
 /** A* — fills `out` with the node chain (start … goal). Returns false if unreachable. */
@@ -134,107 +301,6 @@ export function randomNode(filter?: (w: Waypoint) => boolean): number {
   return Math.floor(Math.random() * N);
 }
 
-/* ------------------------------------------------------- edge validation */
-
-/**
- * Clearance an edge needs from geometry to count as walkable.
- *
- * Deliberately *smaller* than the bot radius: a body can slide along a wall it
- * grazes, and rejecting every graze would sever the legitimate corridor edges
- * that run close to cover. What must be rejected is an edge that passes
- * through a wall.
- */
-const EDGE_CLEARANCE = BOT_RADIUS * 0.55;
-
-/**
- * Ignore this much of each end before testing. Waypoints legitimately sit
- * close to cover — the crouch nodes are 0.30 m from a brick face — so testing
- * from the exact endpoint would reject every edge touching them.
- */
-const EDGE_ENDPOINT_TRIM = 0.5;
-
-/** Solids shorter than this are curbs; a walking body is not blocked by them. */
-const BLOCKING_HEIGHT = 0.5;
-
-/**
- * 2D Liang–Barsky segment/AABB overlap. Returns true when the segment enters
- * the box, which is the exact test the edge validator needs — cheaper and
- * more precise than sampling the line.
- */
-function segmentHitsBox(
-  x1: number,
-  z1: number,
-  x2: number,
-  z2: number,
-  minX: number,
-  maxX: number,
-  minZ: number,
-  maxZ: number,
-): boolean {
-  const dx = x2 - x1;
-  const dz = z2 - z1;
-  let t0 = 0;
-  let t1 = 1;
-
-  if (Math.abs(dx) < 1e-9) {
-    if (x1 < minX || x1 > maxX) return false;
-  } else {
-    let a = (minX - x1) / dx;
-    let b = (maxX - x1) / dx;
-    if (a > b) {
-      const t = a;
-      a = b;
-      b = t;
-    }
-    if (a > t0) t0 = a;
-    if (b < t1) t1 = b;
-    if (t0 > t1) return false;
-  }
-
-  if (Math.abs(dz) < 1e-9) {
-    if (z1 < minZ || z1 > maxZ) return false;
-  } else {
-    let a = (minZ - z1) / dz;
-    let b = (maxZ - z1) / dz;
-    if (a > b) {
-      const t = a;
-      a = b;
-      b = t;
-    }
-    if (a > t0) t0 = a;
-    if (b < t1) t1 = b;
-    if (t0 > t1) return false;
-  }
-
-  return true;
-}
-
-/** True when walking the straight line between two nodes would cross a solid. */
-function edgeBlocked(ax: number, az: number, bx: number, bz: number): boolean {
-  const dx = bx - ax;
-  const dz = bz - az;
-  const len = Math.hypot(dx, dz);
-  if (len < 1e-6) return false;
-
-  const trim = Math.min(EDGE_ENDPOINT_TRIM, len * 0.45);
-  const ux = dx / len;
-  const uz = dz / len;
-  const x1 = ax + ux * trim;
-  const z1 = az + uz * trim;
-  const x2 = bx - ux * trim;
-  const z2 = bz - uz * trim;
-  const r = EDGE_CLEARANCE;
-
-  for (let i = 0; i < SOLIDS.length; i++) {
-    const s = SOLIDS[i];
-    if (s.maxY - s.minY <= BLOCKING_HEIGHT) continue;
-    if (segmentHitsBox(x1, z1, x2, z2, s.minX - r, s.maxX + r, s.minZ - r, s.maxZ + r)) {
-      return true;
-    }
-  }
-  return false;
-}
-
 /* scratch for the connectivity guard */
 const seen = new Uint8Array(N);
 const bfsQueue = new Int32Array(N);
@@ -262,16 +328,13 @@ function componentSize(from: number): number {
 /**
  * Drop every edge that crosses geometry. Each candidate is unlinked first and
  * restored if that would disconnect the graph, so a bad edge can never turn
- * into an unreachable region — the failure mode that makes bots stand still
- * for the rest of a match.
+ * into an unreachable region.
  */
 function pruneBlockedEdges(): void {
   for (let i = 0; i < N; i++) {
     const a = WAYPOINTS[i];
-    /* Walk backwards: `splice` shifts the tail we are iterating away from. */
     for (let e = a.edges.length - 1; e >= 0; e--) {
       const j = a.edges[e];
-      /* Symmetric adjacency means each pair appears twice; handle it once. */
       if (j <= i) continue;
       const b = WAYPOINTS[j];
       if (!edgeBlocked(a.x, a.z, b.x, b.z)) continue;

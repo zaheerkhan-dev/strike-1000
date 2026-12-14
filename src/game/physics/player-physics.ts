@@ -32,6 +32,8 @@ export interface PlayerBody {
   eye: number;
   crouchBlend: number;
   jumpCooldown: number;
+  /** Downward impact speed on the exact tick the player lands (0 otherwise). */
+  landedSpeed: number;
 }
 
 export function createBody(x: number, z: number): PlayerBody {
@@ -44,6 +46,7 @@ export function createBody(x: number, z: number): PlayerBody {
     eye: EYE_STAND,
     crouchBlend: 0,
     jumpCooldown: 0,
+    landedSpeed: 0,
   };
 }
 
@@ -107,6 +110,7 @@ function moveAxis(
 
 function verticalMove(body: PlayerBody, delta: number, solids: AABB[], r: number, h: number): void {
   const p = body.pos;
+  const prevY = p.y;
   p.y += delta;
   body.grounded = false;
 
@@ -121,7 +125,7 @@ function verticalMove(body: PlayerBody, delta: number, solids: AABB[], r: number
     p.y = CEILING_Y - h;
     if (body.vel.y > 0) body.vel.y = 0;
   }
-  // standing on brick / stone tops (only reachable while falling from a jump)
+  // standing on brick / stone tops (only when descending onto the top face, not side-snapping)
   if (delta <= 0) {
     for (let i = 0; i < solids.length; i++) {
       const b = solids[i];
@@ -131,8 +135,8 @@ function verticalMove(body: PlayerBody, delta: number, solids: AABB[], r: number
         p.x - r < b.maxX &&
         p.z + r > b.minZ &&
         p.z - r < b.maxZ &&
-        p.y < b.maxY &&
-        p.y > b.maxY - 0.45
+        prevY >= b.maxY - 0.1 &&
+        p.y <= b.maxY
       ) {
         p.y = b.maxY;
         if (body.vel.y < 0) body.vel.y = 0;
@@ -140,6 +144,18 @@ function verticalMove(body: PlayerBody, delta: number, solids: AABB[], r: number
       }
     }
   }
+}
+
+/** True if standing up to H_STAND at the current position fits cleanly beneath the ceiling and solids. */
+function canStand(body: PlayerBody, solids: AABB[]): boolean {
+  if (body.pos.y + H_STAND > CEILING_Y) return false;
+  for (let i = 0; i < solids.length; i++) {
+    const b = solids[i];
+    if (overlaps(body.pos.x, body.pos.y, body.pos.z, PLAYER_RADIUS, H_STAND, b)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /**
@@ -153,24 +169,30 @@ export function stepPlayer(
   dt: number,
 ): void {
   const v = body.vel;
+  const wasGrounded = body.grounded;
+  const preVy = v.y;
+  body.landedSpeed = 0;
 
   /* ------------------------------------------------ crouch posture blend */
-  body.crouching = input.crouch;
-  const targetBlend = input.crouch ? 1 : 0;
+  const wantCrouch = input.crouch || (body.crouchBlend > 0.05 && !canStand(body, solids));
+  body.crouching = wantCrouch;
+  const targetBlend = wantCrouch ? 1 : 0;
   body.crouchBlend += (targetBlend - body.crouchBlend) * (1 - Math.exp(-16 * dt));
   const h = H_STAND + (H_CROUCH - H_STAND) * body.crouchBlend;
   body.height = h;
   body.eye = EYE_STAND + (EYE_CROUCH - EYE_STAND) * body.crouchBlend;
 
   /* ------------------------------------------------------ wish speed */
-  const mult = input.crouch
+  const mult = wantCrouch
     ? CROUCH_SPEED_MULT
     : input.scoped
       ? SCOPE_SPEED_MULT
       : input.walk
         ? WALK_SPEED_MULT
         : 1.0;
-  let wishSpeed = input.maxSpeed * mult;
+  // Honor analog joystick / sprint-aid wishSpeed when provided; fall back to weapon maxSpeed.
+  const baseSpeed = input.wishSpeed > 0 ? input.wishSpeed : input.maxSpeed;
+  let wishSpeed = baseSpeed * mult;
   if (!body.grounded) wishSpeed = Math.min(wishSpeed, AIR_MAX_WISH);
 
   /* --------------------------------------------------------- friction */
@@ -219,6 +241,16 @@ export function stepPlayer(
   moveAxis(body, 'x', dx, solids, r, h);
   moveAxis(body, 'z', dz, solids, r, h);
   verticalMove(body, v.y * dt, solids, r, h);
+
+  // Hard outer-arena safety clamp (never escape shell on extreme frame spikes)
+  if (body.pos.x < -17.5) body.pos.x = -17.5;
+  else if (body.pos.x > 17.5) body.pos.x = 17.5;
+  if (body.pos.z < -17.8) body.pos.z = -17.8;
+  else if (body.pos.z > 17.8) body.pos.z = 17.8;
+
+  if (!wasGrounded && body.grounded && preVy < -1.8) {
+    body.landedSpeed = -preVy;
+  }
 }
 
 /** Resolve a static body out of solids (used on spawn). */

@@ -89,26 +89,37 @@ export const STONE_SOLIDS: AABB[] = [...SHELL, ...PILLARS];
 export const BRICK_SOLIDS: AABB[] = BRICKS;
 
 /* ------------------------------------------------------- torch sconces */
+/* Local bracket extends +Z (wall plate @ +0.03, bowl/flame @ +0.40).
+ * Rotation Y(yaw) maps +Z -> (sin(yaw), 0, cos(yaw)):
+ *   yaw = 0       -> +Z (south)   yaw = PI      -> -Z (north)
+ *   yaw = +PI / 2 -> +X (east)    yaw = -PI / 2 -> -X (west)
+ */
 export const TORCHES: TorchMount[] = [
-  // central pillar complex — corridor faces
+  // central pillar complex — N/S corridor faces
   { x: -1.2, y: 2.05, z: -2.6, yaw: Math.PI / 2, scale: 1 },
   { x: -1.2, y: 2.05, z: 2.6, yaw: Math.PI / 2, scale: 1 },
   { x: 1.2, y: 2.05, z: -2.6, yaw: -Math.PI / 2, scale: 1 },
   { x: 1.2, y: 2.05, z: 2.6, yaw: -Math.PI / 2, scale: 1 },
-  { x: -2.6, y: 2.05, z: -1.2, yaw: Math.PI, scale: 1 },
-  { x: 2.6, y: 2.05, z: -1.2, yaw: Math.PI, scale: 1 },
-  { x: -2.6, y: 2.05, z: 1.2, yaw: 0, scale: 1 },
-  { x: 2.6, y: 2.05, z: 1.2, yaw: 0, scale: 1 },
-  // flank pillars
-  { x: -9.4, y: 2.05, z: 0, yaw: -Math.PI / 2, scale: 1 },
-  { x: 9.4, y: 2.05, z: 0, yaw: Math.PI / 2, scale: 1 },
-  // perimeter / spawn bays
+  // central pillar complex — E/W corridor faces
+  { x: -2.6, y: 2.05, z: -1.2, yaw: 0, scale: 1 },
+  { x: 2.6, y: 2.05, z: -1.2, yaw: 0, scale: 1 },
+  { x: -2.6, y: 2.05, z: 1.2, yaw: Math.PI, scale: 1 },
+  { x: 2.6, y: 2.05, z: 1.2, yaw: Math.PI, scale: 1 },
+  // flank pillars (inner corridor + outer sniper-alcove lane)
+  { x: -9.4, y: 2.05, z: 0, yaw: Math.PI / 2, scale: 1 },
+  { x: 9.4, y: 2.05, z: 0, yaw: -Math.PI / 2, scale: 1 },
+  { x: -11.8, y: 2.05, z: 0, yaw: -Math.PI / 2, scale: 0.92 },
+  { x: 11.8, y: 2.05, z: 0, yaw: Math.PI / 2, scale: 0.92 },
+  // perimeter / spawn bays (balanced symmetrically)
   { x: -6.0, y: 2.05, z: -17.3, yaw: 0, scale: 1 },
+  { x: 6.0, y: 2.05, z: -17.3, yaw: 0, scale: 1 },
+  { x: -6.0, y: 2.05, z: 17.3, yaw: Math.PI, scale: 1 },
   { x: 6.0, y: 2.05, z: 17.3, yaw: Math.PI, scale: 1 },
-  { x: -13.3, y: 2.05, z: -9.6, yaw: -Math.PI / 2, scale: 0.9 },
-  { x: 13.3, y: 2.05, z: 9.6, yaw: Math.PI / 2, scale: 0.9 },
-  { x: -17.1, y: 2.05, z: 0, yaw: -Math.PI / 2, scale: 0.85 },
-  { x: 17.1, y: 2.05, z: 0, yaw: Math.PI / 2, scale: 0.85 },
+  // cross-pass walls & sniper alcoves
+  { x: -13.3, y: 2.05, z: -9.6, yaw: Math.PI / 2, scale: 0.9 },
+  { x: 13.3, y: 2.05, z: 9.6, yaw: -Math.PI / 2, scale: 0.9 },
+  { x: -17.1, y: 2.05, z: 0, yaw: Math.PI / 2, scale: 0.85 },
+  { x: 17.1, y: 2.05, z: 0, yaw: -Math.PI / 2, scale: 0.85 },
 ];
 
 /* --------------------------------------------------------------- spawns */
@@ -146,7 +157,12 @@ function buildPickups(zBase: number, sign: number): WeaponPickupDef[] {
   const out: WeaponPickupDef[] = [];
   // row 1 : rifles
   [-4.6, -2.3, 0, 2.3, 4.6].forEach((x, i) => {
-    out.push({ x, z: zBase, weapon: rowWeapons[i % 2 === 0 ? 0 : 1].weapon, label: i % 2 === 0 ? 'AK-47' : 'M4A1' });
+    out.push({
+      x,
+      z: zBase,
+      weapon: rowWeapons[i % 2 === 0 ? 0 : 1].weapon,
+      label: i % 2 === 0 ? 'AK-47' : 'M4A1',
+    });
   });
   // row 2 : smg
   [-4.0, 0, 4.0].forEach((x) => out.push({ x, z: zBase + sign * 0.85, weapon: 3, label: 'MP5' }));
@@ -179,66 +195,73 @@ interface RawNode {
 
 const RAW_NODES: RawNode[] = [
   /* 0-4  north spawn bay */
-  { x: -6.5, z: -15.5, e: [1, 5] },
-  { x: -3.0, z: -14.6, e: [0, 2, 5] },
-  { x: 0, z: -15.6, e: [1, 3, 6] },
-  { x: 3.0, z: -14.6, e: [2, 4, 7] },
-  { x: 6.5, z: -15.5, e: [3, 7] },
+  { x: -6.5, z: -15.5, e: [1, 5] }, // 0
+  { x: -3.0, z: -14.6, e: [0, 2, 5] }, // 1
+  { x: 0, z: -15.6, e: [1, 3, 6] }, // 2
+  { x: 3.0, z: -14.6, e: [2, 4, 7] }, // 3
+  { x: 6.5, z: -15.5, e: [3, 7] }, // 4
   /* 5-12 north cross-pass */
-  { x: -6.5, z: -12.8, e: [0, 1, 6, 11] },
-  { x: 0, z: -12.8, e: [2, 5, 7, 9] },
-  { x: 6.5, z: -12.8, e: [3, 4, 6, 12] },
-  { x: -11.5, z: -9.8, e: [11, 13] },
-  { x: 0, z: -9.8, e: [6, 11, 12, 21] },
-  { x: 11.5, z: -9.8, e: [12, 28] },
-  { x: -6.0, z: -9.6, e: [5, 8, 9, 17, 49] },
-  { x: 6.0, z: -9.6, e: [7, 9, 10, 32, 50] },
+  { x: -6.5, z: -12.8, e: [0, 1, 6, 51] }, // 5
+  { x: 0, z: -12.8, e: [2, 5, 7, 9, 51] }, // 6
+  { x: 6.5, z: -12.8, e: [3, 4, 6, 12] }, // 7
+  { x: -11.5, z: -9.8, e: [11, 13] }, // 8
+  { x: 0, z: -9.8, e: [6, 11, 12, 21, 52] }, // 9
+  { x: 11.5, z: -9.8, e: [28, 54] }, // 10
+  { x: -6.0, z: -9.6, e: [8, 9, 17, 52] }, // 11
+  { x: 6.0, z: -9.6, e: [7, 9, 32, 53] }, // 12
   /* 13-20 west side */
-  { x: -13.5, z: -6.5, e: [8, 14, 17] },
-  { x: -13.5, z: 0, e: [13, 15, 16] },
-  { x: -13.5, z: 6.5, e: [14, 20, 36] },
-  { x: -16.2, z: 0, e: [14], alcove: true },
-  { x: -6.7, z: -6.5, e: [11, 13, 18, 21] },
-  { x: -6.7, z: -2.2, e: [17, 19, 26] },
-  { x: -6.7, z: 2.2, e: [18, 20, 26] },
-  { x: -6.7, z: 6.5, e: [15, 19, 25, 39, 51] },
+  { x: -13.5, z: -5.8, e: [8, 14, 17] }, // 13
+  { x: -13.5, z: 0, e: [13, 15, 16] }, // 14
+  { x: -13.5, z: 5.8, e: [14, 20, 36, 56] }, // 15
+  { x: -16.2, z: 0, e: [14], alcove: true }, // 16
+  { x: -6.7, z: -5.8, e: [11, 13, 18, 21] }, // 17
+  { x: -6.7, z: -2.2, e: [17, 49] }, // 18
+  { x: -6.7, z: 2.2, e: [49, 20] }, // 19
+  { x: -6.7, z: 5.8, e: [15, 19, 25, 39, 55] }, // 20
   /* 21-27 central core lanes */
-  { x: 0, z: -6.0, e: [9, 17, 22, 32] },
-  { x: 0, z: -2.6, e: [21, 23] },
-  { x: 0, z: 0, e: [22, 24, 26, 27] },
-  { x: 0, z: 2.6, e: [23, 25] },
-  { x: 0, z: 6.0, e: [20, 24, 35, 37, 52] },
-  { x: -2.6, z: 0, e: [18, 19, 23] },
-  { x: 2.6, z: 0, e: [23, 33, 34] },
+  { x: 0, z: -5.8, e: [9, 17, 22, 32] }, // 21
+  { x: 0, z: -2.6, e: [21, 23] }, // 22
+  { x: 0, z: 0, e: [22, 24, 26, 27] }, // 23
+  { x: 0, z: 2.6, e: [23, 25] }, // 24
+  { x: 0, z: 5.8, e: [20, 24, 35, 37] }, // 25
+  { x: -2.6, z: 0, e: [23, 49] }, // 26
+  { x: 2.6, z: 0, e: [23, 50] }, // 27
   /* 28-35 east side */
-  { x: 13.5, z: -6.5, e: [10, 29, 32] },
-  { x: 13.5, z: 0, e: [28, 30, 31] },
-  { x: 13.5, z: 6.5, e: [29, 35, 38] },
-  { x: 16.2, z: 0, e: [29], alcove: true },
-  { x: 6.7, z: -6.5, e: [12, 21, 28, 33] },
-  { x: 6.7, z: -2.2, e: [32, 34, 27] },
-  { x: 6.7, z: 2.2, e: [33, 35, 27] },
-  { x: 6.7, z: 6.5, e: [25, 30, 34, 40] },
+  { x: 13.5, z: -5.8, e: [10, 29, 32, 54] }, // 28
+  { x: 13.5, z: 0, e: [28, 30, 31] }, // 29
+  { x: 13.5, z: 5.8, e: [29, 35, 38] }, // 30
+  { x: 16.2, z: 0, e: [29], alcove: true }, // 31
+  { x: 6.7, z: -5.8, e: [12, 21, 28, 33, 53] }, // 32
+  { x: 6.7, z: -2.2, e: [32, 50] }, // 33
+  { x: 6.7, z: 2.2, e: [50, 35] }, // 34
+  { x: 6.7, z: 5.8, e: [25, 30, 34, 40] }, // 35
   /* 36-40 south cross-pass */
-  { x: -11.5, z: 9.8, e: [15, 39] },
-  { x: 0, z: 9.8, e: [25, 39, 40, 47] },
-  { x: 11.5, z: 9.8, e: [30, 40] },
-  { x: -6.0, z: 9.6, e: [20, 36, 37, 46, 51] },
-  { x: 6.0, z: 9.6, e: [35, 37, 38, 48, 52] },
+  { x: -11.5, z: 9.8, e: [15, 56] }, // 36
+  { x: 0, z: 9.8, e: [25, 39, 40, 47, 57] }, // 37
+  { x: 11.5, z: 9.8, e: [30, 40] }, // 38
+  { x: -6.0, z: 9.6, e: [20, 37, 46, 55] }, // 39
+  { x: 6.0, z: 9.6, e: [35, 37, 38, 57] }, // 40
   /* 41-48 south spawn bay */
-  { x: -6.5, z: 15.5, e: [42, 46] },
-  { x: -3.0, z: 14.6, e: [41, 43, 46] },
-  { x: 0, z: 15.6, e: [42, 44, 47] },
-  { x: 3.0, z: 14.6, e: [43, 45, 48] },
-  { x: 6.5, z: 15.5, e: [44, 48] },
-  { x: -6.5, z: 12.8, e: [39, 41, 42, 47] },
-  { x: 0, z: 12.8, e: [37, 43, 46, 48] },
-  { x: 6.5, z: 12.8, e: [40, 44, 45, 47] },
-  /* 49-52 crouch-cover nodes behind the brick walls */
-  { x: -4.2, z: -10.6, e: [9, 11], cover: true },
-  { x: 7.9, z: -8.6, e: [12, 32], cover: true },
-  { x: -7.9, z: 8.6, e: [20, 39], cover: true },
-  { x: 4.2, z: 10.6, e: [25, 40], cover: true },
+  { x: -6.5, z: 15.5, e: [42, 46] }, // 41
+  { x: -3.0, z: 14.6, e: [41, 43, 46] }, // 42
+  { x: 0, z: 15.6, e: [42, 44, 47] }, // 43
+  { x: 3.0, z: 14.6, e: [43, 45, 48] }, // 44
+  { x: 6.5, z: 15.5, e: [44, 48] }, // 45
+  { x: -6.5, z: 12.8, e: [39, 41, 42, 47] }, // 46
+  { x: 0, z: 12.8, e: [37, 43, 46, 48, 58] }, // 47
+  { x: 6.5, z: 12.8, e: [44, 45, 47, 58] }, // 48
+  /* 49-50 mid-flank junctions into the central E/W corridor (zero pillar clip) */
+  { x: -6.7, z: 0, e: [18, 19, 26] }, // 49
+  { x: 6.7, z: 0, e: [33, 34, 27] }, // 50
+  /* 51-58 symmetric crouch-cover nodes on BOTH sides of all 4 brick walls (>= 0.65 m clearance) */
+  { x: -4.2, z: -12.05, e: [5, 6], cover: true }, // 51 B1 north (CT cover)
+  { x: -4.2, z: -10.25, e: [9, 11], cover: true }, // 52 B1 south (T cover)
+  { x: 7.75, z: -8.6, e: [12, 32], cover: true }, // 53 B2 west (inner cover)
+  { x: 9.55, z: -8.6, e: [10, 28], cover: true }, // 54 B2 east (flank cover)
+  { x: -7.75, z: 8.6, e: [20, 39], cover: true }, // 55 B3 east (inner cover)
+  { x: -9.55, z: 8.6, e: [15, 36], cover: true }, // 56 B3 west (flank cover)
+  { x: 4.2, z: 10.25, e: [37, 40], cover: true }, // 57 B4 north (CT cover)
+  { x: 4.2, z: 12.05, e: [47, 48], cover: true }, // 58 B4 south (T cover)
 ];
 
 export const WAYPOINTS: Waypoint[] = RAW_NODES.map((n, id) => ({

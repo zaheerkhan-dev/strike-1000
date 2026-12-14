@@ -37,21 +37,32 @@ export function MatchResult({
   const mvp = rows[0];
   /* Rounds can run out level, so the result is not always a win for someone. */
   const isDraw = winner === 'DRAW';
-  const winTeam: Team | null = isDraw
-    ? null
-    : winner === 'COUNTER-TERRORISTS'
-      ? 'CT'
-      : 'T';
-  const winColor = winTeam ? TEAM_COLOR[winTeam] : 'var(--orunk-accent)';
   const teamMode = settings.mode !== 'FFA';
-  const won = !!me && winTeam !== null && me.team === winTeam;
-  const headline = isDraw ? 'MATCH DRAWN' : `${winner} WIN`;
+  const winTeam: Team | null =
+    !teamMode || isDraw ? null : winner === 'COUNTER-TERRORISTS' ? 'CT' : 'T';
+  const winColor = winTeam
+    ? TEAM_COLOR[winTeam]
+    : !isDraw && winner === 'YOU'
+      ? 'var(--orunk-accent)'
+      : '#e8dcc6';
+  const won = teamMode
+    ? !!me && winTeam !== null && me.team === winTeam
+    : !isDraw && winner === 'YOU';
+  const headline = isDraw
+    ? 'MATCH DRAWN'
+    : teamMode
+      ? `${winner} WIN`
+      : `${winner} ${winner === 'YOU' ? 'WIN' : 'WINS'}`;
   const outcome = isDraw
     ? 'THE MATCH ENDED LEVEL'
-    : won
-      ? 'YOUR TEAM TOOK THE MATCH'
-      : 'YOUR TEAM LOST THE MATCH';
-  const scoreWord = settings.mode === 'ELIMINATION' ? 'ROUNDS' : 'SCORE';
+    : teamMode
+      ? won
+        ? 'YOUR TEAM TOOK THE MATCH'
+        : 'YOUR TEAM LOST THE MATCH'
+      : won
+        ? 'YOU FINISHED #1 IN FREE-FOR-ALL'
+        : `${winner} TOOK FREE-FOR-ALL`;
+  const scoreWord = settings.mode === 'ELIMINATION' ? 'ROUNDS' : teamMode ? 'SCORE' : 'KILLS';
   const pad = compact ? 'px-1.5 py-1' : 'px-2 py-[5px]';
 
   return (
@@ -82,14 +93,12 @@ export function MatchResult({
           {headline}
         </div>
 
-        {teamMode && (
-          <div
-            className="hud-caption mt-1.5"
-            style={{ color: won ? 'var(--orunk-accent)' : 'var(--orunk-muted)' }}
-          >
-            {outcome}
-          </div>
-        )}
+        <div
+          className="hud-caption mt-1.5"
+          style={{ color: won ? 'var(--orunk-accent)' : 'var(--orunk-muted)' }}
+        >
+          {outcome}
+        </div>
 
         {/* ------------------------------------------------------ final score */}
         <div className="mt-4 grid grid-cols-[1fr_auto_1fr] items-stretch gap-1.5">
@@ -98,14 +107,14 @@ export function MatchResult({
             style={{
               borderColor: `${TEAM_COLOR.CT}55`,
               background: 'rgba(91,155,213,0.10)',
-              opacity: winTeam === 'CT' ? 1 : winTeam === null ? 0.85 : 0.62,
+              opacity: teamMode ? (winTeam === 'CT' ? 1 : winTeam === null ? 0.85 : 0.62) : 1,
             }}
           >
             <span className="hud-caption" style={{ color: TEAM_COLOR.CT }}>
-              CT
+              {teamMode ? 'CT' : 'YOU'}
             </span>
             <span className="hud-value text-2xl font-bold" style={{ color: '#cfe6fa' }}>
-              {snap.scoreCT}
+              {teamMode ? snap.scoreCT : snap.playerKills}
             </span>
           </div>
 
@@ -124,14 +133,14 @@ export function MatchResult({
             style={{
               borderColor: `${TEAM_COLOR.T}55`,
               background: 'rgba(224,103,74,0.10)',
-              opacity: winTeam === 'T' ? 1 : winTeam === null ? 0.85 : 0.62,
+              opacity: teamMode ? (winTeam === 'T' ? 1 : winTeam === null ? 0.85 : 0.62) : 1,
             }}
           >
             <span className="hud-caption" style={{ color: TEAM_COLOR.T }}>
-              T
+              {teamMode ? 'T' : snap.leaderName}
             </span>
             <span className="hud-value text-2xl font-bold" style={{ color: '#f7d0c6' }}>
-              {snap.scoreT}
+              {teamMode ? snap.scoreT : snap.leaderKills}
             </span>
           </div>
         </div>

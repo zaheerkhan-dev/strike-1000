@@ -82,6 +82,8 @@ export class ViewModel {
   private swayAccY = 0;
   private swayX = 0;
   private swayY = 0;
+  private adsBlend = 0;
+  private landDip = 0;
   private silencerMesh: THREE.Mesh | null = null;
   private ak47: Ak47Model | null = null;
   private hands: { left: Hand; right: Hand } | null = null;
@@ -587,6 +589,11 @@ export class ViewModel {
     this.swayAccY += dy * 0.00035;
   }
 
+  /** Subtle downward dip impulse when the player lands from a jump. */
+  addLandingDip(strength: number): void {
+    this.landDip = Math.min(0.055, this.landDip + strength * 0.0075);
+  }
+
   resize(aspect: number): void {
     this.camera.aspect = aspect;
     this.camera.updateProjectionMatrix();
@@ -618,17 +625,23 @@ export class ViewModel {
       }
     }
 
+    /* ADS stance (rifles/SMG/pistol pull cleanly toward center sightline; AWP uses scope overlay) */
+    const wantAds = s.scoped && spec.id !== 5 && this.reloadT === 0 && this.drawT > 0.75;
+    this.adsBlend += ((wantAds ? 1 : 0) - this.adsBlend) * (1 - Math.exp(-16 * dt));
+    const adsDamp = 1 - 0.65 * this.adsBlend;
+
     /* bob */
-    const moveAmt = Math.min(1, s.speed / 4.2);
+    const moveAmt = Math.min(1, s.speed / 4.2) * adsDamp;
     this.bobT += dt * (5.2 + s.speed * 1.35);
     const bobX = Math.sin(this.bobT) * 0.014 * moveAmt;
     const bobY = Math.abs(Math.cos(this.bobT)) * 0.012 * moveAmt;
 
-    /* sway */
+    /* sway + landing dip recovery */
     this.swayX += (s.swayX - this.swayX) * (1 - Math.exp(-9 * dt));
     this.swayY += (s.swayY - this.swayY) * (1 - Math.exp(-9 * dt));
     this.swayAccX *= Math.exp(-12 * dt);
     this.swayAccY *= Math.exp(-12 * dt);
+    this.landDip *= Math.exp(-11 * dt);
 
     /* recoil spring */
     const k = 1 - Math.exp(-14 * dt);
@@ -637,14 +650,17 @@ export class ViewModel {
     this.recoilYaw += (0 - this.recoilYaw) * k;
 
     const crouchDrop = s.crouching ? 0.012 : 0;
+    const adsX = -b.base.x * 0.52 * this.adsBlend;
+    const adsY = 0.032 * this.adsBlend;
+    const adsZ = 0.045 * this.adsBlend;
     b.group.position.set(
-      b.base.x + bobX + this.swayX + this.swayAccX,
-      b.base.y + bobY + this.swayY + this.swayAccY - drawDrop - reloadDrop - crouchDrop,
-      b.base.z + this.recoilZ,
+      b.base.x + adsX + bobX + (this.swayX + this.swayAccX) * adsDamp,
+      b.base.y + adsY + bobY + (this.swayY + this.swayAccY) * adsDamp - drawDrop - reloadDrop - crouchDrop - this.landDip,
+      b.base.z + adsZ + this.recoilZ * (1 - 0.35 * this.adsBlend),
     );
     b.group.rotation.set(
-      this.recoilPitch - reloadRot,
-      this.recoilYaw + this.swayX * 0.6,
+      this.recoilPitch * (1 - 0.3 * this.adsBlend) - reloadRot - this.landDip * 0.6,
+      this.recoilYaw * (1 - 0.3 * this.adsBlend) + this.swayX * 0.6 * adsDamp,
       reloadRot * 0.45,
     );
 
@@ -674,8 +690,8 @@ export class ViewModel {
       if (this.flashLife <= 0) this.flash.visible = false;
     }
 
-    b.group.visible = !s.scoped && this.drawT > 0.02;
-    if (spec.id === 5 && s.scoped) b.group.visible = false;
+    // Only AWP hides the 3D viewmodel when its sniper scope overlay is active.
+    b.group.visible = !(spec.id === 5 && s.scoped) && this.drawT > 0.02;
   }
 
   dispose(): void {

@@ -10,7 +10,7 @@ const BRICK = SOLIDS.filter((s) => s.kind === 'brick');
 const B = MAP_META.bounds;
 const VB = `${B.minX} ${B.minZ} ${B.maxX - B.minX} ${B.maxZ - B.minZ}`;
 
-export function Radar({ blips }: { blips: RadarBlip[] }) {
+export function Radar({ blips, ffa = false }: { blips: RadarBlip[]; ffa?: boolean }) {
   return (
     <svg
       viewBox={VB}
@@ -89,7 +89,7 @@ export function Radar({ blips }: { blips: RadarBlip[] }) {
           .filter((b) => !b.isPlayer && b.alive)
           .map((b, i) => {
             const yawDeg = -(b.yaw * 180) / Math.PI;
-            const color = b.team === 'CT' ? '#5b9bd5' : '#e0674a';
+            const color = ffa ? '#e0674a' : b.team === 'CT' ? '#5b9bd5' : '#e0674a';
             return (
               <g key={`e${i}`} transform={`translate(${b.x} ${b.z})`} opacity={b.spotted ? 1 : 0.42}>
                 <circle r={1.35} fill={color} stroke="#0a0806" strokeWidth={0.3} />

@@ -36,16 +36,21 @@ import { createBody, horizSpeed, stepPlayer, unstuck, type PlayerBody } from '..
 import { buildTextures, disposeTextures, type TextureSet } from '../renderer/textures';
 import { buildStaticScene, type StaticScene } from '../renderer/scene-builder';
 import { BotModel, disposeBotMaterials } from '../renderer/bot-models';
+import { buildArenaEnvMap } from '../renderer/env-map';
 import { EffectsPool } from '../renderer/effects-pool';
 import { ViewModel } from '../renderer/viewmodel';
 import { SoundEngine } from '../audio/sound-engine';
 import {
   NO_HIT,
+  ZONE_HEAD,
+  ZONE_LEGS,
   applySpread,
   raycastHitboxes,
   raycastSolids,
 } from '../weapons/ballistics';
-import { WEAPONS, computeSpread, patternAt } from '../weapons/weapon-specs';
+import { WEAPONS, computeArmorDamage, computeSpread, patternAt } from '../weapons/weapon-specs';
+
+const ALL_SPAWNS = [...CT_SPAWNS, ...T_SPAWNS];
 
 const DEG = Math.PI / 180;
 
@@ -75,6 +80,7 @@ export class GameEngine {
   private scene = new THREE.Scene();
   private camera: THREE.PerspectiveCamera;
   private textures: TextureSet;
+  private envMap: THREE.Texture;
   private staticScene: StaticScene;
   private effects: EffectsPool;
   private viewmodel: ViewModel;
@@ -103,11 +109,16 @@ export class GameEngine {
   private playerDeaths = 0;
   private playerAssists = 0;
   private playerDamage = 0;
+  private playerSpawnProtect = 0;
+  private playerStepDist = 0;
+  private hurtPunchPitch = 0;
+  private hurtPunchRoll = 0;
 
   /* weapons */
   private weaponId: WeaponId = 1;
   private lastWeapon: WeaponId = 4;
   private weapons: Record<number, WeaponState> = {};
+  private unlockedWeapons = new Set<WeaponId>();
   private silenced = false;
   private scoped: 0 | 1 | 2 = 0;
   private pendingRescope: 0 | 1 | 2 = 0;
@@ -159,6 +170,7 @@ export class GameEngine {
   private roundTime = ROUND_SECONDS;
   private roundState: 'LIVE' | 'ROUND_OVER' | 'MATCH_OVER' = 'LIVE';
   private roundOverT = 0;
+  private roundBanner = '';
   private matchOver = false;
   private winner = '';
   private matchTime = 0;
@@ -170,6 +182,8 @@ export class GameEngine {
   private damageArcs: DamageArc[] = [];
   private hitmarkerT = 0;
   private headshotT = 0;
+  private killConfirmT = 0;
+  private hurtFlashT = 0;
   private feedId = 1;
   private fps = 60;
   private frameMs = 16.7;
@@ -223,6 +237,9 @@ export class GameEngine {
     this.scene.fog = new THREE.FogExp2(0x2c2118, 0.0062);
 
     this.textures = buildTextures();
+    this.envMap = buildArenaEnvMap(this.renderer, 'arena');
+    this.scene.environment = this.envMap;
+    this.scene.environmentIntensity = 0.72;
     this.staticScene = buildStaticScene(STONE_SOLIDS, BRICK_SOLIDS, this.textures);
     this.scene.add(this.staticScene.group);
 
@@ -250,11 +267,13 @@ export class GameEngine {
       noiseX: 0,
       noiseZ: 0,
       noiseT: 0,
-      damagePlayer: (a, h, name, team, id, fx, fz) => this.damagePlayer(a, h, name, team, id, fx, fz),
-      damageBot: (t, a, h, name, team, id, isPlayer, fx, fz) =>
-        this.damageBot(t, a, h, name, team, id, isPlayer, fx, fz),
-      botFired: (bot, tx, ty, tz) => this.onBotFired(bot, tx, ty, tz),
-      botStep: () => undefined,
+      damagePlayer: (a, h, leg, w, name, team, id, fx, fz) =>
+        this.damagePlayer(a, h, leg, w, name, team, id, fx, fz),
+      damageBot: (t, a, h, leg, w, name, team, id, isPlayer, fx, fz) =>
+        this.damageBot(t, a, h, leg, w, name, team, id, isPlayer, fx, fz),
+      botFired: (bot, tx, ty, tz, hitWorld, nx, ny, nz) =>
+        this.onBotFired(bot, tx, ty, tz, hitWorld, nx, ny, nz),
+      botStep: (bot) => this.onBotStep(bot),
     };
 
     this.resize();
@@ -276,9 +295,79 @@ export class GameEngine {
     for (const id of [1, 2, 3, 4, 5] as WeaponId[]) {
       this.weapons[id] = { mag: WEAPONS[id].mag, reserve: WEAPONS[id].reserve };
     }
+    this.unlockedWeapons.clear();
+    this.unlockedWeapons.add(this.settings.startWeapon);
     this.weaponId = this.settings.startWeapon;
     this.lastWeapon = this.weaponId === 4 ? 1 : 4;
     this.mag = this.weapons[this.weaponId].mag;
+  }
+
+  /** Fisher–Yates shuffle of `0..n-1` so round-start spawns never overlap. */
+  private shuffleIndices(n: number, skipIndex = -1): number[] {
+    const out: number[] = [];
+    for (let i = 0; i < n; i++) if (i !== skipIndex) out.push(i);
+    for (let i = out.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      const t = out[i];
+      out[i] = out[j];
+      out[j] = t;
+    }
+    return out;
+  }
+
+  /**
+   * Pick the safest unoccupied spawn from `pool`: avoids overlapping living
+   * bodies and maximizes minimum distance to living enemies (prevents TDM/FFA
+   * spawn-trapping).
+   */
+  private pickSafeSpawn(
+    pool: { x: number; z: number; yaw: number }[],
+    team: Team,
+    excludeId: number,
+  ): { x: number; z: number; yaw: number } {
+    const ffa = this.settings.mode === 'FFA';
+    let best = pool[0];
+    let bestScore = -Infinity;
+
+    for (let i = 0; i < pool.length; i++) {
+      const s = pool[i];
+      let minEnemy = 999;
+      let minAny = 999;
+
+      if (excludeId !== PLAYER_REF && this.alive) {
+        const d = Math.hypot(s.x - this.body.pos.x, s.z - this.body.pos.z);
+        if (d < minAny) minAny = d;
+        if ((ffa || team !== 'CT') && d < minEnemy) minEnemy = d;
+      }
+      for (let j = 0; j < this.bots.bots.length; j++) {
+        const b = this.bots.bots[j];
+        if (!b.alive || b.id === excludeId) continue;
+        const d = Math.hypot(s.x - b.pos.x, s.z - b.pos.z);
+        if (d < minAny) minAny = d;
+        if ((ffa || b.team !== team) && d < minEnemy) minEnemy = d;
+      }
+
+      // Strongly penalize occupied slots (< 1.4 m), otherwise maximize enemy separation.
+      const crowdPenalty = minAny < 1.4 ? -100 : minAny < 2.4 ? -8 : 0;
+      const score = minEnemy + crowdPenalty + Math.random() * 1.8;
+      if (score > bestScore) {
+        bestScore = score;
+        best = s;
+      }
+    }
+    return best;
+  }
+
+  /** Distance and stereo pan (-1 left .. +1 right) relative to the player's ears. */
+  private spatialOf(x: number, z: number): { dist: number; pan: number } {
+    const ddx = x - this.body.pos.x;
+    const ddz = z - this.body.pos.z;
+    const dist = Math.hypot(ddx, ddz);
+    if (dist < 0.25) return { dist, pan: 0 };
+    const rx = Math.cos(this.baseYaw);
+    const rz = -Math.sin(this.baseYaw);
+    const pan = Math.max(-1, Math.min(1, (ddx * rx + ddz * rz) / dist));
+    return { dist, pan };
   }
 
   // convenience accessors
@@ -296,8 +385,8 @@ export class GameEngine {
   }
 
   private spawnPlayer(fresh: boolean): void {
-    const slot = fresh ? 0 : Math.floor(Math.random() * CT_SPAWNS.length);
-    const s = CT_SPAWNS[slot];
+    const pool = this.settings.mode === 'FFA' ? ALL_SPAWNS : CT_SPAWNS;
+    const s = fresh ? CT_SPAWNS[0] : this.pickSafeSpawn(pool, 'CT', PLAYER_REF);
     this.body = createBody(s.x, s.z);
     this.body.pos.y = 0;
     unstuck(this.body, SOLIDS);
@@ -306,24 +395,33 @@ export class GameEngine {
     this.recoilPitch = 0;
     this.recoilYaw = 0;
     this.recoilHeat = 0;
+    this.hurtPunchPitch = 0;
+    this.hurtPunchRoll = 0;
+    this.hurtFlashT = 0;
+    this.playerStepDist = 0;
     this.prevPos.x = this.body.pos.x;
     this.prevPos.y = this.body.pos.y;
     this.prevPos.z = this.body.pos.z;
     this.prevEye = this.body.eye;
-    if (fresh) {
-      this.health = 100;
-      this.armor = 100;
-    } else {
-      this.health = 100;
-      this.armor = 100;
-    }
+    this.health = 100;
+    this.armor = 100;
     this.alive = true;
     this.deathCamT = 0;
     this.respawnIn = 0;
+    this.playerSpawnProtect = fresh ? 0 : 0.85;
     this.scoped = 0;
+    this.pendingRescope = 0;
     this.boltTimer = 0;
     this.reloadTimer = 0;
     this.fireCooldown = 0;
+    if (!this.settings.allWeapons) {
+      this.unlockedWeapons.clear();
+      this.unlockedWeapons.add(this.settings.startWeapon);
+      if (this.weaponId !== this.settings.startWeapon) {
+        this.weaponId = this.settings.startWeapon;
+        this.viewmodel.setWeapon(this.weaponId, this.silenced);
+      }
+    }
     this.viewmodel.cancelReload();
     this.resetLookAccumulator();
   }
@@ -340,11 +438,17 @@ export class GameEngine {
     const total = Math.max(1, Math.min(12, this.settings.botCount));
     const ctCount = Math.ceil(total / 2);
     const tCount = total - ctCount;
+    const ffa = this.settings.mode === 'FFA';
+    // Distinct non-overlapping spawn indices (index 0 in CT_SPAWNS is reserved for the player).
+    const ffaSlots = this.shuffleIndices(ALL_SPAWNS.length, 0);
+    const ctSlots = this.shuffleIndices(CT_SPAWNS.length, 0);
+    const tSlots = this.shuffleIndices(T_SPAWNS.length);
     let idx = 0;
 
     for (let i = 0; i < ctCount; i++) {
-      const s = CT_SPAWNS[(i + 1) % CT_SPAWNS.length];
+      const s = ffa ? ALL_SPAWNS[ffaSlots[idx % ffaSlots.length]] : CT_SPAWNS[ctSlots[i % ctSlots.length]];
       const bot = createBot(idx, 'CT', s.x, s.z, s.yaw, i);
+      bot.spawnProtect = 0.8;
       const model = new BotModel('CT', bot.weapon);
       model.apply({
         x: s.x, z: s.z, yaw: s.yaw, pitch: 0, crouch: 0, move: 0,
@@ -356,8 +460,9 @@ export class GameEngine {
       idx++;
     }
     for (let i = 0; i < tCount; i++) {
-      const s = T_SPAWNS[(i + 1) % T_SPAWNS.length];
+      const s = ffa ? ALL_SPAWNS[ffaSlots[idx % ffaSlots.length]] : T_SPAWNS[tSlots[i % tSlots.length]];
       const bot = createBot(idx, 'T', s.x, s.z, s.yaw, i);
+      bot.spawnProtect = 0.8;
       const model = new BotModel('T', bot.weapon);
       model.apply({
         x: s.x, z: s.z, yaw: s.yaw, pitch: 0, crouch: 0, move: 0,
@@ -396,6 +501,10 @@ export class GameEngine {
       return;
     }
     if (this.paused) return;
+    if (e.code === 'Escape') {
+      this.pause();
+      return;
+    }
     this.keys.add(e.code);
     if (e.code === 'Space') {
       e.preventDefault();
@@ -447,8 +556,9 @@ export class GameEngine {
   private onWheel = (e: WheelEvent): void => {
     if (this.paused) return;
     e.preventDefault();
-    const order: WeaponId[] = [1, 2, 3, 4, 5];
-    const i = order.indexOf(this.weaponId);
+    const order: WeaponId[] = ([1, 2, 3, 4, 5] as WeaponId[]).filter((id) => this.canUse(id));
+    if (order.length <= 1) return;
+    const i = Math.max(0, order.indexOf(this.weaponId));
     const next = order[(i + (e.deltaY > 0 ? 1 : order.length - 1)) % order.length];
     this.switchWeapon(next);
   };
@@ -467,7 +577,7 @@ export class GameEngine {
 
   /* ---------------------------------------------------------- weapons */
   private canUse(id: WeaponId): boolean {
-    return this.settings.allWeapons || id === this.settings.startWeapon;
+    return this.settings.allWeapons || this.unlockedWeapons.has(id);
   }
 
   private switchWeapon(id: WeaponId): void {
@@ -475,13 +585,15 @@ export class GameEngine {
     this.lastWeapon = this.weaponId;
     this.weaponId = id;
     this.scoped = 0;
+    this.pendingRescope = 0;
     this.boltTimer = 0;
     this.reloadTimer = 0;
-    this.fireCooldown = 0.18;
+    this.viewmodel.cancelReload();
+    this.fireCooldown = Math.max(0.22, WEAPONS[id].drawTime * 0.55);
     this.shotIndex = 0;
     this.recoilHeat = 0;
     this.viewmodel.setWeapon(id, this.silenced);
-    this.sound.empty();
+    this.sound.weaponDraw();
   }
 
   private quickSwitch(): void {
@@ -614,15 +726,23 @@ export class GameEngine {
     }
 
     this.mag -= 1;
+    this.playerSpawnProtect = 0; // firing immediately drops spawn protection
     this.fireCooldown = spec.interval;
-    this.sound.shot(spec.id, this.silenced && spec.canSilence);
+    const isSuppressed = this.silenced && spec.canSilence;
+    this.sound.shot(spec.id, isSuppressed);
     this.vibrate(8);
 
-    const cam = this.camera;
-    cam.getWorldDirection(this.aimDir);
-    const dx0 = this.aimDir.x;
-    const dy0 = this.aimDir.y;
-    const dz0 = this.aimDir.z;
+    // Zero-lag aim origin and unit vector derived directly from live simulation pose
+    // (never reading the previous render frame's camera matrix).
+    const ox = this.body.pos.x;
+    const oy = this.body.pos.y + this.body.eye;
+    const oz = this.body.pos.z;
+    const aimYaw = this.baseYaw + this.recoilYaw;
+    const aimPitch = Math.max(-PITCH_LIMIT, Math.min(PITCH_LIMIT, this.basePitch + this.recoilPitch));
+    const cp = Math.cos(aimPitch);
+    const dx0 = -Math.sin(aimYaw) * cp;
+    const dy0 = Math.sin(aimPitch);
+    const dz0 = -Math.cos(aimYaw) * cp;
 
     const speed = horizSpeed(this.body.vel);
     const spread = computeSpread(
@@ -632,25 +752,16 @@ export class GameEngine {
       this.body.crouching,
       this.recoilHeat,
       this.scoped > 0,
-      this.silenced && spec.canSilence,
+      isSuppressed,
     );
     applySpread(dx0, dy0, dz0, spread, this.scratchDir);
     /* Touch-only assist, applied after spread so it can never widen the cone. */
     if (this.touchMode && this.settings.aimAssist !== 'off') {
-      this.applyAimAssist(
-        this.scratchDir,
-        cam.position.x,
-        cam.position.y,
-        cam.position.z,
-      );
+      this.applyAimAssist(this.scratchDir, ox, oy, oz);
     }
     const dx = this.scratchDir.x;
     const dy = this.scratchDir.y;
     const dz = this.scratchDir.z;
-
-    const ox = cam.position.x;
-    const oy = cam.position.y;
-    const oz = cam.position.z;
 
     const wallHit = raycastSolids(ox, oy, oz, dx, dy, dz, 90, SOLIDS, this.scratchNormal);
     let bestT = wallHit.t;
@@ -686,7 +797,7 @@ export class GameEngine {
 
     /* Brass out of the ejection port, right of the bore. Suppressed weapons
        throw a shorter, slower casing, which is the only per-weapon difference. */
-    const brassPower = this.silenced && spec.canSilence ? 0.55 : 1;
+    const brassPower = isSuppressed ? 0.55 : 1;
     this.effects.spawnShell(
       ox + dx * 0.24 + rightX * 0.15,
       oy - 0.11,
@@ -699,11 +810,12 @@ export class GameEngine {
 
     if (bestBot && bestZone >= 0) {
       const zoneMult =
-        bestZone === 0 ? spec.headMult : bestZone === 2 ? spec.legMult : 1;
+        bestZone === ZONE_HEAD ? spec.headMult : bestZone === ZONE_LEGS ? spec.legMult : 1;
       const dmg = spec.damage * zoneMult * Math.pow(spec.rangeModifier, bestT / 12.5);
-      const headshot = bestZone === 0;
+      const headshot = bestZone === ZONE_HEAD;
+      const isLeg = bestZone === ZONE_LEGS;
       this.effects.spawnImpact(hx, hy, hz, -dx, -dy, -dz, headshot ? 'headshot' : 'flesh');
-      this.damageBot(bestBot, dmg, headshot, 'YOU', 'CT', PLAYER_REF, true, ox, oz);
+      this.damageBot(bestBot, dmg, headshot, isLeg, spec.id, 'YOU', 'CT', PLAYER_REF, true, ox, oz);
       this.hitmarkerT = 0.22;
       if (headshot) {
         this.headshotT = 0.3;
@@ -711,11 +823,25 @@ export class GameEngine {
       } else {
         this.sound.hit();
       }
-    } else if (wallHit.index >= 0) {
-      const solid = SOLIDS[wallHit.index];
-      const kind = solid.kind;
-      this.effects.spawnImpact(hx, hy, hz, this.scratchNormal.x, this.scratchNormal.y, this.scratchNormal.z, kind);
-      this.effects.spawnDecal(hx, hy, hz, this.scratchNormal.x, this.scratchNormal.y, this.scratchNormal.z);
+    } else if (wallHit.surface !== 'none') {
+      const kind = wallHit.surface === 'solid' && wallHit.index >= 0 ? SOLIDS[wallHit.index].kind : 'stone';
+      this.effects.spawnImpact(
+        hx,
+        hy,
+        hz,
+        this.scratchNormal.x,
+        this.scratchNormal.y,
+        this.scratchNormal.z,
+        kind,
+      );
+      this.effects.spawnDecal(
+        hx,
+        hy,
+        hz,
+        this.scratchNormal.x,
+        this.scratchNormal.y,
+        this.scratchNormal.z,
+      );
     }
 
     /* recoil */
@@ -727,9 +853,15 @@ export class GameEngine {
     this.lastShotAt = this.time;
 
     this.viewmodel.trigger();
-    this.bots.alertBots(ox, oz, this.world, 'CT');
+    // Suppressed M4A1 cuts enemy gunfire hearing radius by ~62%.
+    this.bots.alertBots(ox, oz, this.world, 'CT', isSuppressed ? 0.38 : 1.0);
 
-    if (spec.id === 5) {
+    if (this.mag <= 0 && this.reserve > 0) {
+      // Last round triggers reload directly without fighting a redundant AWP bolt cycle.
+      this.boltTimer = 0;
+      this.pendingRescope = 0;
+      this.startReload();
+    } else if (spec.id === 5) {
       this.boltTimer = spec.boltTime;
       if (this.scoped > 0) {
         this.pendingRescope = this.scoped;
@@ -737,35 +869,37 @@ export class GameEngine {
       }
       this.sound.bolt();
     }
-    if (this.mag <= 0) this.startReload();
   }
-
-  private aimDir = new THREE.Vector3();
 
   /* ------------------------------------------------------------ damage */
   private damagePlayer(
     amount: number,
     headshot: boolean,
+    isLeg: boolean,
+    weapon: WeaponId,
     attackerName: string,
     attackerTeam: Team,
     attackerId: number,
     fromX: number,
     fromZ: number,
   ): void {
-    if (!this.alive) return;
-    let dmg = amount;
-    if (this.armor > 0) {
-      const absorbed = Math.min(this.armor, dmg * 0.5);
-      this.armor = Math.max(0, this.armor - absorbed);
-      dmg -= absorbed * 0.85;
-    }
+    if (!this.alive || this.playerSpawnProtect > 0) return;
+    const spec = WEAPONS[weapon];
+    const { hpLoss, armorLoss } = computeArmorDamage(amount, this.armor, spec.armorPen, isLeg);
+    this.armor = Math.max(0, this.armor - armorLoss);
     const before = this.health;
-    this.health -= dmg;
+    this.health -= hpLoss;
     /* Credit the shooter and log the hit, so a kill finished by someone else
        still pays out the assist it earned. */
-    this.creditDamage(attackerId, Math.min(dmg, before));
+    this.creditDamage(attackerId, Math.min(hpLoss, before));
     this.recordHurt(PLAYER_REF, attackerId);
-    this.hitmarkerT = 0.18;
+
+    // Distinct incoming-damage feedback (never flash the offensive crosshair hitmarker!).
+    this.hurtFlashT = Math.min(0.42, this.hurtFlashT + (headshot ? 0.34 : 0.24));
+    this.hurtPunchPitch += (headshot ? 0.048 : 0.024);
+    this.hurtPunchRoll += (Math.random() < 0.5 ? -1 : 1) * (headshot ? 0.04 : 0.02);
+    this.sound.hurt();
+
     // screen-space bearing: 0 = dead ahead, +ve = clockwise
     const ddx = fromX - this.body.pos.x;
     const ddz = fromZ - this.body.pos.z;
@@ -784,6 +918,7 @@ export class GameEngine {
       this.respawnIn = this.settings.mode === 'ELIMINATION' ? 999 : RESPAWN_TIME;
       this.vibrate(30);
       this.scoped = 0;
+      this.pendingRescope = 0;
       this.sound.death();
       const killer = this.botById(attackerId);
       if (killer) killer.kills++;
@@ -791,7 +926,7 @@ export class GameEngine {
       this.pushFeed(
         attackerName,
         'YOU',
-        this.weaponShortOf(attackerId),
+        spec.short,
         headshot,
         attackerTeam,
         'CT',
@@ -802,13 +937,14 @@ export class GameEngine {
       }
       this.checkMatchEnd();
     }
-    void fromZ;
   }
 
   private damageBot(
     target: Bot,
     amount: number,
     headshot: boolean,
+    isLeg: boolean,
+    weapon: WeaponId,
     attackerName: string,
     attackerTeam: Team,
     attackerId: number,
@@ -816,61 +952,55 @@ export class GameEngine {
     fromX: number,
     fromZ: number,
   ): void {
-    if (!target.alive) return;
-    let dmg = amount;
-    if (target.armor > 0) {
-      const absorbed = Math.min(target.armor, dmg * 0.5);
-      target.armor = Math.max(0, target.armor - absorbed);
-      dmg -= absorbed * 0.85;
-    }
+    if (!target.alive || target.spawnProtect > 0) return;
+    const spec = WEAPONS[weapon];
+    const { hpLoss, armorLoss } = computeArmorDamage(amount, target.armor, spec.armorPen, isLeg);
+    target.armor = Math.max(0, target.armor - armorLoss);
     const before = target.health;
-    target.health -= dmg;
+    target.health -= hpLoss;
     target.hitFlinch = headshot ? 1.0 : 0.72;
-    this.creditDamage(attackerId, Math.min(dmg, before));
+    this.creditDamage(attackerId, Math.min(hpLoss, before));
     this.recordHurt(target.id, attackerId);
-    if (attackerIsPlayer) this.vibrate(12);
-    target.alerted = 3;
-    if (!target.hasTarget && attackerIsPlayer) {
-      target.lastKnownX = fromX;
-      target.lastKnownZ = fromZ;
-      target.reactionT = 0.15;
+    if (attackerIsPlayer) {
+      this.vibrate(12);
+      this.spottedUntil.set(target.id, Math.max(this.spottedUntil.get(target.id) ?? 0, this.time + 2.0));
     }
+    this.bots.onBotDamaged(target, fromX, fromZ);
+
     if (target.health <= 0) {
       target.health = 0;
       target.alive = false;
       target.deathT = 0;
       target.deaths++;
       target.headshotDeath = headshot;
-      /* Remember where the killing shot came from: the corpse falls away from
-         it, so a death is different depending on which side it was taken. */
       target.deathFromX = fromX;
       target.deathFromZ = fromZ;
-      /* Bot-on-bot kills used to be credited to nobody, which is why every
-         operator but the player sat on 0 K for the whole match. */
       if (attackerIsPlayer) {
         this.playerKills++;
+        this.killConfirmT = 0.45;
         this.vibrate(30);
+        this.sound.killConfirm(headshot);
       } else {
         const killer = this.botById(attackerId);
         if (killer && killer !== target) killer.kills++;
       }
       this.awardAssists(target.id, attackerId);
-      this.sound.death();
+      const sp = this.spatialOf(target.pos.x, target.pos.z);
+      this.sound.deathAt(sp.dist, sp.pan);
       this.pushFeed(
         attackerName,
         target.name,
-        this.weaponShortOf(attackerId),
+        spec.short,
         headshot,
         attackerTeam,
         target.team,
       );
       if (this.settings.mode === 'FFA') {
-        if (attackerIsPlayer) this.scoreCT++;
+        if (attackerIsPlayer) this.scoreCT = this.playerKills;
       } else if (attackerTeam === 'CT') this.scoreCT++;
       else this.scoreT++;
       this.checkMatchEnd();
     }
-    void fromZ;
   }
 
   private pushFeed(
@@ -947,13 +1077,16 @@ export class GameEngine {
     }
   }
 
-  /** Kill-feed weapon: the shooter's, not whatever the player happens to hold. */
-  private weaponShortOf(attackerId: number): string {
-    const b = this.botById(attackerId);
-    return WEAPONS[b ? b.weapon : this.weaponId].short;
-  }
-
-  private onBotFired(bot: Bot, tx: number, ty: number, tz: number): void {
+  private onBotFired(
+    bot: Bot,
+    tx: number,
+    ty: number,
+    tz: number,
+    hitWorld: boolean,
+    nx: number,
+    ny: number,
+    nz: number,
+  ): void {
     const spec = WEAPONS[bot.weapon];
     let ox = bot.pos.x;
     let oy = bot.pos.y + bot.eye - 0.12;
@@ -965,17 +1098,52 @@ export class GameEngine {
       oz = this.scratchMuzzle.z;
     }
     this.effects.spawnTracer(ox, oy, oz, tx, ty, tz, spec.tracerColor);
-    const dist = Math.hypot(ox - this.body.pos.x, oz - this.body.pos.z);
-    if (dist < 34) this.sound.shot(bot.weapon, false);
-    this.spottedUntil.set(bot.id, this.time + 1.3);
-    this.bots.alertBots(ox, oz, this.world, bot.team);
+    if (hitWorld) {
+      this.effects.spawnImpact(tx, ty, tz, nx, ny, nz, 'stone');
+      this.effects.spawnDecal(tx, ty, tz, nx, ny, nz);
+    }
+    const sp = this.spatialOf(ox, oz);
+    this.sound.shotAt(bot.weapon, false, sp.dist, sp.pan);
+    this.spottedUntil.set(bot.id, this.time + 1.5);
+    this.bots.alertBots(ox, oz, this.world, bot.team, 1.0);
+  }
+
+  private onBotStep(bot: Bot): void {
+    if (bot.crouch > 0.5) return; // crouched movement stays silent
+    const sp = this.spatialOf(bot.pos.x, bot.pos.z);
+    if (sp.dist < 18) this.sound.footstepAt(sp.dist, sp.pan);
   }
 
   /* -------------------------------------------------------------- match */
+  private getFfaLeader(): { name: string; kills: number; tied: boolean } {
+    let topName = 'YOU';
+    let topKills = this.playerKills;
+    let tied = false;
+    for (const b of this.bots.bots) {
+      if (b.kills > topKills) {
+        topKills = b.kills;
+        topName = b.name;
+        tied = false;
+      } else if (b.kills === topKills) {
+        tied = true;
+      }
+    }
+    return { name: topName, kills: topKills, tied };
+  }
+
   private checkMatchEnd(): void {
     if (this.matchOver) return;
     if (this.settings.mode === 'ELIMINATION') return;
     const limit = this.settings.scoreLimit;
+    if (this.settings.mode === 'FFA') {
+      const leader = this.getFfaLeader();
+      this.scoreCT = this.playerKills;
+      this.scoreT = leader.kills;
+      if (leader.kills >= limit) {
+        this.endMatch(leader.name);
+      }
+      return;
+    }
     if (this.scoreCT >= limit || this.scoreT >= limit) {
       this.endMatch(this.scoreCT >= limit ? 'COUNTER-TERRORISTS' : 'TERRORISTS');
     }
@@ -985,21 +1153,13 @@ export class GameEngine {
     this.matchOver = true;
     this.winner = winner;
     this.roundState = 'MATCH_OVER';
+    this.roundBanner = '';
     this.paused = true;
     this.clearTouchState();
     if (document.pointerLockElement === this.canvas) document.exitPointerLock();
     this.onMatchOver(winner);
   }
 
-  /**
-   * Match clock and round cycle.
-   *
-   * The old version ticked `roundTime` only inside the ELIMINATION branch and
-   * returned early for everything else, so TDM — the default mode — showed a
-   * frozen 1:55 forever and never advanced past round 1. Rounds are now real in
-   * every mode: TDM/FFA time out into a short break, ELIMINATION additionally
-   * ends a round when one side is wiped.
-   */
   private updateMatch(dt: number): void {
     this.matchTime += dt;
 
@@ -1017,8 +1177,18 @@ export class GameEngine {
         (this.alive ? 1 : 0) + this.bots.bots.filter((b) => b.alive && b.team === 'CT').length;
       const tAlive = this.bots.bots.filter((b) => b.alive && b.team === 'T').length;
       if (ctAlive === 0 || tAlive === 0 || this.roundTime <= 0) {
-        if (ctAlive > tAlive) this.scoreCT++;
-        else if (tAlive > ctAlive) this.scoreT++;
+        if (ctAlive > tAlive) {
+          this.scoreCT++;
+          this.roundBanner = 'COUNTER-TERRORISTS WIN THE ROUND';
+          this.sound.roundBell(true);
+        } else if (tAlive > ctAlive) {
+          this.scoreT++;
+          this.roundBanner = 'TERRORISTS WIN THE ROUND';
+          this.sound.roundBell(false);
+        } else {
+          this.roundBanner = 'ROUND DRAW';
+          this.sound.roundBell(false);
+        }
         this.roundState = 'ROUND_OVER';
         this.roundOverT = ROUND_BREAK;
       }
@@ -1027,6 +1197,8 @@ export class GameEngine {
 
     /* TDM / FFA — the horn ends the round; respawns stay live until then. */
     if (this.roundTime <= 0) {
+      this.roundBanner = `ROUND ${this.round} COMPLETE`;
+      this.sound.roundBell(this.settings.mode === 'FFA' ? this.getFfaLeader().name === 'YOU' : this.scoreCT >= this.scoreT);
       this.roundState = 'ROUND_OVER';
       this.roundOverT = ROUND_BREAK;
       return;
@@ -1041,43 +1213,59 @@ export class GameEngine {
     }
     for (const b of this.bots.bots) {
       if (b.alive) continue;
-      /* `BotController.update` already advances `deathT`; incrementing it here
-         too halved every respawn timer in the match. */
       if (b.deathT > RESPAWN_TIME) {
-        const spawns = b.team === 'CT' ? CT_SPAWNS : T_SPAWNS;
-        const s = spawns[Math.floor(Math.random() * spawns.length)];
-        b.pos.x = s.x;
-        b.pos.z = s.z;
-        b.pos.y = 0;
-        b.prevPos.x = s.x;
-        b.prevPos.z = s.z;
-        b.prevPos.y = 0;
-        b.vel.x = 0;
-        b.vel.z = 0;
-        b.yaw = s.yaw;
-        b.prevYaw = s.yaw;
-        b.hitFlinch = 0;
-        b.health = 100;
-        b.armor = 100;
-        b.alive = true;
-        b.deathT = 0;
-        b.mag = WEAPONS[b.weapon].mag;
-        b.reserve = WEAPONS[b.weapon].reserve;
-        b.state = 'PATROL';
-        b.path.length = 0;
-        b.spawnProtect = 1.4;
-        this.botModels.get(b.id)?.reset();
+        const pool =
+          this.settings.mode === 'FFA' ? ALL_SPAWNS : b.team === 'CT' ? CT_SPAWNS : T_SPAWNS;
+        const s = this.pickSafeSpawn(pool, b.team, b.id);
+        this.resetBotAtSpawn(b, s, 0.85);
       }
     }
   }
 
-  /**
-   * Close the round that just ended: start the next one, or stop the match.
-   *
-   * ELIMINATION scores round wins, so a side that can no longer be caught has
-   * already won and the remaining rounds would be dead time. TDM/FFA score
-   * kills, so the round budget simply runs out and the higher score takes it.
-   */
+  private resetBotAtSpawn(
+    b: Bot,
+    s: { x: number; z: number; yaw: number },
+    spawnProtect: number,
+  ): void {
+    b.pos.x = s.x;
+    b.pos.z = s.z;
+    b.pos.y = 0;
+    b.prevPos.x = s.x;
+    b.prevPos.z = s.z;
+    b.prevPos.y = 0;
+    b.vel.x = 0;
+    b.vel.z = 0;
+    b.yaw = s.yaw;
+    b.prevYaw = s.yaw;
+    b.pitch = 0;
+    b.hitFlinch = 0;
+    b.health = 100;
+    b.armor = 100;
+    b.alive = true;
+    b.deathT = 0;
+    b.crouch = 0;
+    b.crouchWanted = false;
+    b.mag = WEAPONS[b.weapon].mag;
+    b.reserve = WEAPONS[b.weapon].reserve;
+    b.reloadT = 0;
+    b.recoilPitch = 0;
+    b.recoilYaw = 0;
+    b.recoilHeat = 0;
+    b.shotIndex = 0;
+    b.hasTarget = false;
+    b.targetVisible = false;
+    b.targetBot = null;
+    b.lastKnownT = 99;
+    b.state = 'PATROL';
+    b.stateT = 0;
+    b.path.length = 0;
+    b.pathIdx = 0;
+    b.stuckT = 0;
+    b.stuckN = 0;
+    b.spawnProtect = spawnProtect;
+    this.botModels.get(b.id)?.reset();
+  }
+
   private beginNextRound(): void {
     const limit = this.settings.roundLimit;
 
@@ -1094,6 +1282,11 @@ export class GameEngine {
     }
 
     if (this.round >= limit) {
+      if (this.settings.mode === 'FFA') {
+        const leader = this.getFfaLeader();
+        this.endMatch(leader.tied ? 'DRAW' : leader.name);
+        return;
+      }
       this.endMatch(
         this.scoreCT === this.scoreT
           ? 'DRAW'
@@ -1107,39 +1300,32 @@ export class GameEngine {
     this.round++;
     this.roundTime = ROUND_SECONDS;
     this.roundState = 'LIVE';
+    this.roundBanner = '';
     this.startNewRound();
   }
 
   private startNewRound(): void {
-    this.spawnPlayer(false);
+    this.spawnPlayer(true);
     this.refillAll();
     this.killfeed.length = 0;
     this.damageArcs.length = 0;
+    this.hurtLog.clear();
     this.effects.reset();
+    const ffa = this.settings.mode === 'FFA';
+    const ffaSlots = this.shuffleIndices(ALL_SPAWNS.length, 0);
+    const ctSlots = this.shuffleIndices(CT_SPAWNS.length, 0);
+    const tSlots = this.shuffleIndices(T_SPAWNS.length);
+    let ctIdx = 0;
+    let tIdx = 0;
+    let allIdx = 0;
+
     for (const b of this.bots.bots) {
-      const spawns = b.team === 'CT' ? CT_SPAWNS : T_SPAWNS;
-      const s = spawns[Math.floor(Math.random() * spawns.length)];
-      b.pos.x = s.x;
-      b.pos.z = s.z;
-      b.pos.y = 0;
-      b.prevPos.x = s.x;
-      b.prevPos.z = s.z;
-      b.prevPos.y = 0;
-      b.vel.x = 0;
-      b.vel.z = 0;
-      b.yaw = s.yaw;
-      b.prevYaw = s.yaw;
-      b.hitFlinch = 0;
-      b.health = 100;
-      b.armor = 100;
-      b.alive = true;
-      b.deathT = 0;
-      b.mag = WEAPONS[b.weapon].mag;
-      b.reserve = WEAPONS[b.weapon].reserve;
-      b.state = 'PATROL';
-      b.path.length = 0;
-      b.spawnProtect = 1.4;
-      this.botModels.get(b.id)?.reset();
+      const s = ffa
+        ? ALL_SPAWNS[ffaSlots[allIdx++ % ffaSlots.length]]
+        : b.team === 'CT'
+          ? CT_SPAWNS[ctSlots[ctIdx++ % ctSlots.length]]
+          : T_SPAWNS[tSlots[tIdx++ % tSlots.length]];
+      this.resetBotAtSpawn(b, s, 0.8);
     }
   }
 
@@ -1190,6 +1376,12 @@ export class GameEngine {
     this.pickupCooldown = Math.max(0, this.pickupCooldown - dt);
     this.hitmarkerT = Math.max(0, this.hitmarkerT - dt);
     this.headshotT = Math.max(0, this.headshotT - dt);
+    this.killConfirmT = Math.max(0, this.killConfirmT - dt);
+    this.hurtFlashT = Math.max(0, this.hurtFlashT - dt);
+    this.playerSpawnProtect = Math.max(0, this.playerSpawnProtect - dt);
+    const punchDecay = Math.exp(-12 * dt);
+    this.hurtPunchPitch *= punchDecay;
+    this.hurtPunchRoll *= punchDecay;
 
     if (this.boltTimer <= 0 && this.pendingRescope > 0) {
       if (this.zoomHeld && this.weaponId === 5) this.scoped = this.pendingRescope;
@@ -1263,6 +1455,30 @@ export class GameEngine {
         dt,
       );
       this.jumpQueued = false;
+
+      // Stride-synced player footsteps (silent while walking with Shift or crouching!)
+      const spd = horizSpeed(this.body.vel);
+      if (this.body.grounded && !crouch && !walk && spd > 1.3) {
+        this.playerStepDist += spd * dt;
+        if (this.playerStepDist >= 1.95) {
+          this.playerStepDist = 0;
+          this.sound.footstep(0.75);
+          // Running footsteps alert nearby enemies within ~45% of gunfire hearing radius
+          this.bots.alertBots(this.body.pos.x, this.body.pos.z, this.world, 'CT', 0.45);
+        }
+      } else if (!this.body.grounded || spd < 0.4) {
+        this.playerStepDist = Math.min(this.playerStepDist, 1.1);
+      }
+
+      // Landing thud + viewmodel dip
+      if (this.body.landedSpeed > 1.8) {
+        const landAmt = Math.min(1, this.body.landedSpeed / 7.5);
+        this.sound.land(landAmt);
+        this.viewmodel.addLandingDip(this.body.landedSpeed);
+        if (this.body.landedSpeed > 3.6 && !crouch) {
+          this.bots.alertBots(this.body.pos.x, this.body.pos.z, this.world, 'CT', 0.5);
+        }
+      }
     } else {
       this.jumpQueued = false;
     }
@@ -1270,18 +1486,25 @@ export class GameEngine {
     /* full-auto only — semi-auto (Deagle / AWP) requires a fresh click */
     if (this.fireHeld && this.alive && spec.auto) this.tryFire();
 
-    /* pickups */
+    /* pickups — refill ammo OR unlock & equip floor weapons when allWeapons is OFF */
     if (this.alive && this.pickupCooldown <= 0) {
       for (const p of PICKUPS) {
         const d = Math.hypot(p.x - this.body.pos.x, p.z - this.body.pos.z);
         if (d < 0.95) {
           const st = this.weapons[p.weapon];
           const full = WEAPONS[p.weapon];
-          if (st.mag < full.mag || st.reserve < full.reserve) {
+          const newlyUnlocked = !this.canUse(p.weapon);
+          if (newlyUnlocked) {
+            this.unlockedWeapons.add(p.weapon);
             st.mag = full.mag;
             st.reserve = full.reserve;
             this.pickupCooldown = 0.9;
-            if (p.weapon !== this.weaponId && this.canUse(p.weapon)) this.switchWeapon(p.weapon);
+            this.switchWeapon(p.weapon);
+            this.sound.reload();
+          } else if (st.mag < full.mag || st.reserve < full.reserve) {
+            st.mag = full.mag;
+            st.reserve = full.reserve;
+            this.pickupCooldown = 0.9;
             this.sound.reload();
           }
           break;
@@ -1335,8 +1558,8 @@ export class GameEngine {
     const deathDrop = deathEase * 1.15;
     this.camera.position.set(px, Math.max(0.24, py + eye - deathDrop), pz);
     this.camera.rotation.y = this.baseYaw + this.recoilYaw;
-    this.camera.rotation.x = this.basePitch + this.recoilPitch;
-    this.camera.rotation.z = deathEase * 0.42;
+    this.camera.rotation.x = this.basePitch + this.recoilPitch + (this.alive ? this.hurtPunchPitch : 0);
+    this.camera.rotation.z = deathEase * 0.42 + (this.alive ? this.hurtPunchRoll : 0);
 
     const targetFov = this.effectiveFov();
     this.currentFov += (targetFov - this.currentFov) * (1 - Math.exp(-22 * dt));
@@ -1402,7 +1625,8 @@ export class GameEngine {
 
     this.renderer.clear();
     this.renderer.render(this.scene, this.camera);
-    if (this.scoped === 0 && this.alive) {
+    // Keep the 3D viewmodel visible during non-AWP ADS; only hide for AWP sniper scope mask.
+    if (!(this.weaponId === 5 && this.scoped > 0) && this.alive) {
       this.renderer.clearDepth();
       this.renderer.render(this.viewmodel.scene, this.viewmodel.camera);
     }
@@ -1507,6 +1731,7 @@ export class GameEngine {
     this.roundTime = ROUND_SECONDS;
     this.roundState = 'LIVE';
     this.roundOverT = 0;
+    this.roundBanner = '';
     this.killfeed.length = 0;
     this.damageArcs.length = 0;
     this.playerKills = 0;
@@ -1514,6 +1739,7 @@ export class GameEngine {
     this.playerAssists = 0;
     this.playerDamage = 0;
     this.hurtLog.clear();
+    this.spottedUntil.clear();
     this.resetWeapons();
     this.effects.reset();
     this.spawnPlayer(true);
@@ -1566,10 +1792,18 @@ export class GameEngine {
       this.roundState = 'LIVE';
       this.roundTime = ROUND_SECONDS;
       this.roundOverT = 0;
+      this.roundBanner = '';
+      this.playerKills = 0;
+      this.playerDeaths = 0;
       this.playerAssists = 0;
       this.playerDamage = 0;
       this.hurtLog.clear();
+      this.spottedUntil.clear();
+      this.killfeed.length = 0;
+      this.resetWeapons();
+      this.spawnPlayer(true);
       this.buildBots();
+      this.viewmodel.setWeapon(this.weaponId, this.silenced);
     }
     this.resize();
   }
@@ -1773,11 +2007,14 @@ export class GameEngine {
     });
     for (const b of this.bots.bots) {
       if (!b.alive) continue;
+      const isTeammate = this.settings.mode !== 'FFA' && b.team === 'CT';
+      const dist = Math.hypot(b.pos.x - this.body.pos.x, b.pos.z - this.body.pos.z);
       const seen =
-        b.targetVisible ||
+        isTeammate ||
         (this.spottedUntil.get(b.id) ?? 0) > this.time ||
-        Math.hypot(b.pos.x - this.body.pos.x, b.pos.z - this.body.pos.z) < 6.5;
-      if (!seen && this.settings.mode !== 'FFA') continue;
+        (b.targetIsPlayer && b.targetVisible) ||
+        (dist < 7.0 && b.crouch < 0.5 && b.moveAmt > 0.15);
+      if (!seen) continue;
       radar.push({
         x: b.pos.x,
         z: b.pos.z,
@@ -1826,6 +2063,9 @@ export class GameEngine {
       this.silenced && spec.canSilence,
     );
 
+    const leader = this.getFfaLeader();
+    const unlockedWeapons = ([1, 2, 3, 4, 5] as WeaponId[]).filter((id) => this.canUse(id));
+
     return {
       health: Math.round(this.health),
       armor: Math.round(this.armor),
@@ -1843,11 +2083,16 @@ export class GameEngine {
       frameMs: this.frameMs,
       scoreCT: this.scoreCT,
       scoreT: this.scoreT,
+      mode: this.settings.mode,
+      playerKills: this.playerKills,
+      leaderKills: leader.kills,
+      leaderName: leader.name,
       round: this.round,
       roundLimit: this.settings.roundLimit,
       roundTime: Math.max(0, this.roundTime),
       roundState: this.roundState,
       roundOverIn: this.roundState === 'ROUND_OVER' ? Math.max(0, this.roundOverT) : 0,
+      roundBanner: this.roundBanner,
       matchOver: this.matchOver,
       winner: this.winner,
       killfeed: this.killfeed.slice(-5),
@@ -1856,8 +2101,11 @@ export class GameEngine {
       damage: this.damageArcs.slice(),
       hitmarker: this.hitmarkerT,
       headshot: this.headshotT,
+      killConfirm: this.killConfirmT,
+      hurtFlash: this.hurtFlashT,
       respawnIn: Math.max(0, this.respawnIn),
       boltProgress: this.boltTimer > 0 ? 1 - this.boltTimer / (spec.boltTime || 1) : 0,
+      unlockedWeapons,
     };
   }
 
@@ -1892,6 +2140,7 @@ export class GameEngine {
     this.effects.dispose();
     this.staticScene.dispose();
     this.viewmodel.dispose();
+    this.envMap.dispose();
     disposeTextures(this.textures);
     this.sound.dispose();
     this.renderer.dispose();

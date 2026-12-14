@@ -223,12 +223,18 @@ export interface HudSnapshot {
   frameMs: number;
   scoreCT: number;
   scoreT: number;
+  mode: MatchMode;
+  playerKills: number;
+  leaderKills: number;
+  leaderName: string;
   round: number;
   roundLimit: number;
   roundTime: number;
   roundState: string;
   /** seconds until the next round starts; 0 unless the round just ended */
   roundOverIn: number;
+  /** center-screen banner shown during ROUND_OVER */
+  roundBanner: string;
   matchOver: boolean;
   winner: string;
   killfeed: KillFeedEntry[];
@@ -237,8 +243,11 @@ export interface HudSnapshot {
   damage: DamageArc[];
   hitmarker: number;
   headshot: number;
+  killConfirm: number;
+  hurtFlash: number;
   respawnIn: number;
   boltProgress: number;
+  unlockedWeapons: number[];
 }
 
 export interface EngineEvent {
