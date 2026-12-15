@@ -20,8 +20,11 @@ const BOWL_PIVOT_Y = 0.073;
 const BOWL_PIVOT_Z = 0.395;
 const LOGS_PIVOT_Y = 0.162;
 const LOGS_PIVOT_Z = 0.395;
-const FLAME_OFFSET_Y = 0.21;
+/** Fire cluster origin seated deep INSIDE the woven bowl among the logs (rim is at +0.195 m). */
+const FLAME_OFFSET_Y = 0.128;
 const FLAME_OFFSET_Z = 0.395;
+const HALO_OFFSET_Y = 0.285;
+const SMOKE_OFFSET_Y = 0.385;
 const HIT_OFFSET_Y = 0.11;
 const HIT_OFFSET_Z = 0.395;
 const HIT_RADIUS = 0.255;
@@ -29,39 +32,53 @@ const HIT_RADIUS = 0.255;
 const MAX_EMBERS = 140;
 const GRAVITY = 14.5;
 
-/* ----------------------------------------------------- GLSL fire shader */
+/* ------------------------------------------- 3D volumetric fire shader */
 
 const FIRE_VERT = /* glsl */ `
+  attribute float aSeed;
+  attribute float aKind;
   attribute vec3 iOffset;
-  attribute vec2 iScale;
+  attribute float iScale;
   attribute float iPhase;
   attribute float iIntensity;
   uniform float uTime;
   varying vec2 vUv;
+  varying float vSeed;
+  varying float vKind;
   varying float vPhase;
   varying float vIntensity;
+  varying vec3 vWorldPos;
+  varying vec3 vWorldNormal;
 
   void main() {
     vUv = uv;
+    vSeed = aSeed;
+    vKind = aKind;
     vPhase = iPhase;
     vIntensity = iIntensity;
 
-    // Upright Y-cylindrical billboard so flames always lick vertically toward the ceiling
-    vec3 camRight = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]);
-    vec3 worldUp = vec3(0.0, 1.0, 0.0);
+    vec3 localPos = position;
+    float s = iScale * clamp(iIntensity, 0.0, 1.35);
 
-    float sway = sin(uTime * 5.2 + iPhase * 2.1) * 0.028 * uv.y;
-    float pulse = 0.94 + 0.08 * sin(uTime * 10.5 + iPhase * 3.3)
-                       + 0.05 * sin(uTime * 23.1 + iPhase * 1.7);
+    if (aKind < 0.5) {
+      // Gentle organic draft sway — strictly 0 at base (uv.y == 0) so flames stay locked into logs!
+      float t = uTime * 2.1 + iPhase * 3.1 + aSeed * 9.7;
+      float h = uv.y;
+      float swayX = (sin(t + h * 3.2) * 0.018 + sin(t * 1.7 - h * 5.0) * 0.008) * h * h;
+      float swayZ = (cos(t * 0.9 + h * 2.9 + aSeed * 4.0) * 0.016) * h * h;
+      float breath = 0.94 + 0.07 * sin(uTime * 4.6 + iPhase * 2.3 + aSeed * 6.0);
+      localPos.x += swayX;
+      localPos.z += swayZ;
+      localPos.y *= breath;
+    } else {
+      // Subtle breathing pulse on inner coal-bed ember heart
+      float pulse = 0.97 + 0.04 * sin(uTime * 5.1 + iPhase * 1.9);
+      localPos.y *= pulse;
+    }
 
-    float w = iScale.x * (0.94 + 0.08 * pulse) * clamp(iIntensity, 0.0, 1.35);
-    float h = iScale.y * pulse * clamp(iIntensity, 0.0, 1.4);
-
-    // Anchor bottom of flame quad at iOffset (position.y in [-0.5..+0.5] -> [0..1])
-    vec3 worldPos = iOffset
-      + camRight * (position.x * w + sway)
-      + worldUp * ((position.y + 0.5) * h);
-
+    vec3 worldPos = iOffset + localPos * s;
+    vWorldPos = worldPos;
+    vWorldNormal = normalize(normal);
     gl_Position = projectionMatrix * viewMatrix * vec4(worldPos, 1.0);
   }
 `;
@@ -69,8 +86,12 @@ const FIRE_VERT = /* glsl */ `
 const FIRE_FRAG = /* glsl */ `
   uniform float uTime;
   varying vec2 vUv;
+  varying float vSeed;
+  varying float vKind;
   varying float vPhase;
   varying float vIntensity;
+  varying vec3 vWorldPos;
+  varying vec3 vWorldNormal;
 
   float hash(vec2 p) {
     p = fract(p * vec2(123.34, 456.21));
@@ -94,7 +115,7 @@ const FIRE_FRAG = /* glsl */ `
     float a = 0.52;
     for (int i = 0; i < 4; i++) {
       v += a * vnoise(p);
-      p = p * 2.06 + vec2(7.3, 13.1);
+      p = p * 2.04 + vec2(7.3, 13.1);
       a *= 0.5;
     }
     return v;
@@ -102,49 +123,76 @@ const FIRE_FRAG = /* glsl */ `
 
   void main() {
     if (vIntensity <= 0.01) discard;
+    float inten = clamp(vIntensity, 0.0, 1.35);
 
-    float x = (vUv.x - 0.5) * 2.0;
+    if (vKind > 0.5) {
+      // Layer 1: Inner coal-bed incandescent fire heart nestled directly over the logs
+      vec2 d = (vUv - 0.5) * 2.0;
+      float r = length(d);
+      if (r > 1.0) discard;
+      float t = uTime * 1.45 + vPhase * 3.7;
+      float n = fbm(vec2(vUv.x * 4.5 + vPhase, vUv.y * 4.5 - t * 0.65));
+      float glow = pow(clamp(1.0 - r, 0.0, 1.0), 1.25) * (0.72 + 0.52 * n);
+      vec3 cEdge = vec3(0.95, 0.22, 0.015);
+      vec3 cMid  = vec3(1.32, 0.62, 0.08);
+      vec3 cHot  = vec3(1.55, 1.24, 0.62);
+      vec3 col = mix(cEdge, cMid, smoothstep(0.10, 0.50, glow));
+      col = mix(col, cHot, smoothstep(0.52, 0.90, glow));
+      float emitA = glow * inten * 0.88;
+      float absorbA = smoothstep(0.08, 0.85, glow) * inten * 0.52;
+      if (emitA < 0.008) discard;
+      gl_FragColor = vec4(col * emitA, clamp(absorbA, 0.0, 0.85));
+      return;
+    }
+
+    // Layer 2: Multi-ribbon 3D volumetric licking flames (domain-warped fluid convection)
     float y = vUv.y;
+    float x = (vUv.x - 0.5) * 2.0;
 
-    // Rising turbulent convection with 3 distinct dancing campfire tongues
-    float t = uTime * 3.1 + vPhase * 5.7;
-    float turb1 = fbm(vec2(vUv.x * 4.2 + vPhase, y * 2.8 - t));
-    float turb2 = fbm(vec2(vUv.x * 8.4 - vPhase * 1.3, y * 5.4 - t * 1.45));
-    float sway = (turb1 - 0.5) * (0.42 + 0.72 * y);
+    // Grazing-angle fade prevents any edge-on ribbon from ever reading as a flat card!
+    // Also softly relaxes when viewing straight down into the bowl so X-planes never crease.
+    vec3 viewDir = normalize(cameraPosition - vWorldPos);
+    float ndotv = abs(dot(normalize(vWorldNormal), viewDir));
+    float topDownSoft = 1.0 - smoothstep(0.45, 0.88, abs(viewDir.y)) * 0.42;
+    float edgeFade = smoothstep(0.12, 0.52, ndotv) * topDownSoft;
+    if (edgeFade < 0.01) discard;
 
-    // Three organic overlapping flame tongues (center tall + left & right licking side flames)
-    float xC = x + sway;
-    float xL = (x + 0.34) + sway * 1.15 - 0.08 * sin(t * 1.7 + y * 4.0);
-    float xR = (x - 0.32) + sway * 1.10 + 0.09 * cos(t * 1.5 + y * 3.6);
+    float t = uTime * 2.05 + vPhase * 4.3 + vSeed * 11.7;
+    vec2 q = vec2(vUv.x * 2.4 + vSeed * 3.7, y * 1.85 - t * 0.78);
+    float warpX = fbm(q) - 0.5;
+    float warpY = fbm(q + vec2(4.1, 1.8)) - 0.5;
+    float n = fbm(vec2((vUv.x + warpX * 0.36 * y) * 3.4 + vSeed * 2.1, (y + warpY * 0.22) * 2.6 - t * 1.22));
 
-    float wC = mix(0.56, 0.08, pow(y, 0.78));
-    float wS = mix(0.42, 0.06, pow(min(1.0, y * 1.32), 0.82));
+    float bend = warpX * (0.18 + 0.58 * y);
+    float xw = x + bend;
 
-    float tongueC = (1.0 - (xC * xC) / max(0.015, wC * wC)) * (1.0 - smoothstep(0.32, 0.96, y));
-    float tongueL = (1.0 - (xL * xL) / max(0.015, wS * wS)) * (1.0 - smoothstep(0.18, 0.74, y));
-    float tongueR = (1.0 - (xR * xR) / max(0.015, wS * wS)) * (1.0 - smoothstep(0.22, 0.80, y));
+    // Broad warm root seated deep among the logs, tapering organically into sinuous tips
+    float halfW = mix(0.88, 0.10, pow(y, 0.70));
+    float horiz = clamp(1.0 - (xw * xw) / max(0.018, halfW * halfW), 0.0, 1.0);
+    horiz = pow(horiz, 1.28);
 
-    float body = max(tongueC, max(tongueL * 0.88, tongueR * 0.92));
-    // Carve ragged flickering flame tips and split wisps
-    float shape = body + (turb1 - 0.48) * (0.58 + 0.65 * y) + (turb2 - 0.52) * (0.34 + 0.40 * y);
-    shape *= smoothstep(0.0, 0.13, y);
-    shape *= smoothstep(1.0, 0.55, y + (0.48 - turb1) * 0.52);
+    // Full intensity by y = 0.13 (still deep below the woven rim!) -> ZERO floating gap!
+    float vert = smoothstep(0.0, 0.13, y) * smoothstep(1.0, 0.26, y + (0.46 - n) * 0.44);
+    float density = horiz * vert * (0.78 + 0.88 * n);
+    float lum = smoothstep(0.05, 0.84, density);
+    if (lum < 0.01) discard;
 
-    float heat = clamp(shape * 1.22, 0.0, 1.0);
-    float alpha = smoothstep(0.16, 0.46, heat) * clamp(vIntensity, 0.0, 1.0);
-    if (alpha < 0.02) discard;
+    // Rich photographic campfire palette (premultiplied-alpha: vibrant fiery orange-red
+    // outer tongues + warm amber mid-body + incandescent white-gold core over the logs!)
+    vec3 cTip  = vec3(0.98, 0.15, 0.008);
+    vec3 cMid  = vec3(1.42, 0.46, 0.032);
+    vec3 cGold = vec3(1.56, 0.88, 0.19);
+    vec3 cHot  = vec3(1.70, 1.38, 0.78);
 
-    // Rich photographic fire ramp (tight white-gold core low over logs, vivid orange-red licking tips)
-    vec3 cCrimson = vec3(0.76, 0.10, 0.008);
-    vec3 cOrange  = vec3(1.08, 0.36, 0.03);
-    vec3 cGold    = vec3(1.26, 0.74, 0.14);
-    vec3 cCore    = vec3(1.36, 1.24, 0.82);
+    vec3 col = mix(cTip, cMid, smoothstep(0.05, 0.36, lum));
+    col = mix(col, cGold, smoothstep(0.34, 0.72, lum));
+    col = mix(col, cHot, smoothstep(0.68, 0.96, lum) * (1.0 - smoothstep(0.16, 0.64, y)));
 
-    vec3 col = mix(cCrimson, cOrange, smoothstep(0.18, 0.46, heat));
-    col = mix(col, cGold, smoothstep(0.44, 0.74, heat));
-    col = mix(col, cCore, smoothstep(0.74, 0.96, heat) * (1.0 - smoothstep(0.12, 0.58, y)));
-
-    gl_FragColor = vec4(col * (0.86 + 0.22 * vIntensity), alpha * 0.92);
+    // Optical premultiplied blend: soft wispy alpha at fringes, dense enough mid-body
+    // to hold rich fiery orange contrast over lit sandstone without cartoon hard edges!
+    float emitStrength = lum * edgeFade * inten * 0.80;
+    float absorbAlpha = smoothstep(0.07, 0.76, lum) * edgeFade * clamp(vIntensity, 0.0, 1.0) * 0.60;
+    gl_FragColor = vec4(col * emitStrength, clamp(absorbAlpha, 0.0, 0.84));
   }
 `;
 
@@ -211,17 +259,17 @@ const SMOKE_FRAG = /* glsl */ `
 
   void main() {
     if (vAlpha <= 0.006) discard;
-    float t = uTime * 0.85 + vPhase * 4.1;
+    float t = uTime * 0.62 + vPhase * 4.1;
     float x = (vUv.x - 0.5) * 2.0;
     float y = vUv.y;
-    float n = fbm(vec2(vUv.x * 3.1 + vPhase, y * 2.6 - t));
-    float env = smoothstep(1.0, 0.15, abs(x) + (n - 0.5) * 0.45)
-              * smoothstep(0.0, 0.22, y)
-              * smoothstep(1.0, 0.28, y);
-    float a = env * smoothstep(0.28, 0.78, n) * vAlpha;
+    float n = fbm(vec2(vUv.x * 2.9 + vPhase, y * 2.4 - t));
+    float env = smoothstep(1.0, 0.18, abs(x) + (n - 0.5) * 0.40)
+              * smoothstep(0.0, 0.24, y)
+              * smoothstep(1.0, 0.26, y);
+    float a = env * smoothstep(0.30, 0.78, n) * vAlpha;
     if (a < 0.008) discard;
-    // Warm-charcoal translucent soot wisps
-    vec3 col = mix(vec3(0.11, 0.095, 0.085), vec3(0.24, 0.19, 0.15), n);
+    // Delicate warm-grey translucent soot wisps
+    vec3 col = mix(vec3(0.14, 0.12, 0.105), vec3(0.28, 0.22, 0.17), n);
     gl_FragColor = vec4(col, a);
   }
 `;
@@ -241,8 +289,8 @@ const HALO_VERT = /* glsl */ `
   void main() {
     vUv = uv;
     vIntensity = iIntensity;
-    float f = 0.90 + 0.08 * sin(uTime * 8.9 + iPhase)
-                   + 0.04 * sin(uTime * 19.7 + iPhase * 2.1);
+    float f = 0.93 + 0.05 * sin(uTime * 5.8 + iPhase)
+                   + 0.025 * sin(uTime * 12.7 + iPhase * 2.1);
     vFlicker = f;
     vec4 mv = modelViewMatrix * vec4(iOffset, 1.0);
     mv.xy += position.xy * iScale * f * clamp(iIntensity, 0.0, 1.3);
@@ -259,11 +307,143 @@ const HALO_FRAG = /* glsl */ `
   void main() {
     if (vIntensity <= 0.01) discard;
     vec4 t = texture2D(uMap, vUv);
-    float a = t.a * 0.28 * vFlicker * clamp(vIntensity, 0.0, 1.2);
+    float a = t.a * 0.17 * vFlicker * clamp(vIntensity, 0.0, 1.2);
     if (a < 0.004) discard;
-    gl_FragColor = vec4(vec3(1.0, 0.54, 0.18) * t.rgb * (1.05 + vFlicker * 0.35), a);
+    gl_FragColor = vec4(vec3(1.0, 0.56, 0.20) * t.rgb * (1.02 + vFlicker * 0.24), a);
   }
 `;
+
+/**
+ * Builds a single cohesive 3D volumetric fire cluster geometry (6 angled curved
+ * flame ribbons + 1 submerged glowing coal-bed dome) strictly contained inside
+ * the woven basket's inner radius (r < 0.16 m) with local y = 0 seated deep
+ * among the logs at +0.128 m (6.7 cm below the basket rim -> zero floating gap).
+ */
+function buildVolumetricFireGeometry(): THREE.InstancedBufferGeometry {
+  const pos: number[] = [];
+  const nor: number[] = [];
+  const uv: number[] = [];
+  const seed: number[] = [];
+  const kind: number[] = [];
+  const idx: number[] = [];
+
+  const ribbons: {
+    cx: number;
+    cz: number;
+    y0: number;
+    w: number;
+    h: number;
+    yawDeg: number;
+    curve: number;
+    seed: number;
+  }[] = [
+    { cx: 0.0, cz: 0.0, y0: 0.0, w: 0.28, h: 0.52, yawDeg: 14, curve: 0.025, seed: 0.07 },
+    { cx: 0.0, cz: 0.0, y0: 0.0, w: 0.28, h: 0.50, yawDeg: 104, curve: -0.023, seed: 0.29 },
+    { cx: -0.062, cz: 0.036, y0: 0.004, w: 0.21, h: 0.40, yawDeg: -26, curve: 0.020, seed: 0.46 },
+    { cx: 0.060, cz: -0.038, y0: 0.004, w: 0.21, h: 0.41, yawDeg: 36, curve: -0.018, seed: 0.63 },
+    { cx: 0.034, cz: 0.060, y0: 0.005, w: 0.20, h: 0.38, yawDeg: 78, curve: 0.017, seed: 0.81 },
+    { cx: -0.038, cz: -0.056, y0: 0.005, w: 0.20, h: 0.39, yawDeg: -72, curve: -0.017, seed: 0.94 },
+  ];
+
+  const segX = 4;
+  const segY = 7;
+
+  for (let r = 0; r < ribbons.length; r++) {
+    const rb = ribbons[r];
+    const rad = (rb.yawDeg * Math.PI) / 180;
+    const cosY = Math.cos(rad);
+    const sinY = Math.sin(rad);
+    const nx = -sinY;
+    const nz = cosY;
+    const baseVert = pos.length / 3;
+
+    for (let iy = 0; iy <= segY; iy++) {
+      const ty = iy / segY;
+      // Gentle inward pinch near top so flames lean organically toward center plume
+      const widthScale = 1.0 - 0.18 * ty;
+      const bow = Math.sin(ty * Math.PI) * rb.curve;
+      for (let ix = 0; ix <= segX; ix++) {
+        const tx = ix / segX;
+        const lx = (tx - 0.5) * rb.w * widthScale;
+        const lz = bow;
+        const wx = rb.cx + lx * cosY - lz * sinY;
+        const wz = rb.cz + lx * sinY + lz * cosY;
+        const wy = rb.y0 + ty * rb.h;
+
+        pos.push(wx, wy, wz);
+        nor.push(nx, 0, nz);
+        uv.push(tx, ty);
+        seed.push(rb.seed);
+        kind.push(0);
+      }
+    }
+
+    const rowStride = segX + 1;
+    for (let iy = 0; iy < segY; iy++) {
+      for (let ix = 0; ix < segX; ix++) {
+        const a = baseVert + iy * rowStride + ix;
+        const b = a + 1;
+        const c = a + rowStride + 1;
+        const d = a + rowStride;
+        idx.push(a, b, c, a, c, d);
+      }
+    }
+  }
+
+  // Submerged glowing coal-bed fire heart dome (local y = 0.024..0.088 -> world Y = +0.152..+0.216)
+  const domeRings = 4;
+  const domeSegs = 16;
+  const domeR = 0.142;
+  const domeY0 = 0.024;
+  const domeH = 0.064;
+  const centerIdx = pos.length / 3;
+  pos.push(0, domeY0 + domeH, 0);
+  nor.push(0, 1, 0);
+  uv.push(0.5, 0.5);
+  seed.push(0.5);
+  kind.push(1);
+
+  for (let ir = 1; ir <= domeRings; ir++) {
+    const fr = ir / domeRings;
+    const rad = fr * domeR;
+    const y = domeY0 + Math.cos(fr * Math.PI * 0.5) * domeH;
+    for (let is = 0; is < domeSegs; is++) {
+      const ang = (is / domeSegs) * Math.PI * 2;
+      const ca = Math.cos(ang);
+      const sa = Math.sin(ang);
+      pos.push(ca * rad, y, sa * rad);
+      nor.push(ca * 0.35, 0.94, sa * 0.35);
+      uv.push(0.5 + ca * fr * 0.5, 0.5 + sa * fr * 0.5);
+      seed.push(0.5);
+      kind.push(1);
+    }
+  }
+
+  // Inner cap fan
+  for (let is = 0; is < domeSegs; is++) {
+    const n1 = centerIdx + 1 + is;
+    const n2 = centerIdx + 1 + ((is + 1) % domeSegs);
+    idx.push(centerIdx, n2, n1);
+  }
+  // Outer dome rings
+  for (let ir = 1; ir < domeRings; ir++) {
+    const ring0 = centerIdx + 1 + (ir - 1) * domeSegs;
+    const ring1 = centerIdx + 1 + ir * domeSegs;
+    for (let is = 0; is < domeSegs; is++) {
+      const s1 = (is + 1) % domeSegs;
+      idx.push(ring0 + is, ring0 + s1, ring1 + s1, ring0 + is, ring1 + s1, ring1 + is);
+    }
+  }
+
+  const g = new THREE.InstancedBufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  g.setAttribute('aSeed', new THREE.Float32BufferAttribute(seed, 1));
+  g.setAttribute('aKind', new THREE.Float32BufferAttribute(kind, 1));
+  g.setIndex(idx);
+  return g;
+}
 
 /* ----------------------------------------------------- physics structs */
 
@@ -449,15 +629,12 @@ export class BrazierSystem {
     this.writeBracketMatrices();
     this.writeAllDebrisMatrices();
 
-    /* 2. Instanced procedural GLSL turbulent fire */
+    /* 2. Instanced 3D volumetric fire cluster (6 angled curved ribbons + inner ember-bed dome) */
     const plane = new THREE.PlaneGeometry(1, 1);
-    const fGeo = new THREE.InstancedBufferGeometry();
-    fGeo.index = plane.index;
-    fGeo.setAttribute('position', plane.attributes.position);
-    fGeo.setAttribute('uv', plane.attributes.uv);
+    const fGeo = buildVolumetricFireGeometry();
 
     const fOff = new Float32Array(this.count * 3);
-    const fScl = new Float32Array(this.count * 2);
+    const fScl = new Float32Array(this.count);
     const fPh = new Float32Array(this.count);
     const fInt = new Float32Array(this.count);
 
@@ -467,8 +644,7 @@ export class BrazierSystem {
       fOff[i * 3] = st.mount.x + st.fx * FLAME_OFFSET_Z * s;
       fOff[i * 3 + 1] = st.mount.y + FLAME_OFFSET_Y * s;
       fOff[i * 3 + 2] = st.mount.z + st.fz * FLAME_OFFSET_Z * s;
-      fScl[i * 2] = 0.46 * s;
-      fScl[i * 2 + 1] = 0.56 * s;
+      fScl[i] = s;
       fPh[i] = i * 1.93 + (i % 5) * 0.71;
       fInt[i] = 1.0;
     }
@@ -476,7 +652,7 @@ export class BrazierSystem {
     this.flameOffsetAttr = new THREE.InstancedBufferAttribute(fOff, 3);
     this.flameIntensityAttr = new THREE.InstancedBufferAttribute(fInt, 1);
     fGeo.setAttribute('iOffset', this.flameOffsetAttr);
-    fGeo.setAttribute('iScale', new THREE.InstancedBufferAttribute(fScl, 2));
+    fGeo.setAttribute('iScale', new THREE.InstancedBufferAttribute(fScl, 1));
     fGeo.setAttribute('iPhase', new THREE.InstancedBufferAttribute(fPh, 1));
     fGeo.setAttribute('iIntensity', this.flameIntensityAttr);
     fGeo.instanceCount = this.count;
@@ -488,7 +664,10 @@ export class BrazierSystem {
       fragmentShader: FIRE_FRAG,
       transparent: true,
       depthWrite: false,
-      blending: THREE.NormalBlending,
+      blending: THREE.CustomBlending,
+      blendEquation: THREE.AddEquation,
+      blendSrc: THREE.OneFactor,
+      blendDst: THREE.OneMinusSrcAlphaFactor,
       side: THREE.DoubleSide,
     });
     this.flameMesh = new THREE.Mesh(fGeo, fMat);
@@ -509,10 +688,10 @@ export class BrazierSystem {
       const st = this.states[i];
       const s = st.mount.scale;
       hOff[i * 3] = st.mount.x + st.fx * FLAME_OFFSET_Z * s;
-      hOff[i * 3 + 1] = st.mount.y + (FLAME_OFFSET_Y + 0.16) * s;
+      hOff[i * 3 + 1] = st.mount.y + HALO_OFFSET_Y * s;
       hOff[i * 3 + 2] = st.mount.z + st.fz * FLAME_OFFSET_Z * s;
-      hScl[i * 2] = 1.65 * s;
-      hScl[i * 2 + 1] = 1.85 * s;
+      hScl[i * 2] = 1.18 * s;
+      hScl[i * 2 + 1] = 1.28 * s;
       hInt[i] = 1.0;
     }
     this.haloIntensityAttr = new THREE.InstancedBufferAttribute(hInt, 1);
@@ -553,11 +732,11 @@ export class BrazierSystem {
       const st = this.states[i];
       const s = st.mount.scale;
       smOff[i * 3] = st.mount.x + st.fx * FLAME_OFFSET_Z * s;
-      smOff[i * 3 + 1] = st.mount.y + (FLAME_OFFSET_Y + 0.34) * s;
+      smOff[i * 3 + 1] = st.mount.y + SMOKE_OFFSET_Y * s;
       smOff[i * 3 + 2] = st.mount.z + st.fz * FLAME_OFFSET_Z * s;
-      smScl[i * 2] = 0.56 * s;
-      smScl[i * 2 + 1] = 0.92 * s;
-      smAlp[i] = 0.22;
+      smScl[i * 2] = 0.46 * s;
+      smScl[i * 2 + 1] = 0.76 * s;
+      smAlp[i] = 0.14;
     }
     this.smokeOffsetAttr = new THREE.InstancedBufferAttribute(smOff, 3);
     this.smokeAlphaAttr = new THREE.InstancedBufferAttribute(smAlp, 1);
@@ -594,7 +773,7 @@ export class BrazierSystem {
     this.emberGeo.setAttribute('position', new THREE.BufferAttribute(this.emberPos, 3));
     this.emberGeo.setAttribute('color', new THREE.BufferAttribute(this.emberCol, 3));
     const emberMat = new THREE.PointsMaterial({
-      size: 0.068,
+      size: 0.038,
       map: textures.muzzle,
       vertexColors: true,
       transparent: true,
@@ -690,8 +869,11 @@ export class BrazierSystem {
         // Re-centre around bowl's physical CoM so tumbling physics spins cleanly
         geo.translate(0, -BOWL_PIVOT_Y, -BOWL_PIVOT_Z);
         const mat = (src.material as THREE.MeshStandardMaterial).clone();
-        mat.metalness = Math.min(0.24, mat.metalness ?? 0.18);
-        mat.emissiveIntensity = 1.15;
+        // Deep charred bronze/reed woven finish with warm restrained inner ember glow
+        mat.color.setHex(0x7c5e46);
+        mat.metalness = 0.08;
+        mat.roughness = 0.88;
+        mat.emissiveIntensity = 0.72;
         this.swapMesh(this.bowlMesh, geo, mat);
       }
 
@@ -701,8 +883,11 @@ export class BrazierSystem {
         // Re-centre around log cluster CoM for independent scatter tumble
         geo.translate(0, -LOGS_PIVOT_Y, -LOGS_PIVOT_Z);
         const mat = (src.material as THREE.MeshStandardMaterial).clone();
+        // Deep matte pitch-black charred firewood with vivid orange-red coal cracks
+        mat.color.setHex(0x4a3d36);
         mat.metalness = 0.0;
-        mat.emissiveIntensity = 1.65;
+        mat.roughness = 0.96;
+        mat.emissiveIntensity = 1.05;
         this.swapMesh(this.logsMesh, geo, mat);
       }
     } catch {
@@ -966,11 +1151,11 @@ export class BrazierSystem {
 
         // Flame flashes briefly while logs start falling, then extinguishes cleanly
         if (st.flameIntensity > 0) {
-          st.flameIntensity = Math.max(0, st.flameIntensity - safeDt * 3.2);
+          st.flameIntensity = Math.max(0, st.flameIntensity - safeDt * 3.4);
           this.flameIntensityAttr.setX(i, st.flameIntensity);
           this.haloIntensityAttr.setX(i, st.flameIntensity);
           // Carry dying flame puff briefly with the ejecting logs
-          this.flameOffsetAttr.setXYZ(i, st.logs.x, st.logs.y + 0.04, st.logs.z);
+          this.flameOffsetAttr.setXYZ(i, st.logs.x, st.logs.y - 0.04, st.logs.z);
           fxDirty = true;
         }
 
@@ -1012,13 +1197,13 @@ export class BrazierSystem {
       if (!st.intact) continue;
       const s = st.mount.scale;
       this.spawnEmber(
-        st.mount.x + st.fx * FLAME_OFFSET_Z * s + (Math.random() - 0.5) * 0.22 * s,
-        st.mount.y + (FLAME_OFFSET_Y + 0.08 + Math.random() * 0.22) * s,
-        st.mount.z + st.fz * FLAME_OFFSET_Z * s + (Math.random() - 0.5) * 0.22 * s,
-        (Math.random() - 0.5) * 0.26,
-        0.55 + Math.random() * 0.65,
-        (Math.random() - 0.5) * 0.26,
-        0.7 + Math.random() * 0.85,
+        st.mount.x + st.fx * FLAME_OFFSET_Z * s + (Math.random() - 0.5) * 0.18 * s,
+        st.mount.y + (0.17 + Math.random() * 0.14) * s,
+        st.mount.z + st.fz * FLAME_OFFSET_Z * s + (Math.random() - 0.5) * 0.18 * s,
+        (Math.random() - 0.5) * 0.22,
+        0.52 + Math.random() * 0.58,
+        (Math.random() - 0.5) * 0.22,
+        0.65 + Math.random() * 0.80,
         false,
       );
     }
@@ -1088,8 +1273,8 @@ export class BrazierSystem {
       this.flameOffsetAttr.setXYZ(i, fx, t.y + FLAME_OFFSET_Y * s, fz);
       this.flameIntensityAttr.setX(i, 1.0);
       this.haloIntensityAttr.setX(i, 1.0);
-      this.smokeOffsetAttr.setXYZ(i, fx, t.y + (FLAME_OFFSET_Y + 0.34) * s, fz);
-      this.smokeAlphaAttr.setX(i, 0.22);
+      this.smokeOffsetAttr.setXYZ(i, fx, t.y + SMOKE_OFFSET_Y * s, fz);
+      this.smokeAlphaAttr.setX(i, 0.14);
     }
 
     this.writeAllDebrisMatrices();
