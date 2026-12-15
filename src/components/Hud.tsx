@@ -1,12 +1,24 @@
 import { useEffect, useRef, useState } from 'react';
 import { Crosshair, Heart, Shield } from 'lucide-react';
 import type { GameEngine } from '../game/engine/game-engine';
-import type { HudSnapshot } from '../game/types';
+import type { GrenadeKind, HudSnapshot } from '../game/types';
 import { Radar } from './Radar';
 import { WEAPONS } from '../game/weapons/weapon-specs';
 import { TOUCH_TAP_SLOP } from '../game/constants';
 
 const WEAPON_KEYS = [1, 2, 3, 4, 5] as const;
+
+const GRENADE_SLOTS: {
+  kind: GrenadeKind;
+  keyNum: string;
+  label: string;
+  fullName: string;
+  color: string;
+}[] = [
+  { kind: 'he', keyNum: '6', label: 'HE', fullName: 'M67 FRAG', color: '#ef8338' },
+  { kind: 'flash', keyNum: '7', label: 'STUN', fullName: 'M84 STUN', color: '#8bd8ff' },
+  { kind: 'smoke', keyNum: '8', label: 'SMOKE', fullName: 'M18 SMOKE', color: '#c2cbd4' },
+];
 
 function fmtTime(t: number): string {
   const m = Math.floor(t / 60);
@@ -148,27 +160,95 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
     </div>
   );
 
+  const activeGrenadeMeta = snap.activeGrenade
+    ? GRENADE_SLOTS.find((g) => g.kind === snap.activeGrenade) ?? null
+    : null;
+  const pickupMeta =
+    snap.grenadePickupT > 0 && snap.grenadePickupKind
+      ? GRENADE_SLOTS.find((g) => g.kind === snap.grenadePickupKind) ?? null
+      : null;
+
   const ammoBlock = (
-    <div className="flex flex-col items-end">
+    <div className="flex flex-col items-end gap-1">
+      {/* Compact tactical grenade utility bar ([6] HE · [7] STUN · [8] SMOKE) */}
+      <div className="flex items-center gap-1">
+        {GRENADE_SLOTS.map((slot) => {
+          const count = snap.grenades[slot.kind];
+          const isActive = snap.activeGrenade === slot.kind;
+          const isPicked = pickupMeta?.kind === slot.kind;
+          return (
+            <div
+              key={slot.kind}
+              data-testid={`hud-grenade-${slot.kind}`}
+              className={`hud-plate flex items-center gap-1 ${compact ? 'px-1.5 py-0.5' : 'px-2 py-1'}`}
+              style={{
+                opacity: count > 0 || isActive ? 1 : 0.36,
+                borderColor: isActive
+                  ? slot.color
+                  : isPicked
+                    ? slot.color
+                    : 'var(--orunk-border)',
+                background: isActive
+                  ? 'rgba(24,20,16,0.92)'
+                  : isPicked
+                    ? 'rgba(34,26,18,0.88)'
+                    : undefined,
+              }}
+            >
+              {!compact && <span className="hud-caption text-[8px] opacity-70">{slot.keyNum}</span>}
+              <span
+                className="font-heading text-[9px] tracking-[0.14em]"
+                style={{ color: isActive || count > 0 ? slot.color : 'var(--orunk-muted)' }}
+              >
+                {slot.label}
+              </span>
+              <span
+                className="hud-value text-[11px] font-bold"
+                style={{ color: count > 0 ? 'var(--orunk-fg)' : 'var(--orunk-muted)' }}
+              >
+                ×{count}
+              </span>
+            </div>
+          );
+        })}
+      </div>
+
       <div className={`hud-plate flex items-end ${compact ? 'gap-2 px-2 py-1' : 'gap-3 px-3 py-2'}`}>
         <div className="flex flex-col items-end">
           <div className="flex items-center gap-2">
-            <span className="hud-caption">{snap.weaponName}</span>
-            {snap.silenced && <span className="hud-caption text-[var(--orunk-accent)]">SUPP</span>}
-            {rifleAds && <span className="hud-caption text-[#cfe6fa]">ADS</span>}
-            {snap.boltProgress > 0 && <span className="hud-caption text-[#ffd08a]">BOLT</span>}
+            <span className="hud-caption" style={activeGrenadeMeta ? { color: activeGrenadeMeta.color } : undefined}>
+              {activeGrenadeMeta ? activeGrenadeMeta.fullName : snap.weaponName}
+            </span>
+            {!activeGrenadeMeta && snap.silenced && <span className="hud-caption text-[var(--orunk-accent)]">SUPP</span>}
+            {!activeGrenadeMeta && rifleAds && <span className="hud-caption text-[#cfe6fa]">ADS</span>}
+            {!activeGrenadeMeta && snap.boltProgress > 0 && <span className="hud-caption text-[#ffd08a]">BOLT</span>}
+            {activeGrenadeMeta && (
+              <span className="hud-caption text-[#e8dcc6]">
+                {snap.grenadePriming
+                  ? snap.grenadePrimeMode === 'under'
+                    ? 'LOB READY'
+                    : 'PIN PULLED'
+                  : 'LMB THROW · RMB LOB'}
+              </span>
+            )}
           </div>
           <div className="flex items-baseline gap-1">
             <span
               className={`hud-value font-bold ${compact ? 'text-xl' : 'text-4xl'}`}
-              style={{ color: snap.mag <= 3 ? '#ff6b4a' : 'var(--orunk-fg)' }}
+              style={{
+                color: activeGrenadeMeta
+                  ? activeGrenadeMeta.color
+                  : snap.mag <= 3
+                    ? '#ff6b4a'
+                    : 'var(--orunk-fg)',
+              }}
             >
-              {snap.mag}
+              {activeGrenadeMeta ? snap.grenades[activeGrenadeMeta.kind] : snap.mag}
             </span>
             <span
               className={`hud-value text-[var(--orunk-muted)] ${compact ? 'text-xs' : 'text-lg'}`}
             >
-              / {snap.reserve}
+              {activeGrenadeMeta ? '/ 2' : `/ ${snap.reserve}`}
             </span>
           </div>
         </div>
@@ -176,17 +256,18 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
           <div className="mb-1 flex flex-col gap-0.5">
             {WEAPON_KEYS.map((id) => {
               const unlocked = snap.unlockedWeapons.includes(id);
+              const eq = !activeGrenadeMeta && snap.weapon === id;
               return (
                 <div
                   key={id}
                   className="flex items-center gap-1"
-                  style={{ opacity: snap.weapon === id ? 1 : unlocked ? 0.42 : 0.16 }}
+                  style={{ opacity: eq ? 1 : unlocked ? 0.42 : 0.16 }}
                 >
                   <span className="hud-caption w-2 text-[8px]">{id}</span>
                   <span
                     className="text-[9px]"
                     style={{
-                      color: snap.weapon === id ? 'var(--orunk-accent)' : 'var(--orunk-muted)',
+                      color: eq ? 'var(--orunk-accent)' : 'var(--orunk-muted)',
                       textDecoration: unlocked ? 'none' : 'line-through',
                     }}
                   >
@@ -198,7 +279,7 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
           </div>
         )}
       </div>
-      {snap.reloading && (
+      {snap.reloading && !activeGrenadeMeta && (
         <div className="mt-1 h-[3px] w-full overflow-hidden bg-[rgba(255,255,255,0.12)]">
           <div
             className="h-full bg-[var(--orunk-accent)]"
@@ -386,6 +467,32 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
         </div>
       )}
 
+      {/* ----------------------------------------------- enemy flashed confirm */}
+      {snap.flashedConfirmT > 0 && snap.flashedCount > 0 && snap.alive && (
+        <div
+          className="absolute left-1/2 top-[calc(50%+44px)] -translate-x-1/2"
+          style={{ opacity: Math.min(1, snap.flashedConfirmT * 2.2) }}
+        >
+          <span className="hud-caption tracking-[0.22em] text-[#9be2ff]">
+            STUNNED ×{snap.flashedCount}
+          </span>
+        </div>
+      )}
+
+      {/* --------------------------------------------- grenade pickup toast */}
+      {pickupMeta && snap.alive && (
+        <div
+          className="absolute left-1/2 bottom-[14%] -translate-x-1/2"
+          style={{ opacity: Math.min(1, snap.grenadePickupT * 2.2) }}
+        >
+          <div className="hud-plate px-3 py-1" style={{ borderColor: pickupMeta.color }}>
+            <span className="hud-caption tracking-[0.2em]" style={{ color: pickupMeta.color }}>
+              +1 {pickupMeta.fullName}
+            </span>
+          </div>
+        </div>
+      )}
+
       {/* ------------------------------------------------------- hit marker */}
       {snap.hitmarker > 0 && (
         <div
@@ -557,7 +664,7 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
                 {compact ? 'TAP ANYWHERE TO CLOSE' : 'TAB TO CLOSE · ESC FOR MENU'}
               </span>
               {!compact && (
-                <span className="hud-caption">1–5 SWAP · R RELOAD · Q LAST · V SUPPRESSOR</span>
+                <span className="hud-caption">1–5 GUNS · 6–8 / G GRENADES · R RELOAD · Q LAST · V SUPP</span>
               )}
             </div>
           </div>

@@ -8,12 +8,18 @@
 export class SoundEngine {
   private ctx: AudioContext | null = null;
   private master: GainNode | null = null;
+  private worldBus: GainNode | null = null;
+  private deafFilter: BiquadFilterNode | null = null;
+  private tinnitusOsc1: OscillatorNode | null = null;
+  private tinnitusOsc2: OscillatorNode | null = null;
+  private tinnitusGain: GainNode | null = null;
   private noise: AudioBuffer | null = null;
   private ambienceGain: GainNode | null = null;
   private ambienceSource: AudioBufferSourceNode | null = null;
   private volume = 0.6;
   private muted = false;
   private started = false;
+  private deafCutoffNow = 22000;
 
   init(): void {
     if (this.started) {
@@ -30,6 +36,19 @@ export class SoundEngine {
     master.gain.value = this.muted ? 0 : this.volume;
     master.connect(ctx.destination);
     this.master = master;
+
+    // Acoustic trauma low-pass bus: normally wide open (22 kHz); slammed down on M84 flash stun!
+    const deafFilter = ctx.createBiquadFilter();
+    deafFilter.type = 'lowpass';
+    deafFilter.frequency.value = 22000;
+    deafFilter.Q.value = 0.72;
+    deafFilter.connect(master);
+    this.deafFilter = deafFilter;
+
+    const worldBus = ctx.createGain();
+    worldBus.gain.value = 1.0;
+    worldBus.connect(deafFilter);
+    this.worldBus = worldBus;
 
     // 2 s of white noise, reused by every noise voice
     const len = Math.floor(ctx.sampleRate * 2);
@@ -54,13 +73,14 @@ export class SoundEngine {
   /* ------------------------------------------------------------- voices */
   private connectOut(node: AudioNode, pan = 0): void {
     const ctx = this.ctx;
-    if (!ctx || !this.master) return;
+    const dest = this.worldBus ?? this.master;
+    if (!ctx || !dest) return;
     if (Math.abs(pan) > 0.02 && typeof ctx.createStereoPanner === 'function') {
       const p = ctx.createStereoPanner();
       p.pan.value = Math.max(-1, Math.min(1, pan));
-      node.connect(p).connect(this.master);
+      node.connect(p).connect(dest);
     } else {
-      node.connect(this.master);
+      node.connect(dest);
     }
   }
 
@@ -311,10 +331,191 @@ export class SoundEngine {
     }
   }
 
+  /* ----------------------------------------------------------- grenades */
+
+  /** Crisp metallic cotter-pin slide & ring tug when priming a grenade. */
+  pinPull(): void {
+    this.tone(1950, 2850, 0.045, 0.08, 'triangle', 0);
+    this.noiseVoice(0.055, 4200, 3.2, 0.075, 'bandpass', 1.25);
+    this.tone(3400, 2900, 0.06, 0.065, 'sine', 0.055);
+  }
+
+  /** Spring-loaded safety spoon ping + metallic flutter on grenade release. */
+  spoonPing(): void {
+    this.tone(2450, 1980, 0.09, 0.09, 'sine', 0);
+    this.tone(4120, 3650, 0.07, 0.055, 'triangle', 0.008);
+    this.noiseVoice(0.04, 5200, 2.4, 0.06, 'highpass', 1.2);
+  }
+
+  /** Arm swing whoosh when releasing an overhand throw or underhand lob. */
+  grenadeThrow(underhand: boolean): void {
+    this.noiseVoice(underhand ? 0.11 : 0.16, underhand ? 520 : 780, 1.1, underhand ? 0.09 : 0.14, 'bandpass', 0.9);
+    this.spoonPing();
+  }
+
+  /** Tactical metal-rack chime when picking up a floor grenade. */
+  grenadePickup(): void {
+    this.tone(540, 740, 0.07, 0.08, 'triangle', 0);
+    this.tone(1180, 1480, 0.09, 0.07, 'sine', 0.055);
+    this.noiseVoice(0.045, 3100, 2.5, 0.05, 'bandpass', 1.1);
+  }
+
+  /** Distance-attenuated metallic canister bounce off stone/brick floors & walls. */
+  grenadeBounce(kind: 'he' | 'flash' | 'smoke', dist: number, pan: number, speed: number): void {
+    const velScale = Math.min(1, Math.max(0.2, speed / 9.0));
+    const gain = this.atten(dist, 5.5, 24) * 0.65 * velScale;
+    if (gain <= 0.015) return;
+    const baseFreq = kind === 'he' ? 680 : kind === 'flash' ? 1120 : 540;
+    const jitter = 0.92 + Math.random() * 0.16;
+    this.tone(baseFreq * jitter, baseFreq * 0.72 * jitter, 0.085, 0.13 * gain, 'triangle', 0, pan);
+    this.tone(baseFreq * 2.15 * jitter, baseFreq * 1.8 * jitter, 0.065, 0.075 * gain, 'sine', 0.004, pan);
+    this.noiseVoice(0.05, 2600, 2.0, 0.11 * gain, 'bandpass', 1.05, pan);
+  }
+
+  /** Multi-layer sub-bass thump + concussive blast crack + stone debris rain for M67 HE. */
+  heExplode(dist: number, pan: number): void {
+    const gain = this.atten(dist, 12.0, 46);
+    if (gain <= 0.01) return;
+    // Sub-bass pressure wave punch
+    this.tone(118, 28, 0.58, 0.56 * gain, 'sine', 0, pan);
+    this.tone(185, 42, 0.36, 0.34 * gain, 'triangle', 0.005, pan);
+    // Supersonic initial crack + low cavern detonation roar
+    this.noiseVoice(0.14, 2400, 0.7, 0.52 * gain, 'bandpass', 1.0, pan);
+    this.noiseVoice(0.85, 360, 0.55, 0.55 * gain, 'lowpass', 0.72, pan);
+    this.noiseVoice(1.25, 190, 0.45, 0.36 * gain, 'lowpass', 0.55, pan);
+    // Shrapnel & stone grit rain ~0.28-0.65 s after blast
+    this.noiseVoice(0.28, 3200, 1.3, 0.15 * gain, 'bandpass', 1.15, pan);
+    this.tone(240, 110, 0.09, 0.1 * gain, 'triangle', 0.28, pan);
+    this.tone(310, 145, 0.08, 0.08 * gain, 'triangle', 0.44, pan);
+  }
+
+  /** Blinding supersonic magnesium crack of an M84 Stun / Flashbang in world space. */
+  flashBang(dist: number, pan: number): void {
+    const gain = this.atten(dist, 11.0, 42);
+    if (gain <= 0.01) return;
+    this.tone(195, 52, 0.22, 0.42 * gain, 'triangle', 0, pan);
+    this.noiseVoice(0.12, 3400, 0.65, 0.58 * gain, 'highpass', 1.15, pan);
+    this.noiseVoice(0.42, 950, 0.7, 0.38 * gain, 'bandpass', 0.9, pan);
+    this.tone(2800, 1200, 0.16, 0.18 * gain, 'sine', 0, pan);
+  }
+
+  /**
+   * Acoustic trauma on player stun: slams the global world low-pass filter down
+   * to underwater muffling (~400 Hz) while playing a bypass-routed dual-harmonic
+   * tinnitus ear-ring that smoothly fades as hearing opens back to 22 kHz.
+   */
+  flashStun(strength: number, duration: number): void {
+    const s = Math.max(0, Math.min(1, strength));
+    if (s < 0.08) return;
+    const dur = Math.max(0.7, duration);
+    const minCut = Math.round(400 + (1 - s) * 2600);
+    this.deafCutoffNow = minCut;
+
+    const ctx = this.ctx;
+    if (!ctx || !this.master || !this.deafFilter) return;
+
+    const now = ctx.currentTime;
+    const df = this.deafFilter.frequency;
+    df.cancelScheduledValues(now);
+    df.value = Math.min(df.value, minCut);
+    df.setValueAtTime(Math.min(df.value, minCut), now);
+    // Hold muffled peak briefly, then organically open hearing back up
+    const hold = dur * 0.28;
+    df.setValueAtTime(minCut, now + hold);
+    df.exponentialRampToValueAtTime(22000, now + dur);
+
+    // Replace any previous tinnitus oscillator cleanly
+    this.stopTinnitusNodes();
+
+    const tGain = ctx.createGain();
+    const peakGain = 0.045 + s * 0.145;
+    tGain.gain.setValueAtTime(0.0001, now);
+    tGain.gain.exponentialRampToValueAtTime(peakGain, now + 0.035);
+    tGain.gain.setValueAtTime(peakGain, now + hold);
+    tGain.gain.exponentialRampToValueAtTime(0.0001, now + dur * 0.96);
+    // Bypass deafFilter directly to master so tinnitus stays piercing while the world is muffled!
+    tGain.connect(this.master);
+
+    // Primary ear-ring + subtle beating high harmonic for eerie realism
+    const osc1 = ctx.createOscillator();
+    osc1.type = 'sine';
+    osc1.frequency.setValueAtTime(3860, now);
+    osc1.frequency.linearRampToValueAtTime(3690, now + dur);
+
+    const osc2 = ctx.createOscillator();
+    osc2.type = 'sine';
+    osc2.frequency.setValueAtTime(7712, now);
+    osc2.frequency.linearRampToValueAtTime(7390, now + dur);
+
+    const g2 = ctx.createGain();
+    g2.gain.value = 0.22;
+
+    osc1.connect(tGain);
+    osc2.connect(g2).connect(tGain);
+    osc1.start(now);
+    osc2.start(now);
+    osc1.stop(now + dur + 0.05);
+    osc2.stop(now + dur + 0.05);
+
+    this.tinnitusOsc1 = osc1;
+    this.tinnitusOsc2 = osc2;
+    this.tinnitusGain = tGain;
+  }
+
+  /** Restore wide-open hearing immediately (on death, respawn, round reset). */
+  clearFlashStun(): void {
+    this.deafCutoffNow = 22000;
+    this.stopTinnitusNodes();
+    if (this.ctx && this.deafFilter) {
+      const now = this.ctx.currentTime;
+      this.deafFilter.frequency.cancelScheduledValues(now);
+      this.deafFilter.frequency.value = 22000;
+      this.deafFilter.frequency.setValueAtTime(22000, now);
+    }
+  }
+
+  /** Expose current low-pass cutoff (Hz) for diagnostics & verification. */
+  getDeafCutoff(): number {
+    if (this.deafFilter) return this.deafFilter.frequency.value;
+    return this.deafCutoffNow;
+  }
+
+  private stopTinnitusNodes(): void {
+    try {
+      this.tinnitusOsc1?.stop();
+    } catch {
+      /* already stopped */
+    }
+    try {
+      this.tinnitusOsc2?.stop();
+    } catch {
+      /* already stopped */
+    }
+    this.tinnitusOsc1?.disconnect();
+    this.tinnitusOsc2?.disconnect();
+    this.tinnitusGain?.disconnect();
+    this.tinnitusOsc1 = null;
+    this.tinnitusOsc2 = null;
+    this.tinnitusGain = null;
+  }
+
+  /** Initial ignition pop + sustained pressurized vent hiss of an M18 Smoke canister. */
+  smokePop(dist: number, pan: number): void {
+    const gain = this.atten(dist, 9.0, 32);
+    if (gain <= 0.015) return;
+    // Ignition cap pop
+    this.tone(240, 88, 0.11, 0.22 * gain, 'triangle', 0, pan);
+    this.noiseVoice(0.16, 1600, 1.1, 0.24 * gain, 'bandpass', 1.0, pan);
+    // Pressurized 6-port vent hiss billowing out
+    this.noiseVoice(1.85, 2900, 0.9, 0.22 * gain, 'bandpass', 0.95, pan);
+    this.noiseVoice(2.3, 1150, 0.7, 0.16 * gain, 'lowpass', 0.85, pan);
+  }
+
   /* ------------------------------------------------------------ ambience */
   private startAmbience(): void {
     const ctx = this.ctx;
-    if (!ctx || !this.master || !this.noise) return;
+    const dest = this.worldBus ?? this.master;
+    if (!ctx || !dest || !this.noise) return;
     const src = ctx.createBufferSource();
     src.buffer = this.noise;
     src.loop = true;
@@ -330,7 +531,7 @@ export class SoundEngine {
     const lfoGain = ctx.createGain();
     lfoGain.gain.value = 0.014;
     lfo.connect(lfoGain).connect(g.gain);
-    src.connect(lp).connect(g).connect(this.master);
+    src.connect(lp).connect(g).connect(dest);
     src.start();
     lfo.start();
     this.ambienceSource = src;
@@ -344,6 +545,7 @@ export class SoundEngine {
   }
 
   dispose(): void {
+    this.stopTinnitusNodes();
     try {
       this.ambienceSource?.stop();
     } catch {
@@ -351,6 +553,8 @@ export class SoundEngine {
     }
     this.ambienceSource = null;
     this.ambienceGain = null;
+    this.worldBus = null;
+    this.deafFilter = null;
     if (this.ctx) {
       void this.ctx.close();
       this.ctx = null;

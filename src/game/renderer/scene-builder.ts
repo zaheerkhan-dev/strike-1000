@@ -124,6 +124,8 @@ export interface StaticScene {
     weaponDamage: number,
     weaponId: WeaponId,
   ) => WallDamageResult;
+  blastWalls: (cx: number, cy: number, cz: number, radius: number) => number;
+  blastBraziers: (cx: number, cy: number, cz: number, radius: number) => number;
   getWallStats: () => { totalCells: number; brokenCells: number; activeDebris: number };
   reset: () => void;
   dispose: () => void;
@@ -516,6 +518,8 @@ export function buildStaticScene(
       weaponDamage,
       weaponId,
     ) => walls.damageAt(solidIndex, hx, hy, hz, nx, ny, nz, dx, dy, dz, weaponDamage, weaponId),
+    blastWalls: (cx, cy, cz, radius) => walls.blastAt(cx, cy, cz, radius),
+    blastBraziers: (cx, cy, cz, radius) => braziers.blastNear(cx, cy, cz, radius),
     getWallStats: () => walls.getStats(),
     reset,
     dispose,

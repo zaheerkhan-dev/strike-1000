@@ -21,6 +21,7 @@ export type TouchActionId =
   | 'crouch'
   | 'reload'
   | 'lastWeapon'
+  | 'grenade'
   | 'walk'
   | 'suppressor'
   | 'weaponStrip'
@@ -63,6 +64,7 @@ export const BASE_SIZE: Record<TouchActionId, number> = {
   crouch: 52,
   reload: 50,
   lastWeapon: 46,
+  grenade: 48,
   walk: 46,
   suppressor: 46,
   weaponStrip: 0,
@@ -181,6 +183,7 @@ function threeFinger(): TouchLayout {
       mk('crouch', 0.8, 0.6, 0.95),
       mk('reload', 0.685, 0.725, 0.9),
       mk('lastWeapon', 0.685, 0.885, 0.85),
+      mk('grenade', 0.685, 0.565, 0.9),
       /* Analog stick tilt already walks silently, so this starts hidden. */
       mk('walk', 0.6, 0.9, 0.85, 1, false),
       mk('suppressor', 0.5, 0.855, 0.85),
@@ -204,6 +207,7 @@ function twoFinger(): TouchLayout {
       mk('crouch', 0.79, 0.595, 0.95),
       mk('reload', 0.675, 0.72, 0.9),
       mk('lastWeapon', 0.675, 0.885, 0.85),
+      mk('grenade', 0.675, 0.56, 0.9),
       mk('walk', 0.6, 0.9, 0.85, 1, false),
       mk('suppressor', 0.5, 0.855, 0.85),
     ],
@@ -226,6 +230,7 @@ function fourClaw(): TouchLayout {
       mk('jump', 0.29, 0.9, 1.05),
       mk('reload', 0.72, 0.7, 0.95),
       mk('lastWeapon', 0.72, 0.87, 0.9),
+      mk('grenade', 0.72, 0.535, 0.9),
       mk('walk', 0.63, 0.9, 0.9, 1, false),
       mk('suppressor', 0.5, 0.855, 0.85),
     ],
@@ -248,6 +253,7 @@ function sniper(): TouchLayout {
       mk('jump', 0.92, 0.56, 0.95),
       mk('reload', 0.665, 0.78, 0.9),
       mk('lastWeapon', 0.665, 0.9, 0.85),
+      mk('grenade', 0.56, 0.78, 0.9),
       mk('walk', 0.56, 0.92, 0.85, 1, false),
       mk('suppressor', 0.45, 0.855, 0.85, 1, false),
     ],

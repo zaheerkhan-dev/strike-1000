@@ -1465,6 +1465,8 @@ export interface BotPose {
   reloadProgress?: number; // 0..1
   /** Hit flinch intensity (0..1) when freshly struck by a bullet. */
   hitFlinch?: number;
+  /** M84 flashbang blindness intensity (0..1): raises left hand over visor. */
+  blinded?: number;
 }
 
 export class BotModel {
@@ -1853,10 +1855,12 @@ export class BotModel {
     dy = Math.atan2(Math.sin(dy), Math.cos(dy));
     this.prevYaw = p.yaw;
     const lead = Math.max(-0.34, Math.min(0.34, dy * 5.5));
+    const blind = Math.max(0, Math.min(1, p.blinded ?? 0));
+    const blindEase = blind * blind * (3 - 2 * blind);
     this.head.rotation.set(
-      crouch * 0.8 + pitch * 0.45 + flinchKick * 0.8,
-      -trunkYaw * 0.85 + lead,
-      -pelvisList * 0.3 - strafeBank * 0.6,
+      crouch * 0.8 + pitch * 0.45 + flinchKick * 0.8 - blindEase * 0.22,
+      -trunkYaw * 0.85 + lead + blindEase * 0.36,
+      -pelvisList * 0.3 - strafeBank * 0.6 + blindEase * 0.14,
     );
 
     /* ---- rifle pose & recoil / reload --------------------------------- */
@@ -1865,18 +1869,18 @@ export class BotModel {
     const breath = Math.sin(p.phase * 0.5) * 0.004 * (1 - strideNow);
 
     // Keep weapon horizontal and pointed downrange even during deep crouch
-    const gunPitch = crouch * 0.86 + pitch * 0.52 + recoil * 0.14 - reloadArc * 0.26;
-    const gunYaw = -trunkYaw;
-    const gunRoll = reloadArc * 0.36;
+    const gunPitch = crouch * 0.86 + pitch * 0.52 + recoil * 0.14 - reloadArc * 0.26 - blindEase * 0.32;
+    const gunYaw = -trunkYaw - blindEase * 0.18;
+    const gunRoll = reloadArc * 0.36 + blindEase * 0.26;
 
     this.gun.position.set(
-      GUN_X - reloadArc * 0.03,
-      GUN_Y + breath - hipDev * 0.06 - reloadArc * 0.04,
-      GUN_Z + recoil * 0.032,
+      GUN_X - reloadArc * 0.03 + blindEase * 0.035,
+      GUN_Y + breath - hipDev * 0.06 - reloadArc * 0.04 - blindEase * 0.055,
+      GUN_Z + recoil * 0.032 + blindEase * 0.025,
     );
     this.gun.rotation.set(gunPitch, gunYaw, gunRoll);
 
-    /* ---- real-time 2-bone arm IK (hands locked to weapon!) ------------ */
+    /* ---- real-time 2-bone arm IK (hands locked to weapon or shielding eyes!) ---- */
     if (this.skinned) {
       this.group.updateMatrixWorld(true);
       vGripRWorld.copy(this.weaponSpec.grip).applyMatrix4(this.gun.matrixWorld);
@@ -1884,6 +1888,11 @@ export class BotModel {
         .copy(this.weaponSpec.support)
         .lerp(this.weaponSpec.mag, reloadArc * 0.92)
         .applyMatrix4(this.gun.matrixWorld);
+      if (blindEase > 0.01) {
+        // Shield visor/eyes with left hand while blinded by M84 flashbang!
+        tmpV1.set(0.03, HEAD_Y + 0.03, -0.175).applyMatrix4(this.torso.matrixWorld);
+        vGripLWorld.lerp(tmpV1, blindEase);
+      }
 
       this.skinned.applyLiving({
         yaw: p.yaw,
@@ -1923,6 +1932,11 @@ export class BotModel {
         .copy(this.weaponSpec.support)
         .lerp(this.weaponSpec.mag, reloadArc * 0.92)
         .applyMatrix4(this.gun.matrix);
+      if (blindEase > 0.01) {
+        // Smoothly lift left gloved hand straight in front of visor/eyes while blinded!
+        tmpV1.set(0.03, HEAD_Y + 0.03, -0.175);
+        vIkGripL.lerp(tmpV1, blindEase);
+      }
 
       solveArmRealtime(
         SHOULDER_X,
@@ -1940,8 +1954,8 @@ export class BotModel {
         SHOULDER_Y,
         vIkGripL,
         -0.88,
-        -0.62,
-        0.34,
+        -0.62 + blindEase * 0.85,
+        0.34 - blindEase * 0.55,
         -1,
         this.armL,
         this.foreL,

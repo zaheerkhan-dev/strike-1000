@@ -1,0 +1,197 @@
+import { useEffect, useRef } from 'react';
+import type { GameEngine } from '../game/engine/game-engine';
+import type { ScreenFxState } from '../game/types';
+
+/**
+ * 60 fps zero-React-re-render sensory screen overlay for:
+ *   1. M84 Flashbang Retinal Afterimage Burn-In (exact captured WebGL frame
+ *      ghosted, bleached, and lagging behind player head turns + chromatic
+ *      double-vision split + blinding whiteout + peripheral recovery haze)
+ *   2. M18 Volumetric Smoke inside-cloud fog veil tinted by corridor torchlight
+ *
+ * Driven directly via `engine.subscribeScreenFx(...)` mutating canvas/DOM refs
+ * in place so frame pacing stays silky at 60–240 Hz.
+ */
+export function FlashOverlay({ engine }: { engine: GameEngine }) {
+  const afterCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const ghostRedRef = useRef<HTMLCanvasElement | null>(null);
+  const whiteRef = useRef<HTMLDivElement | null>(null);
+  const haloRef = useRef<HTMLDivElement | null>(null);
+  const smokeRef = useRef<HTMLDivElement | null>(null);
+  const lastSnapId = useRef(-1);
+
+  useEffect(() => {
+    const syncSnapshot = (fx: ScreenFxState): void => {
+      if (fx.flashSnapshotId === lastSnapId.current || !fx.flashSnapshotCanvas) return;
+      lastSnapId.current = fx.flashSnapshotId;
+      const src = fx.flashSnapshotCanvas;
+
+      // Primary bleached retinal burn-in canvas
+      const main = afterCanvasRef.current;
+      if (main) {
+        if (main.width !== src.width || main.height !== src.height) {
+          main.width = src.width;
+          main.height = src.height;
+        }
+        const ctx = main.getContext('2d');
+        if (ctx) {
+          ctx.clearRect(0, 0, main.width, main.height);
+          ctx.filter = 'brightness(1.42) contrast(1.32) saturate(0.28) blur(1.4px)';
+          ctx.drawImage(src, 0, 0, main.width, main.height);
+          ctx.filter = 'none';
+          // Subtle warm-white highlight bloom burned into the retina
+          ctx.globalCompositeOperation = 'screen';
+          ctx.fillStyle = 'rgba(232, 240, 255, 0.24)';
+          ctx.fillRect(0, 0, main.width, main.height);
+          ctx.globalCompositeOperation = 'source-over';
+        }
+      }
+
+      // Secondary offset chromatic double-vision echo canvas
+      const ghost = ghostRedRef.current;
+      if (ghost) {
+        if (ghost.width !== src.width || ghost.height !== src.height) {
+          ghost.width = src.width;
+          ghost.height = src.height;
+        }
+        const gctx = ghost.getContext('2d');
+        if (gctx) {
+          gctx.clearRect(0, 0, ghost.width, ghost.height);
+          gctx.filter = 'brightness(1.35) contrast(1.45) saturate(0.15) blur(2.6px)';
+          gctx.drawImage(src, 0, 0, ghost.width, ghost.height);
+          gctx.filter = 'none';
+          gctx.globalCompositeOperation = 'multiply';
+          gctx.fillStyle = 'rgba(185, 228, 255, 1.0)';
+          gctx.fillRect(0, 0, ghost.width, ghost.height);
+          gctx.globalCompositeOperation = 'source-over';
+        }
+      }
+    };
+
+    const onFx = (fx: ScreenFxState): void => {
+      syncSnapshot(fx);
+
+      // 1. Retinal Afterimage Burn-In (drifts gently behind player yaw/pitch turns!)
+      const main = afterCanvasRef.current;
+      if (main) {
+        if (fx.flashAfterimage > 0.005) {
+          main.style.display = 'block';
+          main.style.opacity = fx.flashAfterimage.toFixed(3);
+          const scale = 1.04 + fx.flashBlur * 0.035;
+          main.style.transform = `translate3d(${fx.flashDriftX.toFixed(1)}px, ${fx.flashDriftY.toFixed(1)}px, 0) scale(${scale.toFixed(4)})`;
+        } else {
+          main.style.display = 'none';
+        }
+      }
+
+      // 2. Chromatic double-vision retinal echo
+      const ghost = ghostRedRef.current;
+      if (ghost) {
+        const gOp = fx.flashAfterimage * fx.flashBlur * 0.58;
+        if (gOp > 0.006) {
+          ghost.style.display = 'block';
+          ghost.style.opacity = gOp.toFixed(3);
+          const gx = -fx.flashDriftX * 0.85 + (8 + fx.flashBlur * 12);
+          const gy = -fx.flashDriftY * 0.65 + fx.flashBlur * 5;
+          ghost.style.transform = `translate3d(${gx.toFixed(1)}px, ${gy.toFixed(1)}px, 0) scale(1.06)`;
+        } else {
+          ghost.style.display = 'none';
+        }
+      }
+
+      // 3. Peak blinding whiteout flash veil
+      const white = whiteRef.current;
+      if (white) {
+        if (fx.flashWhite > 0.004) {
+          white.style.display = 'block';
+          white.style.opacity = Math.min(1, fx.flashWhite).toFixed(3);
+        } else {
+          white.style.display = 'none';
+        }
+      }
+
+      // 4. Concussive peripheral glare & recovery vignette
+      const halo = haloRef.current;
+      if (halo) {
+        if (fx.flashBlur > 0.008) {
+          halo.style.display = 'block';
+          halo.style.opacity = Math.min(0.92, fx.flashBlur * 0.85).toFixed(3);
+        } else {
+          halo.style.display = 'none';
+        }
+      }
+
+      // 5. Inside-smoke atmospheric volumetric fog veil
+      const smoke = smokeRef.current;
+      if (smoke) {
+        if (fx.smokeVeil > 0.008) {
+          const w = fx.smokeWarmth;
+          const r = Math.round(138 + w * 26);
+          const g = Math.round(142 + w * 14);
+          const b = Math.round(146 - w * 8);
+          smoke.style.display = 'block';
+          smoke.style.opacity = Math.min(0.92, fx.smokeVeil).toFixed(3);
+          smoke.style.background = `radial-gradient(circle at 50% 45%, rgba(${r},${g},${b},0.88) 0%, rgba(${Math.round(r * 0.78)},${Math.round(g * 0.78)},${Math.round(b * 0.80)},0.96) 100%)`;
+        } else {
+          smoke.style.display = 'none';
+        }
+      }
+    };
+
+    return engine.subscribeScreenFx(onFx);
+  }, [engine]);
+
+  return (
+    <div
+      data-testid="flash-overlay"
+      className="pointer-events-none absolute inset-0 z-[12] overflow-hidden"
+    >
+      {/* Inside M18 smoke cloud fog veil */}
+      <div
+        ref={smokeRef}
+        className="absolute inset-0"
+        style={{ display: 'none', backdropFilter: 'blur(3px)' }}
+      />
+
+      {/* Primary exact-frame Retinal Afterimage Burn-In */}
+      <canvas
+        ref={afterCanvasRef}
+        className="absolute inset-0 h-full w-full object-cover"
+        style={{ display: 'none', willChange: 'transform, opacity' }}
+      />
+
+      {/* Double-vision chromatic retinal echo */}
+      <canvas
+        ref={ghostRedRef}
+        className="absolute inset-0 h-full w-full object-cover"
+        style={{
+          display: 'none',
+          mixBlendMode: 'screen',
+          willChange: 'transform, opacity',
+        }}
+      />
+
+      {/* Concussive peripheral glare haze during stun recovery */}
+      <div
+        ref={haloRef}
+        className="absolute inset-0"
+        style={{
+          display: 'none',
+          background:
+            'radial-gradient(circle at 50% 50%, rgba(255,252,245,0.06) 28%, rgba(235,244,255,0.52) 76%, rgba(255,255,255,0.88) 100%)',
+        }}
+      />
+
+      {/* Blinding magnesium whiteout core */}
+      <div
+        ref={whiteRef}
+        className="absolute inset-0"
+        style={{
+          display: 'none',
+          background:
+            'radial-gradient(circle at 50% 50%, #ffffff 0%, #fbfdff 58%, #eef4fa 100%)',
+        }}
+      />
+    </div>
+  );
+}

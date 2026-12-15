@@ -1029,6 +1029,26 @@ export class BrazierSystem {
     return true;
   }
 
+  /** Detonate/knock off all intact braziers within an HE explosion blast sphere. */
+  blastNear(cx: number, cy: number, cz: number, radius: number): number {
+    const r2 = radius * radius;
+    let knocked = 0;
+    for (let i = 0; i < this.count; i++) {
+      const st = this.states[i];
+      if (!st.intact) continue;
+      const dx = st.hitX - cx;
+      const dy = st.hitY - cy;
+      const dz = st.hitZ - cz;
+      const d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 > r2) continue;
+      const d = Math.sqrt(d2) || 0.01;
+      if (this.destroyAt(i, (dx / d) * 1.4, (dy / d) * 0.8 + 0.5, (dz / d) * 1.4)) {
+        knocked++;
+      }
+    }
+    return knocked;
+  }
+
   private spawnEmber(
     x: number,
     y: number,

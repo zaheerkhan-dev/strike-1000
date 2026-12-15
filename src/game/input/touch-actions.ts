@@ -18,7 +18,8 @@ export type GlyphKey =
   | 'footprints'
   | 'compass'
   | 'pause'
-  | 'grid';
+  | 'grid'
+  | 'flame';
 
 export interface ActionMeta {
   label: string;
@@ -88,6 +89,12 @@ export const ACTIONS: Record<TouchActionId, ActionMeta> = {
     hint: 'Re-zero the gyro to your current aim',
   },
   pause: { label: 'MENU', glyph: 'pause', tone: 'default', hint: 'Pause · settings · layout' },
+  grenade: {
+    label: 'NADE',
+    glyph: 'flame',
+    tone: 'default',
+    hint: 'Cycle HE · Stun · Smoke (Fire = Throw · Zoom = Lob)',
+  },
 };
 
 export function actionMeta(id: TouchActionId): ActionMeta {

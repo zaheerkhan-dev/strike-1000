@@ -249,6 +249,16 @@ export interface Bot {
   stuckT: number;
   /** consecutive wedged samples — drives the unstick heading */
   stuckN: number;
+  /* ---- M84 stun / flashbang state ---- */
+  /** remaining seconds of flashbang blindness */
+  blindedT: number;
+  /** initial stun duration for smooth animation blend curve */
+  blindPeak: number;
+  /** world retreat direction while blinded */
+  blindDirX: number;
+  blindDirZ: number;
+  /** panic blind-fire cooldown */
+  blindFireT: number;
 }
 
 export interface BotWorld {
@@ -264,6 +274,15 @@ export interface BotWorld {
   noiseX: number;
   noiseZ: number;
   noiseT: number;
+  /** Optional tactical M18 smoke cloud sightline check. */
+  isSmokeBlocked?: (
+    x1: number,
+    y1: number,
+    z1: number,
+    x2: number,
+    y2: number,
+    z2: number,
+  ) => boolean;
   damagePlayer(
     amount: number,
     headshot: boolean,
@@ -450,6 +469,11 @@ export function createBot(
     stuckZ: z,
     stuckT: 0,
     stuckN: 0,
+    blindedT: 0,
+    blindPeak: 1,
+    blindDirX: 0,
+    blindDirZ: 1,
+    blindFireT: 0,
   };
 }
 
@@ -526,6 +550,30 @@ export class BotController {
     }
   }
 
+  /**
+   * Apply M84 Stun / Flashbang blindness to a bot. Immediately breaks target
+   * lock and drives an unsteady retreat away from the flash source.
+   */
+  applyFlash(bot: Bot, duration: number, fromX: number, fromZ: number): void {
+    if (!bot.alive || duration <= 0.15) return;
+    if (duration > bot.blindedT) {
+      bot.blindedT = duration;
+      bot.blindPeak = Math.max(duration, 0.8);
+    }
+    bot.hasTarget = false;
+    bot.targetVisible = false;
+    bot.targetBot = null;
+    bot.aimReady = false;
+    bot.blindFireT = 0.35 + Math.random() * 0.55;
+    // Retreat / stumble away from the blast with slight lateral wobble
+    const dx = bot.pos.x - fromX;
+    const dz = bot.pos.z - fromZ;
+    const d = Math.hypot(dx, dz) || 1;
+    const ang = Math.atan2(dz / d, dx / d) + (Math.random() - 0.5) * 1.1;
+    bot.blindDirX = Math.cos(ang);
+    bot.blindDirZ = Math.sin(ang);
+  }
+
   /* ----------------------------------------------------------- perception */
   private canSee(
     bx: number,
@@ -535,6 +583,7 @@ export class BotController {
     ty: number,
     tz: number,
     solids: AABB[],
+    world?: BotWorld,
   ): boolean {
     const dx = tx - bx;
     const dy = ty - by;
@@ -542,10 +591,19 @@ export class BotController {
     const dist = Math.hypot(dx, dy, dz);
     if (dist < 0.01) return true;
     const t = raycastSolids(bx, by, bz, dx / dist, dy / dist, dz / dist, dist, solids, scratchNormal).t;
-    return t >= dist - 0.12;
+    if (t < dist - 0.12) return false;
+    if (world?.isSmokeBlocked && world.isSmokeBlocked(bx, by, bz, tx, ty, tz)) return false;
+    return true;
   }
 
   private perceive(bot: Bot, world: BotWorld): void {
+    // Blinded bots cannot see or acquire targets until flash wears down
+    if (bot.blindedT > 0.35) {
+      bot.hasTarget = false;
+      bot.targetVisible = false;
+      bot.targetBot = null;
+      return;
+    }
     const p = this.params;
     const cosFov = Math.cos((p.viewFov * Math.PI) / 360);
     const fx = -Math.sin(bot.yaw);
@@ -602,8 +660,8 @@ export class BotController {
       // (standing head @ ~1.58 m clears 1.20 m brick, while crouching @ ~0.99 m stays hidden).
       const chestY = feetY + height * 0.62;
       const headY = feetY + height * 0.9;
-      const chestVis = this.canSee(bot.pos.x, eyeY, bot.pos.z, x, chestY, z, world.solids);
-      const headVis = !chestVis && this.canSee(bot.pos.x, eyeY, bot.pos.z, x, headY, z, world.solids);
+      const chestVis = this.canSee(bot.pos.x, eyeY, bot.pos.z, x, chestY, z, world.solids, world);
+      const headVis = !chestVis && this.canSee(bot.pos.x, eyeY, bot.pos.z, x, headY, z, world.solids, world);
       if (!chestVis && !headVis) return;
 
       let score = 1000 - dist;
@@ -943,9 +1001,62 @@ export class BotController {
       bot.alerted = Math.max(0, bot.alerted - dt);
       bot.firing = Math.max(0, bot.firing - dt * 8);
       bot.hitFlinch = Math.max(0, bot.hitFlinch - dt * 6.5);
+      bot.blindedT = Math.max(0, bot.blindedT - dt);
 
       if (!bot.alive) {
+        bot.blindedT = 0;
         bot.deathT += dt;
+        continue;
+      }
+
+      /* -------------------------------------------- flashed / blinded AI */
+      if (bot.blindedT > 0.35) {
+        bot.hasTarget = false;
+        bot.targetVisible = false;
+        bot.targetBot = null;
+        bot.crouchWanted = false;
+        // Stumble slowly away from flash with disoriented yaw wobble
+        this.moveTowards(
+          bot,
+          bot.pos.x + bot.blindDirX * 1.8,
+          bot.pos.z + bot.blindDirZ * 1.8,
+          p.moveSpeed * 0.44,
+          dt,
+        );
+        bot.yaw += Math.sin(world.time * 4.2 + bot.id * 1.7) * 0.85 * dt;
+        bot.pitch += (-0.12 - bot.pitch) * (1 - Math.exp(-6 * dt));
+        // Occasional panicked wild shot while blind (massive inaccuracy, harmless unless point-blank)
+        bot.blindFireT -= dt;
+        const specBlind = WEAPONS[bot.weapon];
+        if (bot.blindFireT <= 0 && bot.mag > 0 && bot.reloadT <= 0 && bot.blindedT > 0.9) {
+          bot.blindFireT = 0.65 + Math.random() * 0.9;
+          bot.mag--;
+          bot.firing = 1;
+          const wy = bot.yaw + (Math.random() - 0.5) * 0.65;
+          const wp = (Math.random() - 0.5) * 0.25;
+          const cp = Math.cos(wp);
+          const dx0 = -Math.sin(wy) * cp;
+          const dy0 = Math.sin(wp);
+          const dz0 = -Math.cos(wy) * cp;
+          const ox = bot.pos.x;
+          const oy = bot.pos.y + bot.eye;
+          const oz = bot.pos.z;
+          const wh = raycastSolids(ox, oy, oz, dx0, dy0, dz0, 45, world.solids, scratchNormal);
+          world.botFired(
+            bot,
+            ox + dx0 * wh.t,
+            oy + dy0 * wh.t,
+            oz + dz0 * wh.t,
+            wh.surface !== 'none',
+            scratchNormal.x,
+            scratchNormal.y,
+            scratchNormal.z,
+          );
+          void specBlind;
+        }
+        bot.pos.x = Math.max(-ARENA_X, Math.min(ARENA_X, bot.pos.x));
+        bot.pos.z = Math.max(-ARENA_Z, Math.min(ARENA_Z, bot.pos.z));
+        bot.pos.y = Math.max(0, Math.min(CEILING_Y - bot.height, bot.pos.y));
         continue;
       }
 

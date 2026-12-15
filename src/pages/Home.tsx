@@ -3,6 +3,7 @@ import { GameEngine } from '../game/engine/game-engine';
 import { DEFAULT_SETTINGS, type MatchSettings } from '../game/types';
 import { Lobby } from '../components/Lobby';
 import { Hud } from '../components/Hud';
+import { FlashOverlay } from '../components/FlashOverlay';
 import { MatchResult } from '../components/MatchResult';
 import { PauseMenu } from '../components/PauseMenu';
 import { TouchControls } from '../components/TouchControls';
@@ -306,6 +307,8 @@ function GameScreen({
       style={{ touchAction: 'none', userSelect: 'none', WebkitUserSelect: 'none' }}
     >
       <canvas ref={canvasRef} data-testid="game-canvas" className="absolute inset-0 block h-full w-full" />
+
+      {engine && !result && <FlashOverlay engine={engine} />}
 
       {/* The result screen carries its own scoreboard, so the live HUD would
           only add clutter behind it. */}

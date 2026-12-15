@@ -845,6 +845,45 @@ export class DestructibleWallSystem {
     };
   }
 
+  /**
+   * Apply radial HE blast destruction to nearby outer sandstone veneer cells.
+   * Respects torch-bracket protection so wall brackets never float, and caps
+   * the rubble shower so a single frag blasts a ragged 4-12 block crater cleanly.
+   */
+  blastAt(cx: number, cy: number, cz: number, radius: number): number {
+    const r2 = radius * radius;
+    let brokenNow = 0;
+    const maxBreak = 12;
+
+    for (let i = 0; i < this.cells.length && brokenNow < maxBreak; i++) {
+      const c = this.cells[i];
+      if (c.broken || c.protected) continue;
+      const dx = c.cx - cx;
+      const dy = c.cy - cy;
+      const dz = c.cz - cz;
+      const d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 > r2) continue;
+      // Only blast faces facing toward (or tangential to) the explosion
+      const d = Math.sqrt(d2) || 0.01;
+      const facing = -(dx * c.nx + dz * c.nz) / d;
+      if (facing < -0.2) continue;
+
+      const falloff = 1 - d / radius;
+      const blastDmg = 145 * falloff * (0.78 + Math.random() * 0.42);
+      c.hp -= blastDmg;
+      if (c.hp <= 0) {
+        c.broken = true;
+        c.hp = 0;
+        this.hideCellGeometry(c);
+        // Launch sculpted rubble chunks outward from the blast centre
+        this.spawnRubbleBurst(c, -dx / d, -dy / d, -dz / d, brokenNow < 5);
+        brokenNow++;
+      }
+    }
+
+    return brokenNow;
+  }
+
   /* ------------------------------------------------------------ update */
 
   update(dt: number): void {

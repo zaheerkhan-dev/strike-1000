@@ -4,6 +4,7 @@ import {
   ChevronUp,
   Compass,
   Crosshair,
+  Flame,
   Footprints,
   Pause,
   Repeat,
@@ -42,6 +43,7 @@ export const GLYPHS: Record<GlyphKey, LucideIcon> = {
   compass: Compass,
   pause: Pause,
   grid: Crosshair,
+  flame: Flame,
 };
 
 /** `left/top` percentages of the safe frame, centred on the anchor point. */
@@ -253,9 +255,14 @@ export function TouchControls({
         prev.reloading === s.reloading &&
         prev.mag === s.mag &&
         prev.reserve === s.reserve &&
-        prev.alive === s.alive
+        prev.alive === s.alive &&
+        prev.activeGrenade === s.activeGrenade &&
+        prev.priming === s.priming &&
+        prev.grenades.he === s.grenades.he &&
+        prev.grenades.flash === s.grenades.flash &&
+        prev.grenades.smoke === s.grenades.smoke
           ? prev
-          : { ...s },
+          : { ...s, grenades: { ...s.grenades } },
       );
     }, 140);
     return () => window.clearInterval(id);
@@ -409,6 +416,8 @@ export function TouchControls({
         return ts.walking;
       case 'suppressor':
         return ts.silenced;
+      case 'grenade':
+        return ts.activeGrenade !== null;
       default:
         return false;
     }
@@ -448,6 +457,8 @@ export function TouchControls({
         return { onTap: () => engine.touchQuickSwitch() };
       case 'suppressor':
         return { onTap: () => engine.touchToggleSuppressor() };
+      case 'grenade':
+        return { onTap: () => engine.touchCycleGrenade() };
       case 'gyroRecenter':
         return { onTap: () => gyro.recenter() };
       case 'pause':

@@ -5,7 +5,7 @@
  * Axes: +X east, -Z north (CT), +Z south (T), +Y up. Origin = arena centre.
  */
 import { BRICK_HEIGHT, CEILING_Y } from '../constants';
-import type { AABB, TorchMount, Waypoint, WeaponPickupDef } from '../types';
+import type { AABB, GrenadePickupDef, TorchMount, Waypoint, WeaponPickupDef } from '../types';
 
 const stone = (
   minX: number,
@@ -182,6 +182,28 @@ export const PICKUPS: WeaponPickupDef[] = [
   // West / East AWP alcove spawns
   { x: -16.2, z: 0, weapon: 5, label: 'AWP' },
   { x: 16.2, z: 0, weapon: 5, label: 'AWP' },
+];
+
+/* ---------------------------------------- respawning grenade floor pads */
+/* 12 perfectly symmetric tactical pads across spawns, central lanes & flanks.
+ * Every coordinate is verified clear of SHELL, PILLARS, BRICKS and PICKUPS. */
+export const GRENADE_PICKUPS: GrenadePickupDef[] = [
+  // North (CT) spawn utility rack (behind B1 brick cover — tight readable trio!)
+  { x: -2.2, z: -13.0, kind: 'he' },
+  { x: 0.0, z: -13.0, kind: 'flash' },
+  { x: 2.2, z: -13.0, kind: 'smoke' },
+  // South (T) spawn utility rack (exact mirror behind B4 brick cover)
+  { x: 2.2, z: 13.0, kind: 'he' },
+  { x: 0.0, z: 13.0, kind: 'flash' },
+  { x: -2.2, z: 13.0, kind: 'smoke' },
+  // Central mid-corridor contested HE restocks (between P1/P2 and P3/P4)
+  { x: 0.0, z: -2.6, kind: 'he' },
+  { x: 0.0, z: 2.6, kind: 'he' },
+  // West & East inner flank lanes (pop-flash & sightline smoke pads)
+  { x: -6.7, z: -2.4, kind: 'flash' },
+  { x: -6.7, z: 2.4, kind: 'smoke' },
+  { x: 6.7, z: -2.4, kind: 'smoke' },
+  { x: 6.7, z: 2.4, kind: 'flash' },
 ];
 
 /* ------------------------------------------------------- nav waypoints */

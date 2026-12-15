@@ -11,6 +11,19 @@ import {
   BASE_FOV,
   CEILING_Y,
   FIXED_DT,
+  FLASH_BOT_MAX_DURATION,
+  FLASH_FULL_DURATION,
+  FLASH_MAX_RANGE,
+  GRENADE_MAX_COUNT,
+  GRENADE_PIN_TIME,
+  GRENADE_START_COUNT,
+  GRENADE_THROW_SPEED_OVER,
+  GRENADE_THROW_SPEED_UNDER,
+  HE_BLAST_RADIUS,
+  HE_BRAZIER_BLAST_RADIUS,
+  HE_INNER_RADIUS,
+  HE_MAX_DAMAGE,
+  HE_WALL_BLAST_RADIUS,
   LOOK_UNIT,
   MAX_DT,
   MAX_STEPS,
@@ -22,11 +35,14 @@ import {
 import { SOLIDS, STONE_SOLIDS, BRICK_SOLIDS, CT_SPAWNS, T_SPAWNS, PICKUPS } from '../map/map-1000';
 import type {
   DamageArc,
+  GrenadeInventory,
+  GrenadeKind,
   HudSnapshot,
   KillFeedEntry,
   MatchSettings,
   RadarBlip,
   ScoreRow,
+  ScreenFxState,
   Team,
   TouchState,
   WeaponId,
@@ -38,7 +54,9 @@ import { buildStaticScene, type StaticScene } from '../renderer/scene-builder';
 import { BotModel, disposeBotMaterials } from '../renderer/bot-models';
 import { buildArenaEnvMap } from '../renderer/env-map';
 import { EffectsPool } from '../renderer/effects-pool';
+import { disposeGrenadeTemplates } from '../renderer/grenade-models';
 import { ViewModel } from '../renderer/viewmodel';
+import { GrenadeSystem } from '../systems/grenade-system';
 import { SoundEngine } from '../audio/sound-engine';
 import {
   NO_HIT,
@@ -83,6 +101,7 @@ export class GameEngine {
   private envMap: THREE.Texture;
   private staticScene: StaticScene;
   private effects: EffectsPool;
+  private grenades: GrenadeSystem;
   private viewmodel: ViewModel;
   private sound = new SoundEngine();
 
@@ -133,6 +152,51 @@ export class GameEngine {
   private fireHeld = false;
   private pickupCooldown = 0;
 
+  /* tactical grenades (`1` of each on spawn, max `2`, 5 s floor respawns) */
+  private grenadeCounts: GrenadeInventory = {
+    he: GRENADE_START_COUNT,
+    flash: GRENADE_START_COUNT,
+    smoke: GRENADE_START_COUNT,
+  };
+  private activeGrenade: GrenadeKind | null = null;
+  private grenadePriming = false;
+  private grenadePrimeT = 0;
+  private grenadePrimeMode: 'over' | 'under' = 'over';
+  private grenadeThrowing = false;
+  private grenadeThrowT = 0;
+  private grenadeLaunched = false;
+  private grenadeThrowKind: GrenadeKind = 'he';
+  private grenadePickupKind: GrenadeKind | null = null;
+  private grenadePickupT = 0;
+  private flashedCount = 0;
+  private flashedConfirmT = 0;
+
+  /* 60 fps M84 retinal burn-in stun + M18 inside-smoke sensory channel */
+  private flashAge = 0;
+  private flashDur = 0;
+  private flashPeak = 0;
+  private flashCapturePending = false;
+  private flashSnapCanvas: HTMLCanvasElement | null = null;
+  private flashDriftX = 0;
+  private flashDriftY = 0;
+  private flashPrevYaw = 0;
+  private flashPrevPitch = 0;
+  private flashSwayRoll = 0;
+  private flashSwayPitch = 0;
+  private screenFxListeners = new Set<(fx: ScreenFxState) => void>();
+  private screenFx: ScreenFxState = {
+    flashWhite: 0,
+    flashAfterimage: 0,
+    flashBlur: 0,
+    flashDriftX: 0,
+    flashDriftY: 0,
+    flashSnapshotId: 0,
+    flashSnapshotCanvas: null,
+    smokeVeil: 0,
+    smokeWarmth: 0.35,
+  };
+  private scratchSmoke = { density: 0, warmth: 0.35 };
+
   /* input */
   private keys = new Set<string>();
   private mouseDx = 0;
@@ -156,6 +220,9 @@ export class GameEngine {
     reserve: 0,
     alive: true,
     walking: false,
+    activeGrenade: null,
+    grenades: { he: GRENADE_START_COUNT, flash: GRENADE_START_COUNT, smoke: GRENADE_START_COUNT },
+    priming: false,
   };
 
   /* bots */
@@ -246,7 +313,27 @@ export class GameEngine {
     this.effects = new EffectsPool(this.textures);
     this.scene.add(this.effects.group);
 
+    this.grenades = new GrenadeSystem(
+      SOLIDS,
+      this.textures.muzzle,
+      {
+        onBounce: (kind, x, _y, z, speed) => {
+          const sp = this.spatialOf(x, z);
+          this.sound.grenadeBounce(kind, sp.dist, sp.pan, speed);
+        },
+        onHeDetonate: (x, y, z, ownerIsPlayer) => this.handleHeDetonate(x, y, z, ownerIsPlayer),
+        onFlashDetonate: (x, y, z, ownerIsPlayer) => this.handleFlashDetonate(x, y, z, ownerIsPlayer),
+        onSmokeIgnite: (x, _y, z) => {
+          const sp = this.spatialOf(x, z);
+          this.sound.smokePop(sp.dist, sp.pan);
+        },
+      },
+      this.settings.graphics,
+    );
+    this.scene.add(this.grenades.group);
+
     this.viewmodel = new ViewModel(this.textures);
+    this.viewmodel.setEnvironment(this.envMap);
     this.viewmodel.setSkin(this.settings.skin);
 
     this.resetWeapons();
@@ -267,6 +354,8 @@ export class GameEngine {
       noiseX: 0,
       noiseZ: 0,
       noiseT: 0,
+      isSmokeBlocked: (x1, y1, z1, x2, y2, z2) =>
+        this.grenades.isSegmentBlockedBySmoke(x1, y1, z1, x2, y2, z2),
       damagePlayer: (a, h, leg, w, name, team, id, fx, fz) =>
         this.damagePlayer(a, h, leg, w, name, team, id, fx, fz),
       damageBot: (t, a, h, leg, w, name, team, id, isPlayer, fx, fz) =>
@@ -423,6 +512,7 @@ export class GameEngine {
       }
     }
     this.viewmodel.cancelReload();
+    this.resetGrenadesForSpawn();
     this.resetLookAccumulator();
   }
 
@@ -513,9 +603,13 @@ export class GameEngine {
     if (e.code === 'KeyR') this.startReload();
     if (e.code === 'KeyQ') this.quickSwitch();
     if (e.code === 'KeyV') this.toggleSilencer();
+    if (e.code === 'KeyG') this.cycleGrenade();
     if (e.code.startsWith('Digit')) {
       const n = Number(e.code.slice(5));
       if (n >= 1 && n <= 5) this.switchWeapon(n as WeaponId);
+      else if (n === 6) this.equipGrenade('he');
+      else if (n === 7) this.equipGrenade('flash');
+      else if (n === 8) this.equipGrenade('smoke');
     }
     if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'Space'].includes(e.code)) e.preventDefault();
   };
@@ -531,19 +625,36 @@ export class GameEngine {
       return;
     }
     if (e.button === 0) {
-      this.fireHeld = true;
-      this.tryFire();
+      if (this.activeGrenade) {
+        this.startGrenadePrime('over');
+      } else {
+        this.fireHeld = true;
+        this.tryFire();
+      }
     } else if (e.button === 2) {
-      this.zoomHeld = true;
-      this.toggleZoom();
+      if (this.activeGrenade) {
+        this.startGrenadePrime('under');
+      } else {
+        this.zoomHeld = true;
+        this.toggleZoom();
+      }
     }
   };
 
   private onMouseUp = (e: MouseEvent): void => {
-    if (e.button === 0) this.fireHeld = false;
+    if (e.button === 0) {
+      this.fireHeld = false;
+      if (this.activeGrenade && this.grenadePriming && this.grenadePrimeMode === 'over') {
+        this.releaseGrenadeThrow();
+      }
+    }
     if (e.button === 2) {
       this.zoomHeld = false;
-      if (this.weaponId !== 5) this.scoped = 0;
+      if (this.activeGrenade && this.grenadePriming && this.grenadePrimeMode === 'under') {
+        this.releaseGrenadeThrow();
+      } else if (this.weaponId !== 5) {
+        this.scoped = 0;
+      }
     }
   };
 
@@ -581,8 +692,17 @@ export class GameEngine {
   }
 
   private switchWeapon(id: WeaponId): void {
-    if (id === this.weaponId || !this.canUse(id)) return;
-    this.lastWeapon = this.weaponId;
+    const leavingGrenade = this.activeGrenade !== null;
+    if (!leavingGrenade && id === this.weaponId) return;
+    if (!this.canUse(id)) return;
+    if (leavingGrenade) {
+      this.activeGrenade = null;
+      this.grenadePriming = false;
+      this.grenadeThrowing = false;
+      this.grenadeLaunched = false;
+    } else {
+      this.lastWeapon = this.weaponId;
+    }
     this.weaponId = id;
     this.scoped = 0;
     this.pendingRescope = 0;
@@ -597,10 +717,318 @@ export class GameEngine {
   }
 
   private quickSwitch(): void {
+    if (this.activeGrenade) {
+      this.switchWeapon(this.weaponId);
+      return;
+    }
     if (!this.canUse(this.lastWeapon)) return;
     const prev = this.weaponId;
     this.switchWeapon(this.lastWeapon);
     this.lastWeapon = prev;
+  }
+
+  /* ---------------------------------------------------------- grenades */
+
+  private resetGrenadesForSpawn(): void {
+    this.grenadeCounts.he = GRENADE_START_COUNT;
+    this.grenadeCounts.flash = GRENADE_START_COUNT;
+    this.grenadeCounts.smoke = GRENADE_START_COUNT;
+    this.activeGrenade = null;
+    this.grenadePriming = false;
+    this.grenadePrimeT = 0;
+    this.grenadeThrowing = false;
+    this.grenadeThrowT = 0;
+    this.grenadeLaunched = false;
+    this.grenadePickupKind = null;
+    this.grenadePickupT = 0;
+    this.flashedCount = 0;
+    this.flashedConfirmT = 0;
+    this.clearPlayerFlash();
+    this.viewmodel.setWeapon(this.weaponId, this.silenced);
+  }
+
+  private clearPlayerFlash(): void {
+    this.flashAge = 0;
+    this.flashDur = 0;
+    this.flashPeak = 0;
+    this.flashCapturePending = false;
+    this.flashDriftX = 0;
+    this.flashDriftY = 0;
+    this.flashSwayRoll = 0;
+    this.flashSwayPitch = 0;
+    this.screenFx.flashWhite = 0;
+    this.screenFx.flashAfterimage = 0;
+    this.screenFx.flashBlur = 0;
+    this.screenFx.flashDriftX = 0;
+    this.screenFx.flashDriftY = 0;
+    this.sound.clearFlashStun();
+    this.emitScreenFx();
+  }
+
+  /** Equip a specific grenade (`'he' | 'flash' | 'smoke'`) if the player carries >= 1. */
+  equipGrenade(kind: GrenadeKind): boolean {
+    if (!this.alive || this.grenadeThrowing) return false;
+    if (this.grenadeCounts[kind] <= 0) return false;
+    if (this.activeGrenade === kind) return true;
+    this.activeGrenade = kind;
+    this.grenadePriming = false;
+    this.grenadePrimeT = 0;
+    this.grenadeThrowing = false;
+    this.grenadeThrowT = 0;
+    this.grenadeLaunched = false;
+    this.scoped = 0;
+    this.pendingRescope = 0;
+    this.boltTimer = 0;
+    this.reloadTimer = 0;
+    this.fireHeld = false;
+    this.viewmodel.cancelReload();
+    this.viewmodel.setGrenade(kind);
+    this.sound.weaponDraw();
+    return true;
+  }
+
+  /** `G` / mobile `NADE` quick-cycle through available grenades (`he -> flash -> smoke`). */
+  cycleGrenade(): void {
+    if (!this.alive || this.grenadeThrowing) return;
+    const order: GrenadeKind[] = ['he', 'flash', 'smoke'];
+    const startIdx = this.activeGrenade ? (order.indexOf(this.activeGrenade) + 1) % 3 : 0;
+    for (let step = 0; step < 3; step++) {
+      const k = order[(startIdx + step) % 3];
+      if (this.grenadeCounts[k] > 0) {
+        if (this.activeGrenade === k) {
+          // Pressing G when only one grenade type remains toggles smoothly back to your gun
+          this.switchWeapon(this.weaponId);
+        } else {
+          this.equipGrenade(k);
+        }
+        return;
+      }
+    }
+    this.sound.empty();
+  }
+
+  private startGrenadePrime(mode: 'over' | 'under'): void {
+    if (!this.alive || !this.activeGrenade || this.grenadeThrowing || this.grenadePriming) return;
+    if (this.grenadeCounts[this.activeGrenade] <= 0) return;
+    this.grenadePriming = true;
+    this.grenadePrimeMode = mode;
+    this.grenadePrimeT = 0;
+    this.sound.pinPull();
+    this.vibrate(10);
+  }
+
+  private releaseGrenadeThrow(): void {
+    if (!this.alive || !this.activeGrenade || !this.grenadePriming || this.grenadeThrowing) return;
+    this.grenadePriming = false;
+    this.grenadeThrowing = true;
+    this.grenadeThrowT = 0;
+    this.grenadeLaunched = false;
+    this.grenadeThrowKind = this.activeGrenade;
+    this.sound.grenadeThrow(this.grenadePrimeMode === 'under');
+    this.vibrate(14);
+  }
+
+  private launchHeldGrenade(): void {
+    const kind = this.grenadeThrowKind;
+    if (this.grenadeCounts[kind] <= 0) return;
+    this.grenadeCounts[kind] = Math.max(0, this.grenadeCounts[kind] - 1);
+    this.playerSpawnProtect = 0;
+
+    const under = this.grenadePrimeMode === 'under';
+    const cp = Math.cos(this.basePitch);
+    const fx = -Math.sin(this.baseYaw) * cp;
+    const fy = Math.sin(this.basePitch);
+    const fz = -Math.cos(this.baseYaw) * cp;
+    const rx = Math.cos(this.baseYaw);
+    const rz = -Math.sin(this.baseYaw);
+
+    const ox = this.body.pos.x + fx * 0.36 + rx * 0.12;
+    const oy = Math.min(CEILING_Y - 0.16, this.body.pos.y + this.body.eye - 0.08 + fy * 0.25);
+    const oz = this.body.pos.z + fz * 0.36 + rz * 0.12;
+
+    const baseSpd = under ? GRENADE_THROW_SPEED_UNDER : GRENADE_THROW_SPEED_OVER;
+    const loft = under ? 2.15 : 2.95;
+    const vx = fx * baseSpd + this.body.vel.x * 0.38;
+    const vy = fy * baseSpd + loft + Math.max(0, this.body.vel.y * 0.25);
+    const vz = fz * baseSpd + this.body.vel.z * 0.38;
+
+    this.grenades.spawnThrow(kind, ox, oy, oz, vx, vy, vz, rx, rz, true);
+  }
+
+  private hasBlastLos(x1: number, y1: number, z1: number, x2: number, y2: number, z2: number): boolean {
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const dz = z2 - z1;
+    const dist = Math.hypot(dx, dy, dz);
+    if (dist < 0.08) return true;
+    const hit = raycastSolids(x1, y1, z1, dx / dist, dy / dist, dz / dist, dist, SOLIDS, this.scratchNormal);
+    return hit.t >= dist - 0.14;
+  }
+
+  /** M67 HE Frag detonation: audio, 2-layer wall & brazier destruction, camera shock, & LOS blast damage. */
+  private handleHeDetonate(x: number, y: number, z: number, ownerIsPlayer: boolean): void {
+    const by = Math.max(0.2, y);
+    const sp = this.spatialOf(x, z);
+    this.sound.heExplode(sp.dist, sp.pan);
+    this.bots.alertBots(x, z, this.world, undefined, 1.4);
+
+    // Physical arena destruction synergy: blast outer sandstone veneer & knock off wall braziers!
+    const brokenWalls = this.staticScene.blastWalls(x, by + 0.35, z, HE_WALL_BLAST_RADIUS);
+    if (brokenWalls > 0) this.sound.stoneBreak(sp.dist, sp.pan);
+    const knockedBraziers = this.staticScene.blastBraziers(x, by + 0.35, z, HE_BRAZIER_BLAST_RADIUS);
+    if (knockedBraziers > 0) this.sound.brazierDestroy(sp.dist, sp.pan);
+
+    // Camera blast shockwave punch scaled by proximity
+    const pDist = Math.hypot(this.body.pos.x - x, this.body.pos.y + 0.9 - by, this.body.pos.z - z);
+    if (pDist < 12.5 && this.alive) {
+      const k = Math.pow(1 - pDist / 12.5, 1.6);
+      this.hurtPunchPitch += k * 0.095;
+      this.hurtPunchRoll += (Math.random() < 0.5 ? -1 : 1) * k * 0.075;
+      this.vibrate(Math.round(18 + k * 42));
+    }
+
+    const blastFalloff = (dist: number): number => {
+      if (dist >= HE_BLAST_RADIUS) return 0;
+      if (dist <= HE_INNER_RADIUS) return HE_MAX_DAMAGE;
+      const frac = 1 - (dist - HE_INNER_RADIUS) / (HE_BLAST_RADIUS - HE_INNER_RADIUS);
+      return HE_MAX_DAMAGE * frac * frac;
+    };
+
+    // Player self-damage / blast damage (LOS checked against SOLIDS cover)
+    if (this.alive && pDist < HE_BLAST_RADIUS) {
+      const chestY = this.body.pos.y + this.body.height * 0.58;
+      if (this.hasBlastLos(x, by + 0.22, z, this.body.pos.x, chestY, this.body.pos.z)) {
+        const dmg = blastFalloff(pDist);
+        if (dmg >= 2) {
+          this.damagePlayer(
+            dmg,
+            false,
+            false,
+            1,
+            ownerIsPlayer ? 'YOU' : 'HE',
+            'CT',
+            PLAYER_REF,
+            x,
+            z,
+            'HE',
+          );
+        }
+      }
+    }
+
+    // Bots blast damage (respects TDM/FFA rules, LOS checked, feeds killfeed as 'HE')
+    let hitEnemy = false;
+    for (let i = 0; i < this.bots.bots.length; i++) {
+      const b = this.bots.bots[i];
+      if (!b.alive) continue;
+      if (ownerIsPlayer && this.settings.mode !== 'FFA' && b.team === 'CT') continue;
+      const d = Math.hypot(b.pos.x - x, b.pos.y + b.height * 0.55 - by, b.pos.z - z);
+      if (d >= HE_BLAST_RADIUS) continue;
+      if (!this.hasBlastLos(x, by + 0.22, z, b.pos.x, b.pos.y + b.height * 0.58, b.pos.z)) continue;
+      const dmg = blastFalloff(d);
+      if (dmg < 2) continue;
+      hitEnemy = true;
+      this.damageBot(b, dmg, false, false, 1, 'YOU', 'CT', PLAYER_REF, ownerIsPlayer, x, z, 'HE');
+    }
+    if (hitEnemy && ownerIsPlayer) {
+      this.hitmarkerT = 0.28;
+      this.sound.hit();
+    }
+  }
+
+  /** M84 Stun / Flashbang detonation: LOS + angle stun for player (retinal burn-in + tinnitus) & bots! */
+  private handleFlashDetonate(x: number, y: number, z: number, ownerIsPlayer: boolean): void {
+    const fy = Math.max(0.18, y);
+    const sp = this.spatialOf(x, z);
+    this.sound.flashBang(sp.dist, sp.pan);
+    this.bots.alertBots(x, z, this.world, undefined, 1.2);
+
+    // 1. Player flash calculation (fair LOS + look-angle scaling!)
+    if (this.alive) {
+      const px = this.body.pos.x;
+      const py = this.body.pos.y + this.body.eye;
+      const pz = this.body.pos.z;
+      const dx = x - px;
+      const dy = fy + 0.16 - py;
+      const dz = z - pz;
+      const dist = Math.hypot(dx, dy, dz);
+      if (dist < FLASH_MAX_RANGE && this.hasBlastLos(px, py, pz, x, fy + 0.16, z)) {
+        const cp = Math.cos(this.basePitch);
+        const fwx = -Math.sin(this.baseYaw) * cp;
+        const fwy = Math.sin(this.basePitch);
+        const fwz = -Math.cos(this.baseYaw) * cp;
+        const inv = 1 / Math.max(0.01, dist);
+        const dot = (dx * fwx + dy * fwy + dz * fwz) * inv;
+        const distFactor = Math.max(0.25, 1 - (dist / FLASH_MAX_RANGE) * 0.72);
+
+        // Facing directly -> full burn-in; peripheral -> strong glare; turned away -> brief glare!
+        let angleMult: number;
+        if (dot > 0.35) angleMult = 1.0;
+        else if (dot > -0.15) angleMult = 0.48 + ((dot + 0.15) / 0.5) * 0.42;
+        else angleMult = 0.2;
+
+        const strength = Math.min(1, distFactor * angleMult);
+        const dur = Math.max(0.85, FLASH_FULL_DURATION * strength);
+        this.applyPlayerFlash(strength, dur);
+      }
+    }
+
+    // 2. Bot AI blinding (same fair LOS & look-angle math + left-hand-over-visor 3D pose!)
+    let flashedEnemies = 0;
+    for (let i = 0; i < this.bots.bots.length; i++) {
+      const b = this.bots.bots[i];
+      if (!b.alive) continue;
+      const bx = b.pos.x;
+      const by = b.pos.y + b.eye;
+      const bz = b.pos.z;
+      const dx = x - bx;
+      const dy = fy + 0.16 - by;
+      const dz = z - bz;
+      const dist = Math.hypot(dx, dy, dz);
+      if (dist >= FLASH_MAX_RANGE) continue;
+      if (!this.hasBlastLos(bx, by, bz, x, fy + 0.16, z)) continue;
+
+      const fx = -Math.sin(b.yaw);
+      const fz = -Math.cos(b.yaw);
+      const flat = Math.hypot(dx, dz) || 1;
+      const dot = (dx / flat) * fx + (dz / flat) * fz;
+      const distFactor = Math.max(0.32, 1 - (dist / FLASH_MAX_RANGE) * 0.65);
+      const angleMult = dot > 0.2 ? 1.0 : dot > -0.25 ? 0.65 : 0.38;
+      const dur = Math.max(1.1, FLASH_BOT_MAX_DURATION * distFactor * angleMult);
+
+      this.bots.applyFlash(b, dur, x, z);
+      const isEnemy = this.settings.mode === 'FFA' || b.team !== 'CT';
+      if (isEnemy) flashedEnemies++;
+    }
+
+    if (ownerIsPlayer && flashedEnemies > 0) {
+      this.flashedCount = flashedEnemies;
+      this.flashedConfirmT = 1.75;
+      this.hitmarkerT = 0.22;
+      this.sound.hit();
+    }
+  }
+
+  /** Trigger the 5-layer AAA player stun (retinal capture, sway, muffling + tinnitus). */
+  applyPlayerFlash(strength: number, duration: number): void {
+    const s = Math.max(0.12, Math.min(1, strength));
+    const dur = Math.max(0.75, duration);
+    // Keep strongest active stun if stacked
+    const rem = Math.max(0, this.flashDur - this.flashAge);
+    if (dur > rem || s > this.flashPeak * 0.8) {
+      this.flashAge = 0;
+      this.flashDur = dur;
+      this.flashPeak = s;
+    }
+    this.flashCapturePending = true;
+    this.flashPrevYaw = this.baseYaw;
+    this.flashPrevPitch = this.basePitch;
+    this.flashDriftX = 0;
+    this.flashDriftY = 0;
+    this.hurtPunchPitch += 0.055 * s;
+    this.hurtPunchRoll += (Math.random() < 0.5 ? -1 : 1) * 0.065 * s;
+    this.sound.flashStun(s, dur);
+    this.vibrate(Math.round(25 + s * 45));
   }
 
   private toggleSilencer(): void {
@@ -972,6 +1400,7 @@ export class GameEngine {
     attackerId: number,
     fromX: number,
     fromZ: number,
+    weaponLabelOverride?: string,
   ): void {
     if (!this.alive || this.playerSpawnProtect > 0) return;
     const spec = WEAPONS[weapon];
@@ -1009,6 +1438,9 @@ export class GameEngine {
       this.vibrate(30);
       this.scoped = 0;
       this.pendingRescope = 0;
+      this.grenadePriming = false;
+      this.grenadeThrowing = false;
+      this.clearPlayerFlash();
       this.sound.death();
       const killer = this.botById(attackerId);
       if (killer) killer.kills++;
@@ -1016,7 +1448,7 @@ export class GameEngine {
       this.pushFeed(
         attackerName,
         'YOU',
-        spec.short,
+        weaponLabelOverride ?? spec.short,
         headshot,
         attackerTeam,
         'CT',
@@ -1041,6 +1473,7 @@ export class GameEngine {
     attackerIsPlayer: boolean,
     fromX: number,
     fromZ: number,
+    weaponLabelOverride?: string,
   ): void {
     if (!target.alive || target.spawnProtect > 0) return;
     const spec = WEAPONS[weapon];
@@ -1080,7 +1513,7 @@ export class GameEngine {
       this.pushFeed(
         attackerName,
         target.name,
-        spec.short,
+        weaponLabelOverride ?? spec.short,
         headshot,
         attackerTeam,
         target.team,
@@ -1408,6 +1841,7 @@ export class GameEngine {
     b.pathIdx = 0;
     b.stuckT = 0;
     b.stuckN = 0;
+    b.blindedT = 0;
     b.spawnProtect = spawnProtect;
     this.botModels.get(b.id)?.reset();
   }
@@ -1457,6 +1891,7 @@ export class GameEngine {
     this.damageArcs.length = 0;
     this.hurtLog.clear();
     this.effects.reset();
+    this.grenades.reset();
     this.staticScene.reset();
     const ffa = this.settings.mode === 'FFA';
     const ffaSlots = this.shuffleIndices(ALL_SPAWNS.length, 0);
@@ -1525,10 +1960,50 @@ export class GameEngine {
     this.headshotT = Math.max(0, this.headshotT - dt);
     this.killConfirmT = Math.max(0, this.killConfirmT - dt);
     this.hurtFlashT = Math.max(0, this.hurtFlashT - dt);
+    this.grenadePickupT = Math.max(0, this.grenadePickupT - dt);
+    this.flashedConfirmT = Math.max(0, this.flashedConfirmT - dt);
     this.playerSpawnProtect = Math.max(0, this.playerSpawnProtect - dt);
     const punchDecay = Math.exp(-12 * dt);
     this.hurtPunchPitch *= punchDecay;
     this.hurtPunchRoll *= punchDecay;
+
+    /* grenade prime, throw release & auto-switch back to gun */
+    if (this.grenadePriming) {
+      this.grenadePrimeT = Math.min(1, this.grenadePrimeT + dt / GRENADE_PIN_TIME);
+    }
+    if (this.grenadeThrowing) {
+      this.grenadeThrowT += dt;
+      if (!this.grenadeLaunched && this.grenadeThrowT >= 0.08) {
+        this.grenadeLaunched = true;
+        this.launchHeldGrenade();
+      }
+      if (this.grenadeThrowT >= 0.36) {
+        this.grenadeThrowing = false;
+        this.grenadeThrowT = 0;
+        this.grenadeLaunched = false;
+        this.activeGrenade = null;
+        this.viewmodel.setWeapon(this.weaponId, this.silenced);
+        this.fireCooldown = 0.16;
+      }
+    }
+
+    /* M84 player stun curve & disorientation sway */
+    let stunSlow = 1.0;
+    if (this.flashDur > 0 && this.flashAge < this.flashDur) {
+      this.flashAge += dt;
+      const frac = Math.min(1, this.flashAge / this.flashDur);
+      const rem = 1 - frac;
+      // Subtle concussive movement shock during the first ~0.9 s of a close direct flash
+      if (this.flashPeak > 0.55 && this.flashAge < 0.9) {
+        stunSlow = 0.76 + 0.24 * (this.flashAge / 0.9);
+      }
+      const swayAmp = this.flashPeak * rem * rem;
+      this.flashSwayRoll = Math.sin(this.flashAge * 4.4) * 0.055 * swayAmp;
+      this.flashSwayPitch = Math.cos(this.flashAge * 3.1) * 0.024 * swayAmp;
+    } else {
+      this.flashSwayRoll *= Math.exp(-10 * dt);
+      this.flashSwayPitch *= Math.exp(-10 * dt);
+    }
 
     if (this.boltTimer <= 0 && this.pendingRescope > 0) {
       if (this.zoomHeld && this.weaponId === 5) this.scoped = this.pendingRescope;
@@ -1591,7 +2066,7 @@ export class GameEngine {
         {
           wishX,
           wishZ,
-          wishSpeed: spec.maxSpeed * analog * sprint,
+          wishSpeed: spec.maxSpeed * analog * sprint * stunSlow,
           jump: this.jumpQueued,
           crouch,
           walk,
@@ -1631,7 +2106,26 @@ export class GameEngine {
     }
 
     /* full-auto only — semi-auto (Deagle / AWP) requires a fresh click */
-    if (this.fireHeld && this.alive && spec.auto) this.tryFire();
+    if (this.fireHeld && this.alive && !this.activeGrenade && spec.auto) this.tryFire();
+
+    /* respawning grenade floor pads (5.0 s cooldown per pad, cap 2 per type) */
+    if (this.alive) {
+      const picked = this.grenades.tryCollectFloorPickup(
+        this.body.pos.x,
+        this.body.pos.z,
+        (kind) => this.grenadeCounts[kind] < GRENADE_MAX_COUNT,
+      );
+      if (picked) {
+        this.grenadeCounts[picked] = Math.min(GRENADE_MAX_COUNT, this.grenadeCounts[picked] + 1);
+        this.grenadePickupKind = picked;
+        this.grenadePickupT = 1.65;
+        this.sound.grenadePickup();
+        this.vibrate(10);
+      }
+    }
+
+    /* live grenades, spoons, explosions & volumetric smoke simulation */
+    this.grenades.update(dt);
 
     /* pickups — refill ammo OR unlock & equip floor weapons when allWeapons is OFF */
     if (this.alive && this.pickupCooldown <= 0) {
@@ -1705,8 +2199,10 @@ export class GameEngine {
     const deathDrop = deathEase * 1.15;
     this.camera.position.set(px, Math.max(0.24, py + eye - deathDrop), pz);
     this.camera.rotation.y = this.baseYaw + this.recoilYaw;
-    this.camera.rotation.x = this.basePitch + this.recoilPitch + (this.alive ? this.hurtPunchPitch : 0);
-    this.camera.rotation.z = deathEase * 0.42 + (this.alive ? this.hurtPunchRoll : 0);
+    this.camera.rotation.x =
+      this.basePitch + this.recoilPitch + (this.alive ? this.hurtPunchPitch + this.flashSwayPitch : 0);
+    this.camera.rotation.z =
+      deathEase * 0.42 + (this.alive ? this.hurtPunchRoll + this.flashSwayRoll : 0);
 
     const targetFov = this.effectiveFov();
     this.currentFov += (targetFov - this.currentFov) * (1 - Math.exp(-22 * dt));
@@ -1716,6 +2212,14 @@ export class GameEngine {
     }
 
     /* viewmodel */
+    if (this.activeGrenade) {
+      this.viewmodel.setGrenadeAction(
+        this.grenadePrimeMode,
+        this.grenadePriming ? this.grenadePrimeT : 0,
+        this.grenadeThrowing,
+        this.grenadeThrowing ? Math.min(1, this.grenadeThrowT / 0.36) : 0,
+      );
+    }
     this.viewmodel.update(dt, {
       speed: horizSpeed(this.body.vel),
       grounded: this.body.grounded,
@@ -1758,6 +2262,7 @@ export class GameEngine {
         reloading: b.reloadT > 0,
         reloadProgress,
         hitFlinch: b.hitFlinch,
+        blinded: b.blindedT > 0 ? Math.min(1, b.blindedT / Math.max(0.55, b.blindPeak * 0.4)) : 0,
         dead: !b.alive,
         deathT: b.deathT,
         deathFromX: b.deathFromX,
@@ -1773,10 +2278,106 @@ export class GameEngine {
     this.renderer.clear();
     this.renderer.render(this.scene, this.camera);
     // Keep the 3D viewmodel visible during non-AWP ADS; only hide for AWP sniper scope mask.
-    if (!(this.weaponId === 5 && this.scoped > 0) && this.alive) {
+    if (!(this.activeGrenade === null && this.weaponId === 5 && this.scoped > 0) && this.alive) {
       this.renderer.clearDepth();
       this.renderer.render(this.viewmodel.scene, this.viewmodel.camera);
     }
+
+    /* Capture exact detonation WebGL frame for Retinal Afterimage Burn-In (zero preserveDrawingBuffer hit!) */
+    if (this.flashCapturePending) {
+      this.flashCapturePending = false;
+      this.captureFlashSnapshot();
+    }
+
+    /* Update 60 fps full-screen stun + inside-smoke overlay without React re-renders */
+    this.updateScreenFx(dt, px, py + eye, pz);
+  }
+
+  private captureFlashSnapshot(): void {
+    try {
+      const w = this.settings.graphics === 'turbo' ? 256 : 384;
+      const h = this.settings.graphics === 'turbo' ? 144 : 216;
+      if (!this.flashSnapCanvas) {
+        this.flashSnapCanvas = document.createElement('canvas');
+      }
+      if (this.flashSnapCanvas.width !== w || this.flashSnapCanvas.height !== h) {
+        this.flashSnapCanvas.width = w;
+        this.flashSnapCanvas.height = h;
+      }
+      const ctx = this.flashSnapCanvas.getContext('2d');
+      if (ctx) {
+        ctx.drawImage(this.renderer.domElement, 0, 0, w, h);
+        this.screenFx.flashSnapshotCanvas = this.flashSnapCanvas;
+        this.screenFx.flashSnapshotId++;
+      }
+    } catch {
+      /* readback fallback: whiteout still plays smoothly */
+    }
+  }
+
+  private updateScreenFx(dt: number, eyeX: number, eyeY: number, eyeZ: number): void {
+    const fx = this.screenFx;
+    if (this.alive && this.flashDur > 0 && this.flashAge < this.flashDur) {
+      const f = this.flashAge / this.flashDur;
+      const pk = this.flashPeak;
+      // Stage 1: Blinding whiteout plateau (0..22%), then smooth exponential fade
+      const whitePlateau = Math.max(0, 1 - Math.max(0, f - 0.20) / 0.56);
+      fx.flashWhite = pk * Math.pow(whitePlateau, 1.35);
+
+      // Stage 2: Retinal Afterimage Burn-In lingers through the entire recovery curve!
+      const afterCurve = Math.max(0, 1 - Math.max(0, f - 0.14) / 0.86);
+      fx.flashAfterimage = pk > 0.22 ? Math.min(0.88, pk * 0.88 * Math.pow(afterCurve, 1.15)) : 0;
+
+      // Stage 3: Double-vision chromatic split & peripheral recovery haze
+      fx.flashBlur = pk * Math.pow(Math.max(0, 1 - f), 0.9);
+
+      // Retinal burn-in lags slightly behind player head turns, then relaxes back toward center
+      let dyaw = this.baseYaw - this.flashPrevYaw;
+      if (dyaw > Math.PI) dyaw -= Math.PI * 2;
+      if (dyaw < -Math.PI) dyaw += Math.PI * 2;
+      const dpitch = this.basePitch - this.flashPrevPitch;
+      this.flashPrevYaw = this.baseYaw;
+      this.flashPrevPitch = this.basePitch;
+      this.flashDriftX = Math.max(-55, Math.min(55, this.flashDriftX + dyaw * 95));
+      this.flashDriftY = Math.max(-36, Math.min(36, this.flashDriftY - dpitch * 75));
+      const driftDecay = Math.exp(-3.2 * dt);
+      this.flashDriftX *= driftDecay;
+      this.flashDriftY *= driftDecay;
+      fx.flashDriftX = this.flashDriftX;
+      fx.flashDriftY = this.flashDriftY;
+    } else {
+      fx.flashWhite = 0;
+      fx.flashAfterimage = 0;
+      fx.flashBlur = 0;
+      fx.flashDriftX = 0;
+      fx.flashDriftY = 0;
+    }
+
+    // Smooth atmospheric inside-smoke fog veil
+    if (this.alive) {
+      this.grenades.sampleSmokeAt(eyeX, eyeY, eyeZ, this.scratchSmoke);
+      const target = this.scratchSmoke.density * 0.9;
+      fx.smokeVeil += (target - fx.smokeVeil) * (1 - Math.exp(-9 * dt));
+      if (fx.smokeVeil < 0.004) fx.smokeVeil = 0;
+      fx.smokeWarmth = this.scratchSmoke.warmth;
+    } else {
+      fx.smokeVeil = 0;
+    }
+
+    this.emitScreenFx();
+  }
+
+  private emitScreenFx(): void {
+    this.screenFxListeners.forEach((cb) => cb(this.screenFx));
+  }
+
+  /** Subscribe to 60 fps full-screen stun & smoke FX updates (used by `<FlashOverlay />`). */
+  subscribeScreenFx(cb: (fx: ScreenFxState) => void): () => void {
+    this.screenFxListeners.add(cb);
+    cb(this.screenFx);
+    return () => {
+      this.screenFxListeners.delete(cb);
+    };
   }
 
   private frame = (now: number): void => {
@@ -1889,6 +2490,7 @@ export class GameEngine {
     this.spottedUntil.clear();
     this.resetWeapons();
     this.effects.reset();
+    this.grenades.reset();
     this.staticScene.reset();
     this.spawnPlayer(true);
     this.buildBots();
@@ -1932,6 +2534,7 @@ export class GameEngine {
     this.settings = { ...next };
     this.bots.setDifficulty(next.difficulty);
     this.viewmodel.setSkin(next.skin);
+    this.grenades.setGraphics(next.graphics);
     this.applyAudioSettings();
     if (needsRebuild) {
       this.scoreCT = 0;
@@ -1950,6 +2553,7 @@ export class GameEngine {
       this.killfeed.length = 0;
       this.resetWeapons();
       this.effects.reset();
+      this.grenades.reset();
       this.staticScene.reset();
       this.spawnPlayer(true);
       this.buildBots();
@@ -2030,12 +2634,19 @@ export class GameEngine {
 
   touchFireDown(): void {
     if (this.paused) return;
+    if (this.activeGrenade) {
+      this.startGrenadePrime('over');
+      return;
+    }
     this.fireHeld = true;
     this.tryFire();
   }
 
   touchFireUp(): void {
     this.fireHeld = false;
+    if (this.activeGrenade && this.grenadePriming && this.grenadePrimeMode === 'over') {
+      this.releaseGrenadeThrow();
+    }
   }
 
   /**
@@ -2056,6 +2667,10 @@ export class GameEngine {
   /** `zoomMode: 'hold'` keeps the scope only while the button is down. */
   touchZoomDown(): void {
     if (this.paused) return;
+    if (this.activeGrenade) {
+      this.startGrenadePrime('under');
+      return;
+    }
     // The AWP's 4× → 9× ladder needs discrete taps, and a hold would unscope
     // on release, so it always cycles regardless of the stance setting.
     if (this.settings.zoomMode === 'toggle' || this.weaponId === 5) {
@@ -2072,6 +2687,10 @@ export class GameEngine {
   }
 
   touchZoomUp(): void {
+    if (this.activeGrenade && this.grenadePriming && this.grenadePrimeMode === 'under') {
+      this.releaseGrenadeThrow();
+      return;
+    }
     if (this.settings.zoomMode !== 'hold' || this.weaponId === 5) return;
     this.zoomHeld = false;
     this.pendingRescope = 0;
@@ -2112,6 +2731,11 @@ export class GameEngine {
     this.toggleSilencer();
   }
 
+  touchCycleGrenade(): void {
+    if (this.paused) return;
+    this.cycleGrenade();
+  }
+
   isTouchMode(): boolean {
     return this.touchMode;
   }
@@ -2139,6 +2763,11 @@ export class GameEngine {
     t.mag = this.mag;
     t.reserve = this.reserve;
     t.alive = this.alive;
+    t.activeGrenade = this.activeGrenade;
+    t.grenades.he = this.grenadeCounts.he;
+    t.grenades.flash = this.grenadeCounts.flash;
+    t.grenades.smoke = this.grenadeCounts.smoke;
+    t.priming = this.grenadePriming;
     return t;
   }
 
@@ -2159,11 +2788,22 @@ export class GameEngine {
       if (!b.alive) continue;
       const isTeammate = this.settings.mode !== 'FFA' && b.team === 'CT';
       const dist = Math.hypot(b.pos.x - this.body.pos.x, b.pos.z - this.body.pos.z);
+      const smokeBlocks =
+        !isTeammate &&
+        this.grenades.isSegmentBlockedBySmoke(
+          this.body.pos.x,
+          this.body.pos.y + this.body.eye,
+          this.body.pos.z,
+          b.pos.x,
+          b.pos.y + b.height * 0.62,
+          b.pos.z,
+        );
       const seen =
         isTeammate ||
         (this.spottedUntil.get(b.id) ?? 0) > this.time ||
-        (b.targetIsPlayer && b.targetVisible) ||
-        (dist < 7.0 && b.crouch < 0.5 && b.moveAmt > 0.15);
+        (!smokeBlocks &&
+          ((b.targetIsPlayer && b.targetVisible) ||
+            (dist < 7.0 && b.crouch < 0.5 && b.moveAmt > 0.15)));
       if (!seen) continue;
       radar.push({
         x: b.pos.x,
@@ -2256,6 +2896,14 @@ export class GameEngine {
       respawnIn: Math.max(0, this.respawnIn),
       boltProgress: this.boltTimer > 0 ? 1 - this.boltTimer / (spec.boltTime || 1) : 0,
       unlockedWeapons,
+      grenades: { ...this.grenadeCounts },
+      activeGrenade: this.activeGrenade,
+      grenadePriming: this.grenadePriming,
+      grenadePrimeMode: this.grenadePrimeMode,
+      grenadePickupKind: this.grenadePickupKind,
+      grenadePickupT: this.grenadePickupT,
+      flashedCount: this.flashedCount,
+      flashedConfirmT: this.flashedConfirmT,
     };
   }
 
@@ -2288,6 +2936,9 @@ export class GameEngine {
     this.botModels.clear();
     disposeBotMaterials();
     this.effects.dispose();
+    this.grenades.dispose();
+    disposeGrenadeTemplates();
+    this.screenFxListeners.clear();
     this.staticScene.dispose();
     this.viewmodel.dispose();
     this.envMap.dispose();

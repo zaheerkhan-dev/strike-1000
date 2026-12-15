@@ -14,9 +14,15 @@
  */
 import * as THREE from '../three';
 import { WEAPONS } from '../weapons/weapon-specs';
-import type { SkinId, WeaponId } from '../types';
+import type { GrenadeKind, SkinId, WeaponId } from '../types';
 import type { TextureSet } from './textures';
 import { loadAk47Model, type Ak47Model } from './ak47-model';
+import {
+  cloneGrenadeGlb,
+  createFallbackGrenade,
+  loadGrenadeTemplate,
+  type GrenadeParts,
+} from './grenade-models';
 import { SKINS, type GltfSlot, type ProcSlot } from './skins';
 
 interface Build {
@@ -87,6 +93,18 @@ export class ViewModel {
   private silencerMesh: THREE.Mesh | null = null;
   private ak47: Ak47Model | null = null;
   private hands: { left: Hand; right: Hand } | null = null;
+
+  /* First-person detachable Blender grenade viewmodel */
+  private grenadeMode: GrenadeKind | null = null;
+  private grenadeRoot = new THREE.Group();
+  private grenadeRigs = new Map<GrenadeKind, GrenadeParts>();
+  private grenadeHands: { left: Hand; right: Hand } | null = null;
+  private grenadePrimeMode: 'over' | 'under' = 'over';
+  private grenadePrimeT = 0; // 0..1 pin-pull progress
+  private grenadeThrowT = 0; // 0..1 release throw swing
+  private grenadeThrowing = false;
+  private grenadeHiddenAfterThrow = false;
+  private grenadeBase = new THREE.Vector3(0.095, -0.128, -0.35);
 
   private mats = {
     // NOTE: keep metalness well under ~0.5. There is no environment map in the
@@ -502,7 +520,7 @@ export class ViewModel {
         this.scene.remove(procedural.group);
         procedural.group.visible = false;
 
-        if (this.weaponId === 1) {
+        if (this.weaponId === 1 && this.grenadeMode === null) {
           this.current = build;
           this.attachHands(build);
         } else {
@@ -543,7 +561,120 @@ export class ViewModel {
   }
 
   /* ----------------------------------------------------------- controls */
+  /** Share the arena PMREM envMap so metallic grenade fuzes, brass rings & rifle steel gleam. */
+  setEnvironment(env: THREE.Texture | null): void {
+    this.scene.environment = env;
+    this.scene.environmentIntensity = 0.78;
+  }
+
+  /** Lazily mount the 3 Blender grenade rigs & dedicated grenade hands inside the viewmodel scene. */
+  private ensureGrenadeRig(kind: GrenadeKind): GrenadeParts {
+    if (!this.grenadeHands) {
+      this.grenadeRoot.visible = false;
+      this.scene.add(this.grenadeRoot);
+
+      const right = this.makeHand(1, 'grip');
+      const left = this.makeHand(-1, 'support');
+      // Right hand wraps cleanly around the grenade canister from lower-right
+      right.group.position.set(0.022, -0.048, 0.032);
+      right.group.rotation.set(0.32, -0.25, 0.22);
+      // Left hand rests lower-left and sweeps across to hook & pull `PullPinRing`!
+      left.group.position.set(-0.22, -0.11, 0.05);
+      left.group.rotation.set(0.18, 0.45, -0.28);
+      this.grenadeRoot.add(right.group, left.group);
+      this.grenadeHands = { left, right };
+    }
+
+    const existing = this.grenadeRigs.get(kind);
+    if (existing) {
+      if (!existing.isGlb) {
+        const glb = cloneGrenadeGlb(kind);
+        if (glb) {
+          this.swapGrenadeRig(kind, existing, glb);
+          return glb;
+        }
+      }
+      return existing;
+    }
+
+    const parts = cloneGrenadeGlb(kind) ?? createFallbackGrenade(kind);
+    this.styleGrenadeRig(parts, kind);
+    this.grenadeRoot.add(parts.root);
+    this.grenadeRigs.set(kind, parts);
+
+    if (!parts.isGlb) {
+      void loadGrenadeTemplate(kind).then(() => {
+        const cur = this.grenadeRigs.get(kind);
+        if (!cur || cur.isGlb) return;
+        const glb = cloneGrenadeGlb(kind);
+        if (glb) this.swapGrenadeRig(kind, cur, glb);
+      });
+    }
+    return parts;
+  }
+
+  private styleGrenadeRig(parts: GrenadeParts, kind: GrenadeKind): void {
+    const sc = kind === 'he' ? 1.52 : kind === 'flash' ? 1.38 : 1.28;
+    parts.root.scale.setScalar(sc);
+    parts.root.position.set(0, kind === 'he' ? 0.012 : 0.0, 0);
+    // Clean tactical hero angle showing front stencil, brass PullPinRing (-X), and SafetySpoon (+X)
+    parts.root.rotation.set(0.1, 0.34, -0.12);
+    parts.root.visible = false;
+  }
+
+  private swapGrenadeRig(kind: GrenadeKind, oldRig: GrenadeParts, newRig: GrenadeParts): void {
+    const wasVis = oldRig.root.visible;
+    this.grenadeRoot.remove(oldRig.root);
+    this.styleGrenadeRig(newRig, kind);
+    newRig.root.visible = wasVis;
+    this.grenadeRoot.add(newRig.root);
+    this.grenadeRigs.set(kind, newRig);
+  }
+
+  /** Equip a tactical grenade in first-person (`he` | `flash` | `smoke`). */
+  setGrenade(kind: GrenadeKind): void {
+    this.grenadeMode = kind;
+    this.builds.forEach((b) => {
+      b.group.visible = false;
+    });
+    const rig = this.ensureGrenadeRig(kind);
+    this.grenadeRigs.forEach((r, k) => {
+      r.root.visible = k === kind;
+    });
+    rig.pullPinRing.position.set(0, 0, 0);
+    rig.pullPinRing.rotation.set(0, 0, 0);
+    rig.pullPinRing.visible = true;
+    rig.safetySpoon.position.set(0, 0, 0);
+    rig.safetySpoon.rotation.set(0, 0, 0);
+    rig.safetySpoon.visible = true;
+
+    this.grenadeRoot.visible = true;
+    this.grenadePrimeT = 0;
+    this.grenadeThrowT = 0;
+    this.grenadeThrowing = false;
+    this.grenadeHiddenAfterThrow = false;
+    this.drawT = 0;
+    this.drawDur = 0.28;
+    this.reloadT = 0;
+    this.flash.visible = false;
+  }
+
+  /** Drive live pin-pull & overhand/underhand throw animation from the engine. */
+  setGrenadeAction(
+    mode: 'over' | 'under',
+    primeProgress: number,
+    throwing: boolean,
+    throwProgress: number,
+  ): void {
+    this.grenadePrimeMode = mode;
+    this.grenadePrimeT = Math.max(0, Math.min(1, primeProgress));
+    this.grenadeThrowing = throwing;
+    this.grenadeThrowT = Math.max(0, Math.min(1, throwProgress));
+  }
+
   setWeapon(id: WeaponId, silenced: boolean): void {
+    this.grenadeMode = null;
+    this.grenadeRoot.visible = false;
     this.weaponId = id;
     this.builds.forEach((b, k) => {
       b.group.visible = k === id;
@@ -600,6 +731,10 @@ export class ViewModel {
   }
 
   update(dt: number, s: VmState): void {
+    if (this.grenadeMode) {
+      this.updateGrenadeView(dt, s);
+      return;
+    }
     if (!this.current) return;
     const b = this.current;
     const spec = WEAPONS[this.weaponId];
@@ -694,12 +829,119 @@ export class ViewModel {
     b.group.visible = !(spec.id === 5 && s.scoped) && this.drawT > 0.02;
   }
 
+  /** Animate held Blender grenade: draw, left-hand PullPinRing extraction, & throw swing! */
+  private updateGrenadeView(dt: number, s: VmState): void {
+    const kind = this.grenadeMode;
+    if (!kind) return;
+    const rig = this.ensureGrenadeRig(kind);
+
+    if (this.drawT < 1) this.drawT = Math.min(1, this.drawT + dt / Math.max(0.05, this.drawDur));
+    const drawEase = 1 - Math.pow(1 - this.drawT, 3);
+    const drawDrop = (1 - drawEase) * 0.34;
+
+    const moveAmt = Math.min(1, s.speed / 4.2);
+    this.bobT += dt * (5.2 + s.speed * 1.35);
+    const bobX = Math.sin(this.bobT) * 0.011 * moveAmt;
+    const bobY = Math.abs(Math.cos(this.bobT)) * 0.01 * moveAmt;
+
+    this.swayX += (s.swayX - this.swayX) * (1 - Math.exp(-9 * dt));
+    this.swayY += (s.swayY - this.swayY) * (1 - Math.exp(-9 * dt));
+    this.swayAccX *= Math.exp(-12 * dt);
+    this.swayAccY *= Math.exp(-12 * dt);
+    this.landDip *= Math.exp(-11 * dt);
+
+    const p = this.grenadePrimeT;
+    const under = this.grenadePrimeMode === 'under';
+
+    // Pin extraction curve: left hand approaches ring (0..0.42), then physically slides PullPinRing out (-X)!
+    const approach = Math.min(1, p / 0.42);
+    const pull = Math.max(0, Math.min(1, (p - 0.36) / 0.56));
+    const pullEase = pull * pull * (3 - 2 * pull);
+
+    // Cock-back stance once primed
+    const cock = Math.max(0, Math.min(1, (p - 0.55) / 0.45));
+    const cockEase = cock * cock * (3 - 2 * cock);
+
+    // Release throw swing
+    let throwX = 0;
+    let throwY = 0;
+    let throwZ = 0;
+    let throwPitch = 0;
+    if (this.grenadeThrowing) {
+      const th = this.grenadeThrowT;
+      const whip = Math.sin(Math.min(1, th * 1.65) * Math.PI);
+      throwX = -0.05 * whip;
+      throwY = (under ? 0.09 : -0.04) * whip;
+      throwZ = -0.24 * whip;
+      throwPitch = (under ? 0.62 : -0.88) * whip;
+
+      // SafetySpoon visibly flips off at the moment of launch!
+      const spoonPop = Math.min(1, th * 4.5);
+      rig.safetySpoon.position.set(spoonPop * 0.035, spoonPop * 0.025, 0);
+      rig.safetySpoon.rotation.z = -spoonPop * 1.1;
+      rig.root.visible = th < 0.28;
+      this.grenadeHiddenAfterThrow = th >= 0.28;
+    } else {
+      rig.root.visible = !this.grenadeHiddenAfterThrow;
+      rig.safetySpoon.position.set(0, 0, 0);
+      rig.safetySpoon.rotation.set(0, 0, 0);
+    }
+
+    // Physical PullPinRing extraction straight out of the M213/M201A1 fuze along -X!
+    rig.pullPinRing.position.set(-pullEase * 0.036, pullEase * 0.005, pullEase * 0.006);
+    rig.pullPinRing.rotation.set(0, 0, pullEase * 0.32);
+    rig.pullPinRing.visible = !this.grenadeThrowing;
+
+    const crouchDrop = s.crouching ? 0.012 : 0;
+    const cockX = (under ? -0.012 : 0.022) * cockEase;
+    const cockY = (under ? -0.045 : 0.032) * cockEase;
+    const cockZ = (under ? 0.015 : 0.032) * cockEase;
+    const cockPitch = (under ? -0.24 : 0.24) * cockEase;
+    const cockRoll = (under ? 0.18 : -0.14) * cockEase;
+
+    this.grenadeRoot.position.set(
+      this.grenadeBase.x + bobX + (this.swayX + this.swayAccX) + cockX + throwX,
+      this.grenadeBase.y + bobY + (this.swayY + this.swayAccY) - drawDrop - crouchDrop - this.landDip + cockY + throwY,
+      this.grenadeBase.z + cockZ + throwZ,
+    );
+    this.grenadeRoot.rotation.set(
+      cockPitch + throwPitch - this.landDip * 0.5,
+      this.swayX * 0.55 - approach * 0.12,
+      cockRoll,
+    );
+
+    if (this.grenadeHands) {
+      const lh = this.grenadeHands.left;
+      const rh = this.grenadeHands.right;
+      // Left gloved hand sweeps right onto PullPinRing, grips & pulls it straight out (-X)!
+      const lx = -0.175 + approach * 0.118 - pullEase * 0.062 - cockEase * 0.035;
+      const ly = -0.095 + approach * 0.132 - cockEase * 0.045;
+      const lz = 0.045 - approach * 0.042 + cockEase * 0.03;
+      lh.group.position.set(lx, ly, lz);
+      lh.wrist.rotation.set(approach * 0.28 - pullEase * 0.18, 0, pullEase * 0.32);
+      rh.wrist.rotation.set(cockPitch * 0.4 + throwPitch * 0.4, 0, 0);
+    }
+
+    // Guarantee firearm builds stay hidden while grenade mode is active
+    this.builds.forEach((b) => {
+      if (b.group.visible) b.group.visible = false;
+    });
+    this.grenadeRoot.visible = this.drawT > 0.02;
+  }
+
   dispose(): void {
     if (this.hands) {
       this.hands.left.group.removeFromParent();
       this.hands.right.group.removeFromParent();
       this.hands = null;
     }
+    if (this.grenadeHands) {
+      this.grenadeHands.left.group.removeFromParent();
+      this.grenadeHands.right.group.removeFromParent();
+      this.grenadeHands = null;
+    }
+    this.grenadeRigs.clear();
+    this.grenadeRoot.clear();
     if (this.ak47) {
       /* The loaded asset owns its geometries, which are not in `this.geometries`. */
       this.ak47.group.traverse((obj) => {

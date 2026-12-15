@@ -16,6 +16,41 @@ export type BotDifficulty = 'low' | 'medium' | 'high' | 'expert';
 
 export type WeaponId = 1 | 2 | 3 | 4 | 5;
 
+export type GrenadeKind = 'he' | 'flash' | 'smoke';
+
+export interface GrenadeInventory {
+  he: number;
+  flash: number;
+  smoke: number;
+}
+
+export interface GrenadePickupDef {
+  x: number;
+  z: number;
+  kind: GrenadeKind;
+}
+
+/** 60 fps full-screen sensory FX payload (mutated in place — zero GC per frame). */
+export interface ScreenFxState {
+  /** 0..1 blinding whiteout opacity (M84 stun). */
+  flashWhite: number;
+  /** 0..1 retinal afterimage burn-in opacity (frozen frame ghosted over vision). */
+  flashAfterimage: number;
+  /** 0..1 chromatic double-vision / peripheral recovery blur strength. */
+  flashBlur: number;
+  /** Retinal drift offsets in px (lagged behind camera yaw/pitch turn!). */
+  flashDriftX: number;
+  flashDriftY: number;
+  /** Monotonic counter bumped whenever a new WebGL frame snapshot is ready. */
+  flashSnapshotId: number;
+  /** Offscreen canvas holding the exact captured detonation frame (384×216). */
+  flashSnapshotCanvas: HTMLCanvasElement | null;
+  /** 0..1 thickness of inside-smoke veil when standing inside an M18 cloud. */
+  smokeVeil: number;
+  /** 0..1 warm torchlight tint inside smoke. */
+  smokeWarmth: number;
+}
+
 /** Cosmetic weapon finish. Purely visual — no gameplay path reads this. */
 export type SkinId = 'factory' | 'desert' | 'winter' | 'night' | 'blaze';
 
@@ -131,6 +166,9 @@ export interface TouchState {
   reserve: number;
   alive: boolean;
   walking: boolean;
+  activeGrenade: GrenadeKind | null;
+  grenades: GrenadeInventory;
+  priming: boolean;
 }
 
 export const DEFAULT_SETTINGS: MatchSettings = {
@@ -248,6 +286,16 @@ export interface HudSnapshot {
   respawnIn: number;
   boltProgress: number;
   unlockedWeapons: number[];
+  grenades: GrenadeInventory;
+  activeGrenade: GrenadeKind | null;
+  grenadePriming: boolean;
+  grenadePrimeMode: 'over' | 'under';
+  /** Recent floor pickup notification pulse (`'he' | 'flash' | 'smoke' | null`). */
+  grenadePickupKind: GrenadeKind | null;
+  grenadePickupT: number;
+  /** Enemy bots flashed by player's latest M84 stun (tactical confirmation). */
+  flashedCount: number;
+  flashedConfirmT: number;
 }
 
 export interface EngineEvent {
