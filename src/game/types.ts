@@ -11,7 +11,7 @@ export type BotState =
   | 'FLANK';
 
 export type MatchMode = 'TDM' | 'ELIMINATION' | 'FFA';
-export type GraphicsMode = 'high' | 'turbo';
+export type GraphicsMode = 'ultra' | 'high' | 'balanced' | 'turbo';
 export type BotDifficulty = 'low' | 'medium' | 'high' | 'expert';
 
 export type WeaponId = 1 | 2 | 3 | 4 | 5;
@@ -52,7 +52,26 @@ export interface ScreenFxState {
 }
 
 /** Cosmetic weapon finish. Purely visual — no gameplay path reads this. */
-export type SkinId = 'factory' | 'desert' | 'winter' | 'night' | 'blaze';
+export type SkinId =
+  | 'factory'
+  | 'desert'
+  | 'winter'
+  | 'night'
+  | 'blaze'
+  | 'porcelain'
+  | 'tidal';
+
+/** Real-time engine rendering & frame-pacing telemetry for the optional Perf HUD. */
+export interface PerfTelemetry {
+  fps: number;
+  frameMs: number;
+  drawCalls: number;
+  triangles: number;
+  dpr: number;
+  activeLights: number;
+  visibleBraziers: number;
+  graphics: GraphicsMode;
+}
 
 /** Plain axis-aligned solid used by physics + ballistics + the radar. */
 export interface AABB {
@@ -113,6 +132,14 @@ export interface MatchSettings {
   volume: number;
   muted: boolean;
   graphics: GraphicsMode;
+  /** Auto-adjust pixel ratio smoothly to defend 60 fps under GPU load. */
+  dynamicRes: boolean;
+  /** Compact corner telemetry strip (FPS, frame ms, draw calls, tris, DPR, lights). */
+  showPerf: boolean;
+  /** Mount optional tactical red-dot optic on M4A1. */
+  m4Optic: boolean;
+  /** Mount optional tactical red-dot optic on AK-47. */
+  akOptic: boolean;
   /** On-screen thumb controls — auto-enabled on coarse-pointer devices. */
   touchControls: boolean;
 
@@ -186,6 +213,10 @@ export const DEFAULT_SETTINGS: MatchSettings = {
   volume: 0.6,
   muted: false,
   graphics: 'high',
+  dynamicRes: true,
+  showPerf: false,
+  m4Optic: true,
+  akOptic: false,
   touchControls: false,
   gyro: 'off',
   gyroSens: 1.0,
@@ -296,6 +327,8 @@ export interface HudSnapshot {
   /** Enemy bots flashed by player's latest M84 stun (tactical confirmation). */
   flashedCount: number;
   flashedConfirmT: number;
+  /** Optional live GPU/CPU performance telemetry (populated when `showPerf` is ON). */
+  perf: PerfTelemetry | null;
 }
 
 export interface EngineEvent {

@@ -30,7 +30,7 @@ export function MatchResult({
   onRematch: () => void;
   onQuit: () => void;
 }) {
-  const [snap] = useState<HudSnapshot>(() => engine.getSnapshot());
+  const [snap] = useState<HudSnapshot>(() => engine.getSnapshot(true));
 
   const rows = snap.scoreboard;
   const me = rows.find((r) => r.isPlayer);

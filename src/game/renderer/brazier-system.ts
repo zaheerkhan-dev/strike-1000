@@ -11,6 +11,8 @@
 import * as THREE from '../three';
 import type { AABB, TorchMount } from '../types';
 import type { TextureSet } from './textures';
+import type { PerfProfile } from './perf-config';
+import { getSharedNoiseLut } from './noise-lut';
 import { BRAZIER_GLB_GZIP_BASE64 } from '../assets/brazier-glb-data';
 
 const GLTF_LOADER_URL = 'https://esm.sh/three@0.171.0/examples/jsm/loaders/GLTFLoader.js';
@@ -85,6 +87,7 @@ const FIRE_VERT = /* glsl */ `
 
 const FIRE_FRAG = /* glsl */ `
   uniform float uTime;
+  uniform sampler2D uNoiseLut;
   varying vec2 vUv;
   varying float vSeed;
   varying float vKind;
@@ -92,34 +95,6 @@ const FIRE_FRAG = /* glsl */ `
   varying float vIntensity;
   varying vec3 vWorldPos;
   varying vec3 vWorldNormal;
-
-  float hash(vec2 p) {
-    p = fract(p * vec2(123.34, 456.21));
-    p += dot(p, p + 45.32);
-    return fract(p.x * p.y);
-  }
-
-  float vnoise(vec2 p) {
-    vec2 i = floor(p);
-    vec2 f = fract(p);
-    f = f * f * (3.0 - 2.0 * f);
-    float a = hash(i);
-    float b = hash(i + vec2(1.0, 0.0));
-    float c = hash(i + vec2(0.0, 1.0));
-    float d = hash(i + vec2(1.0, 1.0));
-    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
-  }
-
-  float fbm(vec2 p) {
-    float v = 0.0;
-    float a = 0.52;
-    for (int i = 0; i < 4; i++) {
-      v += a * vnoise(p);
-      p = p * 2.04 + vec2(7.3, 13.1);
-      a *= 0.5;
-    }
-    return v;
-  }
 
   void main() {
     if (vIntensity <= 0.01) discard;
@@ -131,7 +106,8 @@ const FIRE_FRAG = /* glsl */ `
       float r = length(d);
       if (r > 1.0) discard;
       float t = uTime * 1.45 + vPhase * 3.7;
-      float n = fbm(vec2(vUv.x * 4.5 + vPhase, vUv.y * 4.5 - t * 0.65));
+      vec4 ns = texture2D(uNoiseLut, vec2(vUv.x * 0.72 + vPhase * 0.13, vUv.y * 0.72 - t * 0.11));
+      float n = mix(ns.r, ns.g, 0.45);
       float glow = pow(clamp(1.0 - r, 0.0, 1.0), 1.25) * (0.72 + 0.52 * n);
       vec3 cEdge = vec3(0.95, 0.22, 0.015);
       vec3 cMid  = vec3(1.32, 0.62, 0.08);
@@ -145,12 +121,10 @@ const FIRE_FRAG = /* glsl */ `
       return;
     }
 
-    // Layer 2: Multi-ribbon 3D volumetric licking flames (domain-warped fluid convection)
+    // Layer 2: Multi-ribbon 3D volumetric licking flames (2-tap hardware LUT domain warp)
     float y = vUv.y;
     float x = (vUv.x - 0.5) * 2.0;
 
-    // Grazing-angle fade prevents any edge-on ribbon from ever reading as a flat card!
-    // Also softly relaxes when viewing straight down into the bowl so X-planes never crease.
     vec3 viewDir = normalize(cameraPosition - vWorldPos);
     float ndotv = abs(dot(normalize(vWorldNormal), viewDir));
     float topDownSoft = 1.0 - smoothstep(0.45, 0.88, abs(viewDir.y)) * 0.42;
@@ -158,27 +132,27 @@ const FIRE_FRAG = /* glsl */ `
     if (edgeFade < 0.01) discard;
 
     float t = uTime * 2.05 + vPhase * 4.3 + vSeed * 11.7;
-    vec2 q = vec2(vUv.x * 2.4 + vSeed * 3.7, y * 1.85 - t * 0.78);
-    float warpX = fbm(q) - 0.5;
-    float warpY = fbm(q + vec2(4.1, 1.8)) - 0.5;
-    float n = fbm(vec2((vUv.x + warpX * 0.36 * y) * 3.4 + vSeed * 2.1, (y + warpY * 0.22) * 2.6 - t * 1.22));
+    vec4 wTap = texture2D(uNoiseLut, vec2(vUv.x * 0.48 + vSeed * 0.37, y * 0.40 - t * 0.14));
+    float warpX = wTap.b - 0.5;
+    float warpY = wTap.a - 0.5;
+    vec4 fTap = texture2D(
+      uNoiseLut,
+      vec2((vUv.x + warpX * 0.34 * y) * 0.68 + vSeed * 0.29, (y + warpY * 0.22) * 0.56 - t * 0.24)
+    );
+    float n = mix(fTap.r, fTap.g, 0.46);
 
     float bend = warpX * (0.18 + 0.58 * y);
     float xw = x + bend;
 
-    // Broad warm root seated deep among the logs, tapering organically into sinuous tips
     float halfW = mix(0.88, 0.10, pow(y, 0.70));
     float horiz = clamp(1.0 - (xw * xw) / max(0.018, halfW * halfW), 0.0, 1.0);
     horiz = pow(horiz, 1.28);
 
-    // Full intensity by y = 0.13 (still deep below the woven rim!) -> ZERO floating gap!
     float vert = smoothstep(0.0, 0.13, y) * smoothstep(1.0, 0.26, y + (0.46 - n) * 0.44);
     float density = horiz * vert * (0.78 + 0.88 * n);
     float lum = smoothstep(0.05, 0.84, density);
     if (lum < 0.01) discard;
 
-    // Rich photographic campfire palette (premultiplied-alpha: vibrant fiery orange-red
-    // outer tongues + warm amber mid-body + incandescent white-gold core over the logs!)
     vec3 cTip  = vec3(0.98, 0.15, 0.008);
     vec3 cMid  = vec3(1.42, 0.46, 0.032);
     vec3 cGold = vec3(1.56, 0.88, 0.19);
@@ -188,8 +162,6 @@ const FIRE_FRAG = /* glsl */ `
     col = mix(col, cGold, smoothstep(0.34, 0.72, lum));
     col = mix(col, cHot, smoothstep(0.68, 0.96, lum) * (1.0 - smoothstep(0.16, 0.64, y)));
 
-    // Optical premultiplied blend: soft wispy alpha at fringes, dense enough mid-body
-    // to hold rich fiery orange contrast over lit sandstone without cartoon hard edges!
     float emitStrength = lum * edgeFade * inten * 0.80;
     float absorbAlpha = smoothstep(0.07, 0.76, lum) * edgeFade * clamp(vIntensity, 0.0, 1.0) * 0.60;
     gl_FragColor = vec4(col * emitStrength, clamp(absorbAlpha, 0.0, 0.84));
@@ -227,42 +199,18 @@ const SMOKE_VERT = /* glsl */ `
 
 const SMOKE_FRAG = /* glsl */ `
   uniform float uTime;
+  uniform sampler2D uNoiseLut;
   varying vec2 vUv;
   varying float vPhase;
   varying float vAlpha;
-
-  float hash(vec2 p) {
-    p = fract(p * vec2(127.1, 311.7));
-    p += dot(p, p + 34.5);
-    return fract(p.x * p.y);
-  }
-  float vnoise(vec2 p) {
-    vec2 i = floor(p);
-    vec2 f = fract(p);
-    f = f * f * (3.0 - 2.0 * f);
-    return mix(
-      mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x),
-      mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x),
-      f.y
-    );
-  }
-  float fbm(vec2 p) {
-    float v = 0.0;
-    float a = 0.55;
-    for (int i = 0; i < 3; i++) {
-      v += a * vnoise(p);
-      p = p * 2.04 + vec2(4.1, 9.2);
-      a *= 0.5;
-    }
-    return v;
-  }
 
   void main() {
     if (vAlpha <= 0.006) discard;
     float t = uTime * 0.62 + vPhase * 4.1;
     float x = (vUv.x - 0.5) * 2.0;
     float y = vUv.y;
-    float n = fbm(vec2(vUv.x * 2.9 + vPhase, y * 2.4 - t));
+    vec4 s = texture2D(uNoiseLut, vec2(vUv.x * 0.62 + vPhase * 0.17, y * 0.52 - t * 0.16));
+    float n = mix(s.r, s.g, 0.35);
     float env = smoothstep(1.0, 0.18, abs(x) + (n - 0.5) * 0.40)
               * smoothstep(0.0, 0.24, y)
               * smoothstep(1.0, 0.26, y);
@@ -505,11 +453,11 @@ export interface BrazierHit {
 }
 
 /* pre-allocated scratch — zero per-frame allocations */
-const sMat = new THREE.Matrix4();
 const sPos = new THREE.Vector3();
 const sQuat = new THREE.Quaternion();
 const sEuler = new THREE.Euler();
 const sScale = new THREE.Vector3();
+const sSphere = new THREE.Sphere();
 const Y_AXIS = new THREE.Vector3(0, 1, 0);
 
 async function decodeGzipBase64(b64: string): Promise<ArrayBuffer> {
@@ -541,17 +489,43 @@ export class BrazierSystem {
   private bracketMesh: THREE.InstancedMesh;
   private bowlMesh: THREE.InstancedMesh;
   private logsMesh: THREE.InstancedMesh;
+  private bracketMats: THREE.Matrix4[] = [];
+  private bowlMats: THREE.Matrix4[] = [];
+  private logsMats: THREE.Matrix4[] = [];
 
+  private flameGeo: THREE.InstancedBufferGeometry;
   private flameMesh: THREE.Mesh;
-  private flameIntensityAttr: THREE.InstancedBufferAttribute;
   private flameOffsetAttr: THREE.InstancedBufferAttribute;
+  private flameScaleAttr: THREE.InstancedBufferAttribute;
+  private flamePhaseAttr: THREE.InstancedBufferAttribute;
+  private flameIntensityAttr: THREE.InstancedBufferAttribute;
 
+  private haloGeo: THREE.InstancedBufferGeometry;
   private haloMesh: THREE.Mesh;
+  private haloOffsetAttr: THREE.InstancedBufferAttribute;
+  private haloScaleAttr: THREE.InstancedBufferAttribute;
+  private haloPhaseAttr: THREE.InstancedBufferAttribute;
   private haloIntensityAttr: THREE.InstancedBufferAttribute;
 
+  private smokeGeo: THREE.InstancedBufferGeometry;
   private smokeMesh: THREE.Mesh;
   private smokeOffsetAttr: THREE.InstancedBufferAttribute;
+  private smokeScaleAttr: THREE.InstancedBufferAttribute;
+  private smokePhaseAttr: THREE.InstancedBufferAttribute;
   private smokeAlphaAttr: THREE.InstancedBufferAttribute;
+
+  /* Per-torch source state arrays for zero-alloc per-instance frustum packing */
+  private srcPhase: Float32Array;
+  private srcFlameOff: Float32Array;
+  private srcHaloOff: Float32Array;
+  private srcSmokeOff: Float32Array;
+  private srcSmokeAlpha: Float32Array;
+
+  /* Performance knobs driven by PerfProfile */
+  private maxDist2 = 30 * 30;
+  private emberRate = 12;
+  private smokeWispsEnabled = true;
+  private lastVisibleCount = 0;
 
   private emberPoints: THREE.Points;
   private emberGeo: THREE.BufferGeometry;
@@ -561,11 +535,18 @@ export class BrazierSystem {
   private emberCursor = 0;
   private ambientSpawnAcc = 0;
 
-  constructor(mounts: TorchMount[], solids: AABB[], textures: TextureSet) {
+  constructor(mounts: TorchMount[], solids: AABB[], textures: TextureSet, profile?: PerfProfile) {
     this.group.name = 'wall-braziers';
     this.solids = solids;
     this.count = mounts.length;
     this.lightFactors = new Float32Array(this.count).fill(1);
+    this.srcPhase = new Float32Array(this.count);
+    this.srcFlameOff = new Float32Array(this.count * 3);
+    this.srcHaloOff = new Float32Array(this.count * 3);
+    this.srcSmokeOff = new Float32Array(this.count * 3);
+    this.srcSmokeAlpha = new Float32Array(this.count);
+    this.lastVisibleCount = this.count;
+    if (profile) this.setProfile(profile);
 
     for (let i = 0; i < mounts.length; i++) {
       const t = mounts[i];
@@ -587,6 +568,23 @@ export class BrazierSystem {
         bowl: this.makeMountedBody(t, fx, fz, BOWL_PIVOT_Y, BOWL_PIVOT_Z, 0.17 * s, 0.125 * s),
         logs: this.makeMountedBody(t, fx, fz, LOGS_PIVOT_Y, LOGS_PIVOT_Z, 0.11 * s, 0.065 * s),
       });
+      this.bracketMats.push(new THREE.Matrix4());
+      this.bowlMats.push(new THREE.Matrix4());
+      this.logsMats.push(new THREE.Matrix4());
+
+      const baseX = t.x + fx * FLAME_OFFSET_Z * s;
+      const baseZ = t.z + fz * FLAME_OFFSET_Z * s;
+      this.srcPhase[i] = i * 1.93 + (i % 5) * 0.71;
+      this.srcFlameOff[i * 3] = baseX;
+      this.srcFlameOff[i * 3 + 1] = t.y + FLAME_OFFSET_Y * s;
+      this.srcFlameOff[i * 3 + 2] = baseZ;
+      this.srcHaloOff[i * 3] = baseX;
+      this.srcHaloOff[i * 3 + 1] = t.y + HALO_OFFSET_Y * s;
+      this.srcHaloOff[i * 3 + 2] = baseZ;
+      this.srcSmokeOff[i * 3] = baseX;
+      this.srcSmokeOff[i * 3 + 1] = t.y + SMOKE_OFFSET_Y * s;
+      this.srcSmokeOff[i * 3 + 2] = baseZ;
+      this.srcSmokeAlpha[i] = 0.14;
     }
 
     /* 1. Immediate lightweight fallback meshes (swapped in ~25 ms once GLB decodes) */
@@ -598,6 +596,7 @@ export class BrazierSystem {
       metalness: 0.58,
     });
     this.bracketMesh = new THREE.InstancedMesh(fbBracketGeo, fbBracketMat, this.count);
+    this.bracketMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.bracketMesh.frustumCulled = false;
 
     const fbBowlGeo = new THREE.CylinderGeometry(0.19, 0.105, 0.21, 10, 1, false);
@@ -629,37 +628,35 @@ export class BrazierSystem {
     this.writeBracketMatrices();
     this.writeAllDebrisMatrices();
 
+    const noiseLut = getSharedNoiseLut();
+
     /* 2. Instanced 3D volumetric fire cluster (6 angled curved ribbons + inner ember-bed dome) */
     const plane = new THREE.PlaneGeometry(1, 1);
     const fGeo = buildVolumetricFireGeometry();
+    this.flameGeo = fGeo;
 
-    const fOff = new Float32Array(this.count * 3);
-    const fScl = new Float32Array(this.count);
-    const fPh = new Float32Array(this.count);
-    const fInt = new Float32Array(this.count);
+    this.flameOffsetAttr = new THREE.InstancedBufferAttribute(this.srcFlameOff.slice(), 3);
+    this.flameScaleAttr = new THREE.InstancedBufferAttribute(new Float32Array(this.count), 1);
+    this.flamePhaseAttr = new THREE.InstancedBufferAttribute(this.srcPhase.slice(), 1);
+    this.flameIntensityAttr = new THREE.InstancedBufferAttribute(new Float32Array(this.count).fill(1), 1);
+    this.flameOffsetAttr.setUsage(THREE.DynamicDrawUsage);
+    this.flameScaleAttr.setUsage(THREE.DynamicDrawUsage);
+    this.flamePhaseAttr.setUsage(THREE.DynamicDrawUsage);
+    this.flameIntensityAttr.setUsage(THREE.DynamicDrawUsage);
+    for (let i = 0; i < this.count; i++) this.flameScaleAttr.setX(i, this.states[i].mount.scale);
 
-    for (let i = 0; i < this.count; i++) {
-      const st = this.states[i];
-      const s = st.mount.scale;
-      fOff[i * 3] = st.mount.x + st.fx * FLAME_OFFSET_Z * s;
-      fOff[i * 3 + 1] = st.mount.y + FLAME_OFFSET_Y * s;
-      fOff[i * 3 + 2] = st.mount.z + st.fz * FLAME_OFFSET_Z * s;
-      fScl[i] = s;
-      fPh[i] = i * 1.93 + (i % 5) * 0.71;
-      fInt[i] = 1.0;
-    }
-
-    this.flameOffsetAttr = new THREE.InstancedBufferAttribute(fOff, 3);
-    this.flameIntensityAttr = new THREE.InstancedBufferAttribute(fInt, 1);
     fGeo.setAttribute('iOffset', this.flameOffsetAttr);
-    fGeo.setAttribute('iScale', new THREE.InstancedBufferAttribute(fScl, 1));
-    fGeo.setAttribute('iPhase', new THREE.InstancedBufferAttribute(fPh, 1));
+    fGeo.setAttribute('iScale', this.flameScaleAttr);
+    fGeo.setAttribute('iPhase', this.flamePhaseAttr);
     fGeo.setAttribute('iIntensity', this.flameIntensityAttr);
     fGeo.instanceCount = this.count;
     fGeo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 2, 0), 42);
 
     const fMat = new THREE.ShaderMaterial({
-      uniforms: { uTime: { value: 0 } },
+      uniforms: {
+        uTime: { value: 0 },
+        uNoiseLut: { value: noiseLut },
+      },
       vertexShader: FIRE_VERT,
       fragmentShader: FIRE_FRAG,
       transparent: true,
@@ -677,27 +674,26 @@ export class BrazierSystem {
 
     /* 3. Soft additive firelight halo (scales down smoothly when extinguished) */
     const hGeo = new THREE.InstancedBufferGeometry();
+    this.haloGeo = hGeo;
     hGeo.index = plane.index;
     hGeo.setAttribute('position', plane.attributes.position);
     hGeo.setAttribute('uv', plane.attributes.uv);
 
-    const hOff = new Float32Array(this.count * 3);
-    const hScl = new Float32Array(this.count * 2);
-    const hInt = new Float32Array(this.count);
+    this.haloOffsetAttr = new THREE.InstancedBufferAttribute(this.srcHaloOff.slice(), 3);
+    this.haloScaleAttr = new THREE.InstancedBufferAttribute(new Float32Array(this.count * 2), 2);
+    this.haloPhaseAttr = new THREE.InstancedBufferAttribute(this.srcPhase.slice(), 1);
+    this.haloIntensityAttr = new THREE.InstancedBufferAttribute(new Float32Array(this.count).fill(1), 1);
+    this.haloOffsetAttr.setUsage(THREE.DynamicDrawUsage);
+    this.haloScaleAttr.setUsage(THREE.DynamicDrawUsage);
+    this.haloPhaseAttr.setUsage(THREE.DynamicDrawUsage);
+    this.haloIntensityAttr.setUsage(THREE.DynamicDrawUsage);
     for (let i = 0; i < this.count; i++) {
-      const st = this.states[i];
-      const s = st.mount.scale;
-      hOff[i * 3] = st.mount.x + st.fx * FLAME_OFFSET_Z * s;
-      hOff[i * 3 + 1] = st.mount.y + HALO_OFFSET_Y * s;
-      hOff[i * 3 + 2] = st.mount.z + st.fz * FLAME_OFFSET_Z * s;
-      hScl[i * 2] = 1.18 * s;
-      hScl[i * 2 + 1] = 1.28 * s;
-      hInt[i] = 1.0;
+      const s = this.states[i].mount.scale;
+      this.haloScaleAttr.setXY(i, 1.18 * s, 1.28 * s);
     }
-    this.haloIntensityAttr = new THREE.InstancedBufferAttribute(hInt, 1);
-    hGeo.setAttribute('iOffset', new THREE.InstancedBufferAttribute(hOff, 3));
-    hGeo.setAttribute('iScale', new THREE.InstancedBufferAttribute(hScl, 2));
-    hGeo.setAttribute('iPhase', new THREE.InstancedBufferAttribute(fPh.slice(), 1));
+    hGeo.setAttribute('iOffset', this.haloOffsetAttr);
+    hGeo.setAttribute('iScale', this.haloScaleAttr);
+    hGeo.setAttribute('iPhase', this.haloPhaseAttr);
     hGeo.setAttribute('iIntensity', this.haloIntensityAttr);
     hGeo.instanceCount = this.count;
     hGeo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 2, 0), 42);
@@ -721,34 +717,35 @@ export class BrazierSystem {
 
     /* 4. Instanced curling translucent smoke wisps (subtle while lit, thick plume when shot!) */
     const smGeo = new THREE.InstancedBufferGeometry();
+    this.smokeGeo = smGeo;
     smGeo.index = plane.index;
     smGeo.setAttribute('position', plane.attributes.position);
     smGeo.setAttribute('uv', plane.attributes.uv);
 
-    const smOff = new Float32Array(this.count * 3);
-    const smScl = new Float32Array(this.count * 2);
-    const smAlp = new Float32Array(this.count);
+    this.smokeOffsetAttr = new THREE.InstancedBufferAttribute(this.srcSmokeOff.slice(), 3);
+    this.smokeScaleAttr = new THREE.InstancedBufferAttribute(new Float32Array(this.count * 2), 2);
+    this.smokePhaseAttr = new THREE.InstancedBufferAttribute(this.srcPhase.slice(), 1);
+    this.smokeAlphaAttr = new THREE.InstancedBufferAttribute(this.srcSmokeAlpha.slice(), 1);
+    this.smokeOffsetAttr.setUsage(THREE.DynamicDrawUsage);
+    this.smokeScaleAttr.setUsage(THREE.DynamicDrawUsage);
+    this.smokePhaseAttr.setUsage(THREE.DynamicDrawUsage);
+    this.smokeAlphaAttr.setUsage(THREE.DynamicDrawUsage);
     for (let i = 0; i < this.count; i++) {
-      const st = this.states[i];
-      const s = st.mount.scale;
-      smOff[i * 3] = st.mount.x + st.fx * FLAME_OFFSET_Z * s;
-      smOff[i * 3 + 1] = st.mount.y + SMOKE_OFFSET_Y * s;
-      smOff[i * 3 + 2] = st.mount.z + st.fz * FLAME_OFFSET_Z * s;
-      smScl[i * 2] = 0.46 * s;
-      smScl[i * 2 + 1] = 0.76 * s;
-      smAlp[i] = 0.14;
+      const s = this.states[i].mount.scale;
+      this.smokeScaleAttr.setXY(i, 0.46 * s, 0.76 * s);
     }
-    this.smokeOffsetAttr = new THREE.InstancedBufferAttribute(smOff, 3);
-    this.smokeAlphaAttr = new THREE.InstancedBufferAttribute(smAlp, 1);
     smGeo.setAttribute('iOffset', this.smokeOffsetAttr);
-    smGeo.setAttribute('iScale', new THREE.InstancedBufferAttribute(smScl, 2));
-    smGeo.setAttribute('iPhase', new THREE.InstancedBufferAttribute(fPh.slice(), 1));
+    smGeo.setAttribute('iScale', this.smokeScaleAttr);
+    smGeo.setAttribute('iPhase', this.smokePhaseAttr);
     smGeo.setAttribute('iAlpha', this.smokeAlphaAttr);
     smGeo.instanceCount = this.count;
     smGeo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 2, 0), 42);
 
     const smMat = new THREE.ShaderMaterial({
-      uniforms: { uTime: { value: 0 } },
+      uniforms: {
+        uTime: { value: 0 },
+        uNoiseLut: { value: noiseLut },
+      },
       vertexShader: SMOKE_VERT,
       fragmentShader: SMOKE_FRAG,
       transparent: true,
@@ -908,32 +905,43 @@ export class BrazierSystem {
     oldMat.dispose();
   }
 
+  setProfile(profile: PerfProfile): void {
+    this.maxDist2 = profile.brazierMaxDist * profile.brazierMaxDist;
+    this.emberRate = profile.brazierEmberRate;
+    this.smokeWispsEnabled = profile.brazierSmokeWisps;
+  }
+
+  get visibleCount(): number {
+    return this.lastVisibleCount;
+  }
+
   private writeBracketMatrices(): void {
     for (let i = 0; i < this.count; i++) {
       const t = this.states[i].mount;
       sPos.set(t.x, t.y, t.z);
       sQuat.setFromAxisAngle(Y_AXIS, t.yaw);
       sScale.setScalar(t.scale);
-      sMat.compose(sPos, sQuat, sScale);
-      this.bracketMesh.setMatrixAt(i, sMat);
+      this.bracketMats[i].compose(sPos, sQuat, sScale);
+      this.bracketMesh.setMatrixAt(i, this.bracketMats[i]);
     }
     this.bracketMesh.instanceMatrix.needsUpdate = true;
   }
 
-  private writeBodyMatrix(mesh: THREE.InstancedMesh, i: number, b: DebrisBody, scale: number): void {
+  private updateBodyMatrixCache(dst: THREE.Matrix4, b: DebrisBody, scale: number): void {
     sPos.set(b.x, b.y, b.z);
     sEuler.set(b.rx, b.ry, b.rz, 'YXZ');
     sQuat.setFromEuler(sEuler);
     sScale.setScalar(scale);
-    sMat.compose(sPos, sQuat, sScale);
-    mesh.setMatrixAt(i, sMat);
+    dst.compose(sPos, sQuat, sScale);
   }
 
   private writeAllDebrisMatrices(): void {
     for (let i = 0; i < this.count; i++) {
       const st = this.states[i];
-      this.writeBodyMatrix(this.bowlMesh, i, st.bowl, st.mount.scale);
-      this.writeBodyMatrix(this.logsMesh, i, st.logs, st.mount.scale);
+      this.updateBodyMatrixCache(this.bowlMats[i], st.bowl, st.mount.scale);
+      this.updateBodyMatrixCache(this.logsMats[i], st.logs, st.mount.scale);
+      this.bowlMesh.setMatrixAt(i, this.bowlMats[i]);
+      this.logsMesh.setMatrixAt(i, this.logsMats[i]);
     }
     this.bowlMesh.instanceMatrix.needsUpdate = true;
     this.logsMesh.instanceMatrix.needsUpdate = true;
@@ -1145,15 +1153,37 @@ export class BrazierSystem {
 
   /* ------------------------------------------------------------ update */
 
-  update(time: number, dt: number): void {
+  private sphereVisible(
+    x: number,
+    y: number,
+    z: number,
+    radius: number,
+    frustum?: THREE.Frustum,
+    camX?: number,
+    camZ?: number,
+  ): boolean {
+    if (camX !== undefined && camZ !== undefined) {
+      const dx = x - camX;
+      const dz = z - camZ;
+      if (dx * dx + dz * dz > this.maxDist2) return false;
+    }
+    if (!frustum) return true;
+    sSphere.center.set(x, y, z);
+    sSphere.radius = radius;
+    return frustum.intersectsSphere(sSphere);
+  }
+
+  update(
+    time: number,
+    dt: number,
+    frustum?: THREE.Frustum,
+    camX?: number,
+    camZ?: number,
+  ): void {
     const safeDt = Math.min(0.05, Math.max(0, dt));
     (this.flameMesh.material as THREE.ShaderMaterial).uniforms.uTime.value = time;
     (this.haloMesh.material as THREE.ShaderMaterial).uniforms.uTime.value = time;
     (this.smokeMesh.material as THREE.ShaderMaterial).uniforms.uTime.value = time;
-
-    let bowlDirty = false;
-    let logsDirty = false;
-    let fxDirty = false;
 
     for (let i = 0; i < this.count; i++) {
       const st = this.states[i];
@@ -1161,22 +1191,18 @@ export class BrazierSystem {
         st.brokenTime += safeDt;
 
         if (this.stepDebrisBody(st.bowl, safeDt)) {
-          this.writeBodyMatrix(this.bowlMesh, i, st.bowl, st.mount.scale);
-          bowlDirty = true;
+          this.updateBodyMatrixCache(this.bowlMats[i], st.bowl, st.mount.scale);
         }
         if (this.stepDebrisBody(st.logs, safeDt)) {
-          this.writeBodyMatrix(this.logsMesh, i, st.logs, st.mount.scale);
-          logsDirty = true;
+          this.updateBodyMatrixCache(this.logsMats[i], st.logs, st.mount.scale);
         }
 
         // Flame flashes briefly while logs start falling, then extinguishes cleanly
         if (st.flameIntensity > 0) {
           st.flameIntensity = Math.max(0, st.flameIntensity - safeDt * 3.4);
-          this.flameIntensityAttr.setX(i, st.flameIntensity);
-          this.haloIntensityAttr.setX(i, st.flameIntensity);
-          // Carry dying flame puff briefly with the ejecting logs
-          this.flameOffsetAttr.setXYZ(i, st.logs.x, st.logs.y - 0.04, st.logs.z);
-          fxDirty = true;
+          this.srcFlameOff[i * 3] = st.logs.x;
+          this.srcFlameOff[i * 3 + 1] = st.logs.y - 0.04;
+          this.srcFlameOff[i * 3 + 2] = st.logs.z;
         }
 
         // Smoothly dim light factor to 0
@@ -1188,28 +1214,105 @@ export class BrazierSystem {
         if (st.smokeTimer > 0) {
           st.smokeTimer = Math.max(0, st.smokeTimer - safeDt);
           const frac = st.smokeTimer / 7.5;
-          this.smokeOffsetAttr.setXYZ(i, st.logs.x, st.logs.y + 0.04, st.logs.z);
-          this.smokeAlphaAttr.setX(i, Math.min(0.68, frac * 0.85));
-          fxDirty = true;
-        } else if (this.smokeAlphaAttr.getX(i) > 0) {
-          this.smokeAlphaAttr.setX(i, 0);
-          fxDirty = true;
+          this.srcSmokeOff[i * 3] = st.logs.x;
+          this.srcSmokeOff[i * 3 + 1] = st.logs.y + 0.04;
+          this.srcSmokeOff[i * 3 + 2] = st.logs.z;
+          this.srcSmokeAlpha[i] = Math.min(0.68, frac * 0.85);
+        } else if (this.srcSmokeAlpha[i] > 0) {
+          this.srcSmokeAlpha[i] = 0;
         }
       }
     }
 
-    if (bowlDirty) this.bowlMesh.instanceMatrix.needsUpdate = true;
-    if (logsDirty) this.logsMesh.instanceMatrix.needsUpdate = true;
-    if (fxDirty) {
-      this.flameIntensityAttr.needsUpdate = true;
-      this.flameOffsetAttr.needsUpdate = true;
-      this.haloIntensityAttr.needsUpdate = true;
-      this.smokeOffsetAttr.needsUpdate = true;
-      this.smokeAlphaAttr.needsUpdate = true;
+    /* Per-instance camera frustum + distance culling (independent tests for rolling debris!) */
+    let visBrk = 0;
+    let visBowl = 0;
+    let visLog = 0;
+    let visFlame = 0;
+    let visSmoke = 0;
+
+    for (let i = 0; i < this.count; i++) {
+      const st = this.states[i];
+      const s = st.mount.scale;
+      const i3 = i * 3;
+
+      if (this.sphereVisible(st.hitX, st.hitY, st.hitZ, 0.56 * s, frustum, camX, camZ)) {
+        this.bracketMesh.setMatrixAt(visBrk++, this.bracketMats[i]);
+      }
+      if (this.sphereVisible(st.bowl.x, st.bowl.y, st.bowl.z, 0.45 * s, frustum, camX, camZ)) {
+        this.bowlMesh.setMatrixAt(visBowl++, this.bowlMats[i]);
+      }
+      if (this.sphereVisible(st.logs.x, st.logs.y, st.logs.z, 0.40 * s, frustum, camX, camZ)) {
+        this.logsMesh.setMatrixAt(visLog++, this.logsMats[i]);
+      }
+
+      if (st.flameIntensity > 0.01) {
+        const fx = this.srcFlameOff[i3];
+        const fy = this.srcFlameOff[i3 + 1];
+        const fz = this.srcFlameOff[i3 + 2];
+        if (this.sphereVisible(fx, fy + 0.22 * s, fz, 0.78 * s, frustum, camX, camZ)) {
+          this.flameOffsetAttr.setXYZ(visFlame, fx, fy, fz);
+          this.flameScaleAttr.setX(visFlame, s);
+          this.flamePhaseAttr.setX(visFlame, this.srcPhase[i]);
+          this.flameIntensityAttr.setX(visFlame, st.flameIntensity);
+
+          this.haloOffsetAttr.setXYZ(
+            visFlame,
+            this.srcHaloOff[i3],
+            this.srcHaloOff[i3 + 1],
+            this.srcHaloOff[i3 + 2],
+          );
+          this.haloScaleAttr.setXY(visFlame, 1.18 * s, 1.28 * s);
+          this.haloPhaseAttr.setX(visFlame, this.srcPhase[i]);
+          this.haloIntensityAttr.setX(visFlame, st.flameIntensity);
+          visFlame++;
+        }
+      }
+
+      if (this.smokeWispsEnabled && this.srcSmokeAlpha[i] > 0.006) {
+        const sx = this.srcSmokeOff[i3];
+        const sy = this.srcSmokeOff[i3 + 1];
+        const sz = this.srcSmokeOff[i3 + 2];
+        if (this.sphereVisible(sx, sy + 0.3 * s, sz, 0.72 * s, frustum, camX, camZ)) {
+          this.smokeOffsetAttr.setXYZ(visSmoke, sx, sy, sz);
+          this.smokeScaleAttr.setXY(visSmoke, 0.46 * s, 0.76 * s);
+          this.smokePhaseAttr.setX(visSmoke, this.srcPhase[i]);
+          this.smokeAlphaAttr.setX(visSmoke, this.srcSmokeAlpha[i]);
+          visSmoke++;
+        }
+      }
     }
 
-    /* Ambient rising embers from lit braziers (~16 sparks/sec across whole arena) */
-    this.ambientSpawnAcc += safeDt * 16;
+    this.bracketMesh.count = visBrk;
+    this.bowlMesh.count = visBowl;
+    this.logsMesh.count = visLog;
+    this.bracketMesh.instanceMatrix.needsUpdate = true;
+    this.bowlMesh.instanceMatrix.needsUpdate = true;
+    this.logsMesh.instanceMatrix.needsUpdate = true;
+
+    this.flameGeo.instanceCount = visFlame;
+    this.haloGeo.instanceCount = visFlame;
+    this.smokeGeo.instanceCount = visSmoke;
+    if (visFlame > 0) {
+      this.flameOffsetAttr.needsUpdate = true;
+      this.flameScaleAttr.needsUpdate = true;
+      this.flamePhaseAttr.needsUpdate = true;
+      this.flameIntensityAttr.needsUpdate = true;
+      this.haloOffsetAttr.needsUpdate = true;
+      this.haloScaleAttr.needsUpdate = true;
+      this.haloPhaseAttr.needsUpdate = true;
+      this.haloIntensityAttr.needsUpdate = true;
+    }
+    if (visSmoke > 0) {
+      this.smokeOffsetAttr.needsUpdate = true;
+      this.smokeScaleAttr.needsUpdate = true;
+      this.smokePhaseAttr.needsUpdate = true;
+      this.smokeAlphaAttr.needsUpdate = true;
+    }
+    this.lastVisibleCount = Math.max(visBrk, visBowl);
+
+    /* Ambient rising embers from lit braziers (rate scaled by PerfProfile) */
+    this.ambientSpawnAcc += safeDt * this.emberRate;
     while (this.ambientSpawnAcc >= 1) {
       this.ambientSpawnAcc -= 1;
       const pick = Math.floor(Math.random() * this.count);
@@ -1290,19 +1393,24 @@ export class BrazierSystem {
 
       const fx = t.x + st.fx * FLAME_OFFSET_Z * s;
       const fz = t.z + st.fz * FLAME_OFFSET_Z * s;
-      this.flameOffsetAttr.setXYZ(i, fx, t.y + FLAME_OFFSET_Y * s, fz);
-      this.flameIntensityAttr.setX(i, 1.0);
-      this.haloIntensityAttr.setX(i, 1.0);
-      this.smokeOffsetAttr.setXYZ(i, fx, t.y + SMOKE_OFFSET_Y * s, fz);
-      this.smokeAlphaAttr.setX(i, 0.14);
+      const i3 = i * 3;
+      this.srcFlameOff[i3] = fx;
+      this.srcFlameOff[i3 + 1] = t.y + FLAME_OFFSET_Y * s;
+      this.srcFlameOff[i3 + 2] = fz;
+      this.srcHaloOff[i3] = fx;
+      this.srcHaloOff[i3 + 1] = t.y + HALO_OFFSET_Y * s;
+      this.srcHaloOff[i3 + 2] = fz;
+      this.srcSmokeOff[i3] = fx;
+      this.srcSmokeOff[i3 + 1] = t.y + SMOKE_OFFSET_Y * s;
+      this.srcSmokeOff[i3 + 2] = fz;
+      this.srcSmokeAlpha[i] = 0.14;
     }
 
+    this.writeBracketMatrices();
     this.writeAllDebrisMatrices();
-    this.flameOffsetAttr.needsUpdate = true;
-    this.flameIntensityAttr.needsUpdate = true;
-    this.haloIntensityAttr.needsUpdate = true;
-    this.smokeOffsetAttr.needsUpdate = true;
-    this.smokeAlphaAttr.needsUpdate = true;
+    this.bracketMesh.count = this.count;
+    this.bowlMesh.count = this.count;
+    this.logsMesh.count = this.count;
 
     for (let i = 0; i < MAX_EMBERS; i++) {
       this.embers[i].life = 0;

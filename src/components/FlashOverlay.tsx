@@ -19,6 +19,7 @@ export function FlashOverlay({ engine }: { engine: GameEngine }) {
   const haloRef = useRef<HTMLDivElement | null>(null);
   const smokeRef = useRef<HTMLDivElement | null>(null);
   const lastSnapId = useRef(-1);
+  const wasActiveRef = useRef(true);
 
   useEffect(() => {
     const syncSnapshot = (fx: ScreenFxState): void => {
@@ -69,6 +70,24 @@ export function FlashOverlay({ engine }: { engine: GameEngine }) {
     };
 
     const onFx = (fx: ScreenFxState): void => {
+      const active =
+        fx.flashWhite > 0.004 ||
+        fx.flashAfterimage > 0.005 ||
+        fx.flashBlur > 0.008 ||
+        fx.smokeVeil > 0.008;
+
+      if (!active) {
+        if (!wasActiveRef.current) return;
+        wasActiveRef.current = false;
+        if (afterCanvasRef.current) afterCanvasRef.current.style.display = 'none';
+        if (ghostRedRef.current) ghostRedRef.current.style.display = 'none';
+        if (whiteRef.current) whiteRef.current.style.display = 'none';
+        if (haloRef.current) haloRef.current.style.display = 'none';
+        if (smokeRef.current) smokeRef.current.style.display = 'none';
+        return;
+      }
+      wasActiveRef.current = true;
+
       syncSnapshot(fx);
 
       // 1. Retinal Afterimage Burn-In (drifts gently behind player yaw/pitch turns!)

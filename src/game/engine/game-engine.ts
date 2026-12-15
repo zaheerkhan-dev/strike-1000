@@ -40,6 +40,7 @@ import type {
   HudSnapshot,
   KillFeedEntry,
   MatchSettings,
+  PerfTelemetry,
   RadarBlip,
   ScoreRow,
   ScreenFxState,
@@ -49,13 +50,29 @@ import type {
 } from '../types';
 import { BotController, createBot, type Bot, type BotWorld } from '../ai/bot-controller';
 import { createBody, horizSpeed, stepPlayer, unstuck, type PlayerBody } from '../physics/player-physics';
-import { buildTextures, disposeTextures, type TextureSet } from '../renderer/textures';
+import {
+  applyTextureAnisotropy,
+  buildTextures,
+  disposeTextures,
+  type TextureSet,
+} from '../renderer/textures';
 import { buildStaticScene, type StaticScene } from '../renderer/scene-builder';
-import { BotModel, disposeBotMaterials } from '../renderer/bot-models';
+import { BotModel, disposeBotMaterials, type BotPose } from '../renderer/bot-models';
 import { buildArenaEnvMap } from '../renderer/env-map';
 import { EffectsPool } from '../renderer/effects-pool';
 import { disposeGrenadeTemplates } from '../renderer/grenade-models';
-import { ViewModel } from '../renderer/viewmodel';
+import { disposeSharedNoiseLut } from '../renderer/noise-lut';
+import {
+  DynamicResolutionGovernor,
+  resolvePerfProfile,
+  type PerfProfile,
+} from '../renderer/perf-config';
+import {
+  disposeAllWeaponAssets,
+  setWeaponAnisotropy,
+  setWeaponWorldOptic,
+} from '../renderer/weapon-models';
+import { ViewModel, type VmState } from '../renderer/viewmodel';
 import { GrenadeSystem } from '../systems/grenade-system';
 import { SoundEngine } from '../audio/sound-engine';
 import {
@@ -274,6 +291,59 @@ export class GameEngine {
   private scratchMuzzle = { x: 0, y: 0, z: 0 };
   private zone = { zone: -1 };
 
+  /* Performance control plane, frustum culling & zero-GC render scratch */
+  private perfProfile: PerfProfile;
+  private drsGovernor: DynamicResolutionGovernor;
+  private frustum = new THREE.Frustum();
+  private projScreenMat = new THREE.Matrix4();
+  private camFwd = new THREE.Vector3(0, 0, -1);
+  private botSphere = new THREE.Sphere();
+  private vmStateScratch: VmState = {
+    speed: 0,
+    grounded: true,
+    crouching: false,
+    swayX: 0,
+    swayY: 0,
+    scoped: false,
+    reloading: false,
+  };
+  private botPoseScratch: BotPose = {
+    x: 0,
+    z: 0,
+    yaw: 0,
+    pitch: 0,
+    crouch: 0,
+    move: 0,
+    phase: 0,
+    speed: 0,
+    velX: 0,
+    velZ: 0,
+    aiming: false,
+    weapon: 1,
+    reloading: false,
+    reloadProgress: 0,
+    hitFlinch: 0,
+    blinded: 0,
+    dead: false,
+    deathT: 0,
+    deathFromX: 0,
+    deathFromZ: 0,
+    deathHeadshot: false,
+    firing: 0,
+    skipDetail: false,
+  };
+  private perfSnap: PerfTelemetry = {
+    fps: 60,
+    frameMs: 16.7,
+    drawCalls: 0,
+    triangles: 0,
+    dpr: 1,
+    activeLights: 5,
+    visibleBraziers: 0,
+    graphics: 'high',
+  };
+  private emptyScoreboard: ScoreRow[] = [];
+
   private world: BotWorld;
 
   constructor(opts: EngineOptions) {
@@ -283,19 +353,30 @@ export class GameEngine {
     this.onMatchOver = opts.onMatchOver;
     this.touchMode = opts.settings.touchControls;
 
+    this.perfProfile = resolvePerfProfile(opts.settings.graphics);
+    this.drsGovernor = new DynamicResolutionGovernor(
+      this.perfProfile,
+      window.devicePixelRatio || 1,
+      opts.settings.dynamicRes ?? true,
+    );
+
     this.renderer = new THREE.WebGLRenderer({
       canvas: opts.canvas,
-      antialias: opts.settings.graphics === 'high',
+      antialias: this.perfProfile.antialias,
       powerPreference: 'high-performance',
     });
-    this.renderer.setPixelRatio(
-      Math.min(window.devicePixelRatio || 1, opts.settings.graphics === 'turbo' ? 1 : 1.5),
-    );
+    this.renderer.setPixelRatio(this.drsGovernor.dpr);
     this.renderer.setSize(window.innerWidth, window.innerHeight, false);
     this.renderer.autoClear = false;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.12;
+
+    const aniso = Math.min(
+      this.perfProfile.anisotropyCap,
+      this.renderer.capabilities.getMaxAnisotropy(),
+    );
+    setWeaponAnisotropy(aniso);
 
     this.camera = new THREE.PerspectiveCamera(BASE_FOV, 1, 0.02, 140);
     this.camera.rotation.order = 'YXZ';
@@ -303,11 +384,11 @@ export class GameEngine {
     // Thin warm haze only — 0.018 swallowed the far half of the arena.
     this.scene.fog = new THREE.FogExp2(0x2c2118, 0.0062);
 
-    this.textures = buildTextures();
+    this.textures = buildTextures(aniso);
     this.envMap = buildArenaEnvMap(this.renderer, 'arena');
     this.scene.environment = this.envMap;
     this.scene.environmentIntensity = 0.72;
-    this.staticScene = buildStaticScene(STONE_SOLIDS, BRICK_SOLIDS, this.textures);
+    this.staticScene = buildStaticScene(STONE_SOLIDS, BRICK_SOLIDS, this.textures, this.perfProfile);
     this.scene.add(this.staticScene.group);
 
     this.effects = new EffectsPool(this.textures);
@@ -327,14 +408,21 @@ export class GameEngine {
           const sp = this.spatialOf(x, z);
           this.sound.smokePop(sp.dist, sp.pan);
         },
+        onFlashLight: (x, y, z, colorHex, peak, duration, distance) =>
+          this.staticScene.triggerBlastLight(x, y, z, colorHex, peak, duration, distance),
       },
-      this.settings.graphics,
+      this.perfProfile,
     );
     this.scene.add(this.grenades.group);
 
     this.viewmodel = new ViewModel(this.textures);
     this.viewmodel.setEnvironment(this.envMap);
     this.viewmodel.setSkin(this.settings.skin);
+    const akOptic = this.settings.akOptic ?? false;
+    const m4Optic = this.settings.m4Optic ?? true;
+    this.viewmodel.setWeaponOptics(akOptic, m4Optic);
+    setWeaponWorldOptic(1, akOptic);
+    setWeaponWorldOptic(2, m4Optic);
 
     this.resetWeapons();
     this.spawnPlayer(true);
@@ -2211,7 +2299,16 @@ export class GameEngine {
       this.camera.updateProjectionMatrix();
     }
 
-    /* viewmodel */
+    /* Update camera frustum & look direction once per frame for brazier, light & bot culling */
+    this.camera.updateMatrixWorld();
+    this.projScreenMat.multiplyMatrices(
+      this.camera.projectionMatrix,
+      this.camera.matrixWorldInverse,
+    );
+    this.frustum.setFromProjectionMatrix(this.projScreenMat);
+    this.camera.getWorldDirection(this.camFwd);
+
+    /* viewmodel (zero-allocation scratch state) */
     if (this.activeGrenade) {
       this.viewmodel.setGrenadeAction(
         this.grenadePrimeMode,
@@ -2220,17 +2317,18 @@ export class GameEngine {
         this.grenadeThrowing ? Math.min(1, this.grenadeThrowT / 0.36) : 0,
       );
     }
-    this.viewmodel.update(dt, {
-      speed: horizSpeed(this.body.vel),
-      grounded: this.body.grounded,
-      crouching: this.body.crouching,
-      swayX: 0,
-      swayY: 0,
-      scoped: this.scoped > 0,
-      reloading: this.reloadTimer > 0,
-    });
+    const vm = this.vmStateScratch;
+    vm.speed = horizSpeed(this.body.vel);
+    vm.grounded = this.body.grounded;
+    vm.crouching = this.body.crouching;
+    vm.swayX = 0;
+    vm.swayY = 0;
+    vm.scoped = this.scoped > 0;
+    vm.reloading = this.reloadTimer > 0;
+    this.viewmodel.update(dt, vm);
 
-    /* bot models — interpolated with `alpha` so movement stays silky at 120–240 Hz */
+    /* bot models — interpolated with `alpha` + frustum-culled IK skip (zero allocation) */
+    const bp = this.botPoseScratch;
     for (let i = 0; i < this.bots.bots.length; i++) {
       const b = this.bots.bots[i];
       const model = this.botModels.get(b.id);
@@ -2244,44 +2342,67 @@ export class GameEngine {
       const spec = WEAPONS[b.weapon];
       const reloadProgress =
         b.reloadT > 0 ? Math.max(0, Math.min(1, 1 - b.reloadT / Math.max(0.1, spec.reloadTime))) : 0;
-      model.apply({
-        x: bx,
-        z: bz,
-        yaw: byaw + b.recoilYaw,
-        /* The rifle climbs with the recoil the bot is fighting, so the
-           visible muzzle matches where the bullets actually go. */
-        pitch: b.pitch + b.recoilPitch,
-        crouch: b.crouch,
-        move: b.moveAmt,
-        phase: b.phase,
-        speed: Math.hypot(b.vel.x, b.vel.z),
-        velX: b.vel.x,
-        velZ: b.vel.z,
-        aiming: b.hasTarget,
-        weapon: b.weapon,
-        reloading: b.reloadT > 0,
-        reloadProgress,
-        hitFlinch: b.hitFlinch,
-        blinded: b.blindedT > 0 ? Math.min(1, b.blindedT / Math.max(0.55, b.blindPeak * 0.4)) : 0,
-        dead: !b.alive,
-        deathT: b.deathT,
-        deathFromX: b.deathFromX,
-        deathFromZ: b.deathFromZ,
-        deathHeadshot: b.headshotDeath,
-        firing: b.firing,
-      });
+
+      let skipDetail = false;
+      if (b.alive) {
+        this.botSphere.center.set(bx, 0.95, bz);
+        this.botSphere.radius = 1.35;
+        skipDetail = !this.frustum.intersectsSphere(this.botSphere);
+      }
+
+      bp.x = bx;
+      bp.z = bz;
+      bp.yaw = byaw + b.recoilYaw;
+      bp.pitch = b.pitch + b.recoilPitch;
+      bp.crouch = b.crouch;
+      bp.move = b.moveAmt;
+      bp.phase = b.phase;
+      bp.speed = Math.hypot(b.vel.x, b.vel.z);
+      bp.velX = b.vel.x;
+      bp.velZ = b.vel.z;
+      bp.aiming = b.hasTarget;
+      bp.weapon = b.weapon;
+      bp.reloading = b.reloadT > 0;
+      bp.reloadProgress = reloadProgress;
+      bp.hitFlinch = b.hitFlinch;
+      bp.blinded = b.blindedT > 0 ? Math.min(1, b.blindedT / Math.max(0.55, b.blindPeak * 0.4)) : 0;
+      bp.dead = !b.alive;
+      bp.deathT = b.deathT;
+      bp.deathFromX = b.deathFromX;
+      bp.deathFromZ = b.deathFromZ;
+      bp.deathHeadshot = b.headshotDeath;
+      bp.firing = b.firing;
+      bp.skipDetail = skipDetail;
+      model.apply(bp);
     }
 
-    this.staticScene.update(this.time, dt);
+    this.staticScene.update(this.time, dt, this.frustum, px, pz, this.camFwd.x, this.camFwd.z);
+    this.grenades.cullPickups(this.frustum, px, pz, Math.min(20, this.perfProfile.brazierMaxDist));
     this.effects.update(dt);
 
     this.renderer.clear();
     this.renderer.render(this.scene, this.camera);
+    const worldCalls = this.renderer.info.render.calls;
+    const worldTris = this.renderer.info.render.triangles;
     // Keep the 3D viewmodel visible during non-AWP ADS; only hide for AWP sniper scope mask.
+    let vmCalls = 0;
+    let vmTris = 0;
     if (!(this.activeGrenade === null && this.weaponId === 5 && this.scoped > 0) && this.alive) {
       this.renderer.clearDepth();
       this.renderer.render(this.viewmodel.scene, this.viewmodel.camera);
+      vmCalls = this.renderer.info.render.calls;
+      vmTris = this.renderer.info.render.triangles;
     }
+
+    /* Update zero-alloc live telemetry struct */
+    this.perfSnap.fps = this.fps;
+    this.perfSnap.frameMs = this.frameMs;
+    this.perfSnap.drawCalls = worldCalls + vmCalls;
+    this.perfSnap.triangles = worldTris + vmTris;
+    this.perfSnap.dpr = this.renderer.getPixelRatio();
+    this.perfSnap.activeLights = this.staticScene.getActiveLightCount();
+    this.perfSnap.visibleBraziers = this.staticScene.getVisibleBrazierCount();
+    this.perfSnap.graphics = this.perfProfile.id;
 
     /* Capture exact detonation WebGL frame for Retinal Afterimage Burn-In (zero preserveDrawingBuffer hit!) */
     if (this.flashCapturePending) {
@@ -2295,8 +2416,8 @@ export class GameEngine {
 
   private captureFlashSnapshot(): void {
     try {
-      const w = this.settings.graphics === 'turbo' ? 256 : 384;
-      const h = this.settings.graphics === 'turbo' ? 144 : 216;
+      const w = this.perfProfile.flashSnapWidth;
+      const h = this.perfProfile.flashSnapHeight;
       if (!this.flashSnapCanvas) {
         this.flashSnapCanvas = document.createElement('canvas');
       }
@@ -2399,6 +2520,10 @@ export class GameEngine {
     }
 
     if (!this.paused) {
+      const nextDpr = this.drsGovernor.sample(dt * 1000, dt);
+      if (nextDpr !== null) {
+        this.renderer.setPixelRatio(nextDpr);
+      }
       this.accumulator += dt;
       let steps = 0;
       while (this.accumulator >= FIXED_DT && steps < MAX_STEPS) {
@@ -2509,9 +2634,12 @@ export class GameEngine {
     const rect = this.canvas.getBoundingClientRect();
     const w = Math.max(1, Math.round(rect.width) || window.innerWidth);
     const h = Math.max(1, Math.round(rect.height) || window.innerHeight);
-    this.renderer.setPixelRatio(
-      Math.min(window.devicePixelRatio || 1, this.settings.graphics === 'turbo' ? 1 : 1.5),
+    const dpr = this.drsGovernor.configure(
+      this.perfProfile,
+      window.devicePixelRatio || 1,
+      this.settings.dynamicRes ?? true,
     );
+    this.renderer.setPixelRatio(dpr);
     this.renderer.setSize(w, h, false);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
@@ -2532,9 +2660,24 @@ export class GameEngine {
       next.botCount !== this.settings.botCount ||
       next.mode !== this.settings.mode;
     this.settings = { ...next };
+    this.perfProfile = resolvePerfProfile(next.graphics);
+    const aniso = Math.min(
+      this.perfProfile.anisotropyCap,
+      this.renderer.capabilities.getMaxAnisotropy(),
+    );
+    applyTextureAnisotropy(this.textures, aniso);
+    setWeaponAnisotropy(aniso);
+    this.staticScene.setProfile(this.perfProfile);
+    this.grenades.setProfile(this.perfProfile);
+
+    const akOptic = next.akOptic ?? false;
+    const m4Optic = next.m4Optic ?? true;
+    this.viewmodel.setWeaponOptics(akOptic, m4Optic);
+    setWeaponWorldOptic(1, akOptic);
+    setWeaponWorldOptic(2, m4Optic);
+
     this.bots.setDifficulty(next.difficulty);
     this.viewmodel.setSkin(next.skin);
-    this.grenades.setGraphics(next.graphics);
     this.applyAudioSettings();
     if (needsRebuild) {
       this.scoreCT = 0;
@@ -2772,7 +2915,7 @@ export class GameEngine {
   }
 
   /* ---------------------------------------------------------- hud data */
-  getSnapshot(): HudSnapshot {
+  getSnapshot(includeScoreboard = false): HudSnapshot {
     const spec = WEAPONS[this.weaponId];
     const radar: RadarBlip[] = [];
     radar.push({
@@ -2816,31 +2959,34 @@ export class GameEngine {
       });
     }
 
-    const rows: ScoreRow[] = [
-      {
-        name: 'YOU',
-        team: 'CT',
-        kills: this.playerKills,
-        deaths: this.playerDeaths,
-        assists: this.playerAssists,
-        damage: Math.round(this.playerDamage),
-        isPlayer: true,
-        alive: this.alive,
-        ping: 6,
-      },
-      ...this.bots.bots.map((b) => ({
-        name: b.name,
-        team: b.team,
-        kills: b.kills,
-        deaths: b.deaths,
-        assists: b.assists,
-        damage: Math.round(b.damage),
-        isPlayer: false,
-        alive: b.alive,
-        ping: 12 + ((b.id * 7) % 40),
-      })),
-    ];
-    rows.sort((x, y) => y.kills - x.kills || y.damage - x.damage || x.deaths - y.deaths);
+    let rows: ScoreRow[] = this.emptyScoreboard;
+    if (includeScoreboard) {
+      rows = [
+        {
+          name: 'YOU',
+          team: 'CT',
+          kills: this.playerKills,
+          deaths: this.playerDeaths,
+          assists: this.playerAssists,
+          damage: Math.round(this.playerDamage),
+          isPlayer: true,
+          alive: this.alive,
+          ping: 6,
+        },
+        ...this.bots.bots.map((b) => ({
+          name: b.name,
+          team: b.team,
+          kills: b.kills,
+          deaths: b.deaths,
+          assists: b.assists,
+          damage: Math.round(b.damage),
+          isPlayer: false,
+          alive: b.alive,
+          ping: 12 + ((b.id * 7) % 40),
+        })),
+      ];
+      rows.sort((x, y) => y.kills - x.kills || y.damage - x.damage || x.deaths - y.deaths);
+    }
 
     const speed = horizSpeed(this.body.vel);
     const spread = computeSpread(
@@ -2904,7 +3050,13 @@ export class GameEngine {
       grenadePickupT: this.grenadePickupT,
       flashedCount: this.flashedCount,
       flashedConfirmT: this.flashedConfirmT,
+      perf: this.settings.showPerf ? { ...this.perfSnap } : null,
     };
+  }
+
+  /** Direct read of live GPU/CPU telemetry (used by verification harnesses & Perf HUD). */
+  getPerfTelemetry(): PerfTelemetry {
+    return { ...this.perfSnap };
   }
 
   getScore(): { ct: number; t: number } {
@@ -2941,6 +3093,8 @@ export class GameEngine {
     this.screenFxListeners.clear();
     this.staticScene.dispose();
     this.viewmodel.dispose();
+    disposeAllWeaponAssets();
+    disposeSharedNoiseLut();
     this.envMap.dispose();
     disposeTextures(this.textures);
     this.sound.dispose();

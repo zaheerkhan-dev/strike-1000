@@ -27,13 +27,22 @@ function fmtTime(t: number): string {
 }
 
 export function Hud({ engine, compact = false }: { engine: GameEngine; compact?: boolean }) {
-  const [snap, setSnap] = useState<HudSnapshot>(() => engine.getSnapshot());
+  const [snap, setSnap] = useState<HudSnapshot>(() => engine.getSnapshot(false));
   const [showBoard, setShowBoard] = useState(false);
+  const showBoardRef = useRef(false);
   /** Where the radar tap started — a drag must not open the scoreboard. */
   const radarTap = useRef({ x: 0, y: 0 });
 
   useEffect(() => {
-    const id = window.setInterval(() => setSnap(engine.getSnapshot()), 1000 / 15);
+    showBoardRef.current = showBoard;
+    if (showBoard) setSnap(engine.getSnapshot(true));
+  }, [showBoard, engine]);
+
+  useEffect(() => {
+    const id = window.setInterval(
+      () => setSnap(engine.getSnapshot(showBoardRef.current)),
+      1000 / 12,
+    );
     return () => window.clearInterval(id);
   }, [engine]);
 
@@ -571,6 +580,34 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
       >
         {scoreBlock}
       </div>
+
+      {/* ------------------------------------------------ optional perf telemetry */}
+      {snap.perf && (
+        <div
+          data-testid="perf-telemetry"
+          className="hud-plate font-mono-t absolute right-3 top-2 flex items-center gap-2 px-2 py-1 text-[10px] tracking-[0.06em]"
+        >
+          <span
+            style={{
+              color:
+                snap.perf.frameMs < 17.5
+                  ? '#7be08a'
+                  : snap.perf.frameMs < 23
+                    ? '#f5b942'
+                    : '#ff5b3a',
+            }}
+          >
+            {snap.perf.fps} FPS
+          </span>
+          <span className="text-[var(--orunk-muted)]">{snap.perf.frameMs.toFixed(1)}ms</span>
+          <span className="text-[var(--orunk-fg)]">{snap.perf.drawCalls} DC</span>
+          <span className="text-[var(--orunk-muted)]">
+            {(snap.perf.triangles / 1000).toFixed(1)}kΔ
+          </span>
+          <span className="text-[var(--orunk-muted)]">{snap.perf.dpr.toFixed(2)}×</span>
+          <span className="text-[var(--orunk-accent)]">{snap.perf.activeLights}L</span>
+        </div>
+      )}
 
       {/* ------------------------------------------------------- round banner */}
       {snap.roundState === 'ROUND_OVER' && snap.roundBanner && (

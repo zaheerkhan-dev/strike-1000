@@ -1,45 +1,35 @@
 /**
- * Weapon finishes.
+ * Weapon finishes (7 tactical & designer skins).
  *
- * A skin is a colour table, never geometry. It resolves against the two
- * independent material systems that already exist:
+ * Resolves cleanly against both material systems:
+ *   - `proc`  -> procedural weapons (MP5 / Deagle / AWP until authored GLBs ship)
+ *   - `zones` -> 3-channel RGB recoloring palettes applied via Astra's luminance-
+ *                preserving `Zones` mask on authored PBR rifles (AK-47, M4A1,
+ *                and future AWM), preserving 100% of baked wood grain, brushed
+ *                steel striations, AO, and Normal bump maps at 0% runtime GPU cost.
  *
- *   `proc` → the six shared materials in `viewmodel.ts` that every procedural
- *            weapon is built from.
- *   `gltf` → the four named primitives in the embedded AK-47 asset
- *            (Wood / DarkSteel / MatteMetal / Bakelite), which `ak47-model.ts`
- *            already caches by `src.name`.
- *
- * Two constraints hold every entry inside the safe rendering band:
- *
- *  1. The viewmodel scene has **no environment map**. `rematerialize` therefore
- *     caps metalness at 0.42 and holds roughness in [0.34, 0.88], because a
- *     surface that metallic has nothing to reflect and renders as a flat black
- *     silhouette. Every finish below is authored as *painted* or *worn* metal,
- *     never polished — a "chrome" skin would look broken, not premium.
- *  2. A skin changes no gameplay value. Nothing in this module is read by
- *     `computeSpread`, `patternAt`, `recoilComp` or any damage path, so finishes
- *     carry zero balance risk against the honest-physics bot rework.
- *
- * This module imports only a type, so it stays free of three.js and can be read
- * by the lobby UI without pulling the renderer into the main bundle.
+ * Purely cosmetic — no gameplay or ballistics path reads this module, and it
+ * imports no three.js so the Lobby UI stays lightweight.
  */
 import type { SkinId } from '../types';
 
 /** Procedural viewmodel slots — mirrors the `mats` keys in `viewmodel.ts`. */
 export type ProcSlot = 'metal' | 'dark' | 'wood' | 'steel' | 'olive' | 'glass';
 
-/** Authored glTF primitive names inside the embedded AK-47 asset. */
-export type GltfSlot = 'Wood' | 'DarkSteel' | 'MatteMetal' | 'Bakelite';
+export type RGB = readonly [number, number, number];
 
 export interface SkinDef {
   id: SkinId;
   name: string;
-  /** Loadout swatch, so the picker needs no preview render. */
+  /** Loadout swatch hex for the Settings UI picker. */
   swatch: number;
   proc: Record<ProcSlot, number>;
-  /** Omitted slots keep the asset's authored colour. */
-  gltf: Partial<Record<GltfSlot, number>>;
+  /**
+   * 3-zone sRGB target palette `[Primary Metal (R), Secondary Furniture (G), Trim (B)]`
+   * matching Astra's `Zones.png` mask. Omitted on `'factory'` so the authored
+   * BaseColor WebP binds directly with zero synthesis.
+   */
+  zones?: readonly [RGB, RGB, RGB];
 }
 
 export const SKINS: Record<SkinId, SkinDef> = {
@@ -55,7 +45,6 @@ export const SKINS: Record<SkinId, SkinDef> = {
       olive: 0x535d3a,
       glass: 0x22343e,
     },
-    gltf: {},
   },
   desert: {
     id: 'desert',
@@ -69,12 +58,11 @@ export const SKINS: Record<SkinId, SkinDef> = {
       olive: 0x6e6a45,
       glass: 0x2a3a40,
     },
-    gltf: {
-      Wood: 0x9a6b3f,
-      DarkSteel: 0x5c5340,
-      MatteMetal: 0x8a7a5c,
-      Bakelite: 0x6e5a34,
-    },
+    zones: [
+      [148, 132, 98],
+      [106, 90, 64],
+      [190, 158, 102],
+    ],
   },
   winter: {
     id: 'winter',
@@ -88,12 +76,11 @@ export const SKINS: Record<SkinId, SkinDef> = {
       olive: 0x9aa4ac,
       glass: 0x2c3c48,
     },
-    gltf: {
-      Wood: 0x8a8f96,
-      DarkSteel: 0x4a5259,
-      MatteMetal: 0xa8b0b8,
-      Bakelite: 0x6a7076,
-    },
+    zones: [
+      [188, 196, 206],
+      [74, 84, 96],
+      [220, 228, 238],
+    ],
   },
   night: {
     id: 'night',
@@ -107,12 +94,11 @@ export const SKINS: Record<SkinId, SkinDef> = {
       olive: 0x22261f,
       glass: 0x16242c,
     },
-    gltf: {
-      Wood: 0x2a2118,
-      DarkSteel: 0x141518,
-      MatteMetal: 0x1e2024,
-      Bakelite: 0x2a1a12,
-    },
+    zones: [
+      [42, 46, 54],
+      [26, 28, 32],
+      [82, 90, 104],
+    ],
   },
   blaze: {
     id: 'blaze',
@@ -126,13 +112,58 @@ export const SKINS: Record<SkinId, SkinDef> = {
       olive: 0x5a3320,
       glass: 0x2a2420,
     },
-    gltf: {
-      Wood: 0xb4551f,
-      DarkSteel: 0x241f1c,
-      MatteMetal: 0x3a3330,
-      Bakelite: 0x8a3c14,
+    zones: [
+      [54, 50, 48],
+      [176, 66, 24],
+      [234, 128, 34],
+    ],
+  },
+  porcelain: {
+    id: 'porcelain',
+    name: 'PORCELAIN',
+    swatch: 0xe16024,
+    proc: {
+      metal: 0xd5d3c6,
+      dark: 0x303b44,
+      wood: 0x303b44,
+      steel: 0xe16024,
+      olive: 0xd5d3c6,
+      glass: 0x1f3640,
     },
+    /* Exact Astra Porcelain (Asiimov-inspired) 3-zone palette */
+    zones: [
+      [213, 211, 198],
+      [48, 59, 68],
+      [225, 96, 36],
+    ],
+  },
+  tidal: {
+    id: 'tidal',
+    name: 'TIDAL',
+    swatch: 0x1a6b77,
+    proc: {
+      metal: 0x1a6b77,
+      dark: 0x1c283b,
+      wood: 0x1c283b,
+      steel: 0xd5a555,
+      olive: 0x1a6b77,
+      glass: 0x244a56,
+    },
+    /* Exact Astra Tidal (deep teal & brushed gold) 3-zone palette */
+    zones: [
+      [26, 107, 119],
+      [28, 40, 59],
+      [213, 165, 85],
+    ],
   },
 };
 
-export const SKIN_ORDER: SkinId[] = ['factory', 'desert', 'winter', 'night', 'blaze'];
+export const SKIN_ORDER: SkinId[] = [
+  'factory',
+  'desert',
+  'winter',
+  'night',
+  'blaze',
+  'porcelain',
+  'tidal',
+];

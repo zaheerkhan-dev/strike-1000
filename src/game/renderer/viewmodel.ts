@@ -16,14 +16,18 @@ import * as THREE from '../three';
 import { WEAPONS } from '../weapons/weapon-specs';
 import type { GrenadeKind, SkinId, WeaponId } from '../types';
 import type { TextureSet } from './textures';
-import { loadAk47Model, type Ak47Model } from './ak47-model';
+import {
+  hasAuthoredWeapon,
+  loadWeaponViewModel,
+  type WeaponViewModelRig,
+} from './weapon-models';
 import {
   cloneGrenadeGlb,
   createFallbackGrenade,
   loadGrenadeTemplate,
   type GrenadeParts,
 } from './grenade-models';
-import { SKINS, type GltfSlot, type ProcSlot } from './skins';
+import { SKINS, type ProcSlot } from './skins';
 
 interface Build {
   group: THREE.Group;
@@ -35,6 +39,8 @@ interface Build {
   support: THREE.Vector3;
   /** Magazine well, where the support hand travels during a reload. */
   mag: THREE.Vector3;
+  /** Optional authored LOD0 weapon rig backing this slot (AK-47, M4A1, future AWM). */
+  rig?: WeaponViewModelRig;
 }
 
 /**
@@ -91,8 +97,11 @@ export class ViewModel {
   private adsBlend = 0;
   private landDip = 0;
   private silencerMesh: THREE.Mesh | null = null;
-  private ak47: Ak47Model | null = null;
+  private silencedState = false;
+  private opticPrefs: Partial<Record<WeaponId, boolean>> = { 1: false, 2: true };
+  private authoredRigs = new Map<WeaponId, WeaponViewModelRig>();
   private hands: { left: Hand; right: Hand } | null = null;
+  private disposed = false;
 
   /* First-person detachable Blender grenade viewmodel */
   private grenadeMode: GrenadeKind | null = null;
@@ -125,8 +134,8 @@ export class ViewModel {
 
   /** Hand materials are separate from `mats` so skins never recolour the body. */
   private handMats = {
-    glove: new THREE.MeshStandardMaterial({ color: 0x2b241d, roughness: 0.86, metalness: 0.05 }),
-    sleeve: new THREE.MeshStandardMaterial({ color: 0x3a4553, roughness: 0.92, metalness: 0.02 }),
+    glove: new THREE.MeshStandardMaterial({ color: 0x26211c, roughness: 0.86, metalness: 0.05 }),
+    sleeve: new THREE.MeshStandardMaterial({ color: 0x2d3642, roughness: 0.92, metalness: 0.02 }),
   };
 
   private geometries: THREE.BufferGeometry[] = [];
@@ -171,7 +180,8 @@ export class ViewModel {
       this.scene.add(b.group);
     });
     this.setWeapon(1, false);
-    this.installAk47();
+    this.installAuthoredWeapon(1);
+    this.installAuthoredWeapon(2);
   }
 
   private part(
@@ -277,12 +287,13 @@ export class ViewModel {
      * from the gun instead of curling around it.
      */
     const arm = new THREE.Group();
-    arm.quaternion.setFromUnitVectors(
-      DOWN,
-      new THREE.Vector3(side * FOREARM_BACK.x, FOREARM_BACK.y, FOREARM_BACK.z).normalize(),
-    );
-    arm.add(this.yCyl(0.03, 0.044, 0.34, sleeve, -0.17));
-    arm.add(this.yCyl(0.033, 0.033, 0.045, sleeve, -0.015));
+    const backDir =
+      mode === 'support'
+        ? new THREE.Vector3(side * 0.64, -0.46, 0.61).normalize()
+        : new THREE.Vector3(side * FOREARM_BACK.x, FOREARM_BACK.y, FOREARM_BACK.z).normalize();
+    arm.quaternion.setFromUnitVectors(DOWN, backDir);
+    arm.add(this.yCyl(0.025, 0.038, 0.34, sleeve, -0.17));
+    arm.add(this.yCyl(0.029, 0.029, 0.042, sleeve, -0.015));
     g.add(arm);
 
     /* wrist — its own pivot, so the hand can deviate from the forearm */
@@ -496,51 +507,59 @@ export class ViewModel {
   }
 
   /**
-   * Swap the procedural AK for the authored glTF asset once it decodes.
-   *
-   * The procedural build stays put until the load resolves, and stays in place
-   * for good if it rejects — a missing asset degrades to the hand-built rifle
-   * rather than an empty hand. The asset is fitted to the procedural rifle's own
-   * bounds so this reads as a model swap, not a re-tune of the whole viewmodel.
+   * Swap a procedural rifle for its authored `LOD0` PBR rig once decoded.
+   * Procedural geometry stays visible until hydrated (zero empty-hand frames).
    */
-  private installAk47(): void {
-    const procedural = this.builds.get(1);
+  private installAuthoredWeapon(id: WeaponId): void {
+    if (!hasAuthoredWeapon(id)) return;
+    const procedural = this.builds.get(id);
     if (!procedural) return;
 
     const target = this.localBounds(procedural.group);
 
-    loadAk47Model(target)
-      .then((model) => {
-        this.ak47 = model;
-        const build = this.finish(model.group, procedural.base.clone(), model.tip, 1);
-        this.scene.add(model.group);
-        this.builds.set(1, build);
+    loadWeaponViewModel(id, target)
+      .then((rig) => {
+        if (this.disposed) {
+          rig.dispose();
+          return;
+        }
+        this.authoredRigs.set(id, rig);
+        const wantOptic = this.opticPrefs[id];
+        if (wantOptic !== undefined) rig.setOpticVisible(wantOptic);
+        const activeTip = id === 2 ? rig.setSilenced(this.silencedState).clone() : rig.unsuppressedTip.clone();
 
-        /* Retire the procedural rifle; its geometries stay tracked for dispose. */
+        rig.group.position.copy(procedural.base);
+        const build: Build = {
+          group: rig.group,
+          tip: activeTip,
+          base: procedural.base.clone(),
+          grip: rig.grip.clone(),
+          support: rig.support.clone(),
+          mag: rig.magGrab.clone(),
+          rig,
+        };
+        this.scene.add(rig.group);
+        this.builds.set(id, build);
+
+        /* Retire procedural placeholder; geometries remain tracked for dispose. */
         this.scene.remove(procedural.group);
         procedural.group.visible = false;
 
-        if (this.weaponId === 1 && this.grenadeMode === null) {
+        if (this.weaponId === id && this.grenadeMode === null) {
           this.current = build;
           this.attachHands(build);
         } else {
-          model.group.visible = false;
+          rig.group.visible = false;
         }
-        /* Slots only exist now, so a skin chosen before the load lands here. */
-        this.applySkin();
+        rig.applySkin(this.skinId);
       })
       .catch((err: unknown) => {
-        console.warn('[viewmodel] AK-47 asset unavailable, keeping procedural build', err);
+        console.warn(`[viewmodel] Weapon ${id} authored asset unavailable, keeping procedural build`, err);
       });
   }
 
   /* -------------------------------------------------------------- skins */
 
-  /**
-   * Resolve a finish against both material systems. `factory` omits every glTF
-   * slot on purpose — those primitives keep the asset's authored colour, which
-   * is restored from the captured base rather than re-guessed.
-   */
   setSkin(id: SkinId): void {
     this.skinId = SKINS[id] ? id : 'factory';
     this.applySkin();
@@ -551,13 +570,15 @@ export class ViewModel {
     (Object.keys(skin.proc) as ProcSlot[]).forEach((slot) => {
       this.mats[slot].color.setHex(skin.proc[slot]);
     });
-    if (!this.ak47) return;
-    this.ak47.slots.forEach((mat, name) => {
-      const hex = skin.gltf[name as GltfSlot];
-      const authored = this.ak47?.authored.get(name);
-      if (hex !== undefined) mat.color.setHex(hex);
-      else if (authored) mat.color.copy(authored);
-    });
+    this.authoredRigs.forEach((rig) => rig.applySkin(this.skinId));
+  }
+
+  /** Toggle optional tactical red-dot optics on authored AK-47 & M4A1 viewmodels live. */
+  setWeaponOptics(akOptic: boolean, m4Optic: boolean): void {
+    this.opticPrefs[1] = akOptic;
+    this.opticPrefs[2] = m4Optic;
+    this.authoredRigs.get(1)?.setOpticVisible(akOptic);
+    this.authoredRigs.get(2)?.setOpticVisible(m4Optic);
   }
 
   /* ----------------------------------------------------------- controls */
@@ -672,16 +693,26 @@ export class ViewModel {
     this.grenadeThrowT = Math.max(0, Math.min(1, throwProgress));
   }
 
+  private resetActiveMagazine(): void {
+    this.authoredRigs.forEach((rig) => {
+      if (!rig.magazine) return;
+      rig.magazine.position.copy(rig.magazineRestPos);
+      rig.magazine.rotation.copy(rig.magazineRestRot);
+      rig.magazine.visible = true;
+    });
+  }
+
   setWeapon(id: WeaponId, silenced: boolean): void {
     this.grenadeMode = null;
     this.grenadeRoot.visible = false;
+    this.resetActiveMagazine();
     this.weaponId = id;
     this.builds.forEach((b, k) => {
       b.group.visible = k === id;
     });
     this.current = this.builds.get(id) ?? null;
     if (this.current) this.attachHands(this.current);
-    if (this.silencerMesh) this.silencerMesh.visible = silenced;
+    this.setSilenced(silenced);
     this.drawT = 0;
     this.drawDur = WEAPONS[id].drawTime;
     this.reloadT = 0;
@@ -691,7 +722,13 @@ export class ViewModel {
   }
 
   setSilenced(silenced: boolean): void {
+    this.silencedState = silenced;
     if (this.silencerMesh) this.silencerMesh.visible = silenced;
+    const m4Rig = this.authoredRigs.get(2);
+    const m4Build = this.builds.get(2);
+    if (m4Rig && m4Build) {
+      m4Build.tip.copy(m4Rig.setSilenced(silenced));
+    }
   }
 
   trigger(): void {
@@ -713,6 +750,7 @@ export class ViewModel {
 
   cancelReload(): void {
     this.reloadT = 0;
+    this.resetActiveMagazine();
   }
 
   addSway(dx: number, dy: number): void {
@@ -744,26 +782,125 @@ export class ViewModel {
     const drawEase = 1 - Math.pow(1 - this.drawT, 3);
     const drawDrop = (1 - drawEase) * 0.42;
 
-    /* reload */
+    /* reload (4-stage detachable magazine choreography on authored rifles!) */
+    const rig = b.rig;
+    const smoothstep = (a: number, e: number, x: number): number => {
+      const t = Math.max(0, Math.min(1, (x - a) / (e - a)));
+      return t * t * (3 - 2 * t);
+    };
+
+    let reloadX = 0;
     let reloadDrop = 0;
-    let reloadRot = 0;
+    let reloadPitch = 0;
+    let reloadRoll = 0;
     let reloadArc = 0;
+    let magHandX = 0;
+    let magHandY = 0;
+    let magHandZ = 0;
+    let seatKickY = 0;
+
     if (this.reloadT > 0) {
       this.reloadT += dt;
-      const p = Math.min(1, this.reloadT / this.reloadDur);
-      reloadArc = Math.sin(p * Math.PI);
-      reloadDrop = reloadArc * 0.2;
-      reloadRot = reloadArc * 0.85;
+      const p = Math.min(1, this.reloadT / Math.max(0.1, this.reloadDur));
+
+      if (rig && rig.magazine) {
+        const env = smoothstep(0.0, 0.16, p) * smoothstep(1.0, 0.84, p);
+        const reachToMag = smoothstep(0.02, 0.20, p) * smoothstep(0.98, 0.78, p);
+        reloadArc = reachToMag;
+        /* Cant top of rifle rightward & lift slightly so the magwell & detaching magazine sit heroically in view! */
+        reloadX = -env * 0.048;
+        reloadDrop = -env * 0.052;
+        reloadPitch = env * 0.24;
+        reloadRoll = -env * 0.58;
+
+        /* Tactile upward impulse when fresh magazine locks into receiver (0.74..0.85) */
+        if (p > 0.73 && p < 0.86) {
+          const sp = (p - 0.73) / 0.13;
+          seatKickY = Math.sin(sp * Math.PI) * 0.015;
+          reloadPitch += Math.sin(sp * Math.PI) * 0.04;
+        }
+
+        const isAk = rig.reloadStyle === 'rock-ak';
+        const mag = rig.magazine;
+        if (p < 0.20) {
+          mag.visible = true;
+          mag.position.copy(rig.magazineRestPos);
+          mag.rotation.copy(rig.magazineRestRot);
+        } else if (p < 0.48) {
+          const tOut = smoothstep(0.20, 0.46, p);
+          const drop = tOut * (isAk ? 0.19 : 0.175);
+          const fwd = tOut * (isAk ? -0.065 : -0.018);
+          const side = tOut * (isAk ? -0.024 : -0.014);
+          mag.visible = true;
+          mag.position.set(
+            rig.magazineRestPos.x + side,
+            rig.magazineRestPos.y - drop,
+            rig.magazineRestPos.z + fwd,
+          );
+          mag.rotation.set(
+            rig.magazineRestRot.x + tOut * (isAk ? 0.48 : 0.08),
+            rig.magazineRestRot.y,
+            rig.magazineRestRot.z + tOut * (isAk ? 0.12 : 0.04),
+          );
+          magHandX = side * 0.75;
+          magHandY = -drop * 0.78;
+          magHandZ = fwd * 0.75;
+        } else if (p < 0.54) {
+          /* Off-screen fresh magazine swap */
+          mag.visible = false;
+          magHandX = -0.02;
+          magHandY = -0.22;
+          magHandZ = -0.03;
+        } else if (p < 0.78) {
+          const tIn = 1 - smoothstep(0.54, 0.76, p);
+          const drop = tIn * (isAk ? 0.18 : 0.17);
+          const fwd = tIn * (isAk ? -0.058 : -0.016);
+          const side = tIn * (isAk ? -0.022 : -0.012);
+          mag.visible = true;
+          mag.position.set(
+            rig.magazineRestPos.x + side,
+            rig.magazineRestPos.y - drop,
+            rig.magazineRestPos.z + fwd,
+          );
+          mag.rotation.set(
+            rig.magazineRestRot.x + tIn * (isAk ? 0.44 : 0.06),
+            rig.magazineRestRot.y,
+            rig.magazineRestRot.z + tIn * (isAk ? 0.10 : 0.03),
+          );
+          magHandX = side * 0.75;
+          magHandY = -drop * 0.78;
+          magHandZ = fwd * 0.75;
+        } else {
+          mag.visible = true;
+          mag.position.copy(rig.magazineRestPos);
+          mag.rotation.copy(rig.magazineRestRot);
+        }
+      } else {
+        reloadArc = Math.sin(p * Math.PI);
+        reloadDrop = reloadArc * 0.2;
+        reloadPitch = -reloadArc * 0.85;
+        reloadRoll = reloadArc * 0.38;
+      }
+
       if (p >= 1) {
         this.reloadT = 0;
         reloadArc = 0;
+        this.resetActiveMagazine();
       }
+    } else if (rig?.magazine && !rig.magazine.visible) {
+      this.resetActiveMagazine();
     }
 
-    /* ADS stance (rifles/SMG/pistol pull cleanly toward center sightline; AWP uses scope overlay) */
+    /* ADS stance (authored rifles align active optic or iron-sight straight onto screen center) */
     const wantAds = s.scoped && spec.id !== 5 && this.reloadT === 0 && this.drawT > 0.75;
     this.adsBlend += ((wantAds ? 1 : 0) - this.adsBlend) * (1 - Math.exp(-16 * dt));
     const adsDamp = 1 - 0.65 * this.adsBlend;
+
+    /* Glowing 2 MOA red-dot reticle intensifies cleanly when aiming down sights */
+    if (rig?.opticReticle) {
+      const sm = rig.opticReticle.material as THREE.SpriteMaterial;
+      sm.opacity = 0.55 + 0.45 * this.adsBlend;
+    }
 
     /* bob */
     const moveAmt = Math.min(1, s.speed / 4.2) * adsDamp;
@@ -785,35 +922,40 @@ export class ViewModel {
     this.recoilYaw += (0 - this.recoilYaw) * k;
 
     const crouchDrop = s.crouching ? 0.012 : 0;
-    const adsX = -b.base.x * 0.52 * this.adsBlend;
-    const adsY = 0.032 * this.adsBlend;
-    const adsZ = 0.045 * this.adsBlend;
+    let adsX = -b.base.x * 0.52 * this.adsBlend;
+    let adsY = 0.032 * this.adsBlend;
+    let adsZ = 0.045 * this.adsBlend;
+    if (rig) {
+      const sight = rig.opticVisible ? rig.opticSightLocal : rig.ironSightLocal;
+      adsX = -(b.base.x + sight.x) * this.adsBlend;
+      adsY = -(b.base.y + sight.y) * this.adsBlend;
+      adsZ = (rig.opticVisible ? 0.145 : 0.068) * this.adsBlend;
+    }
+
     b.group.position.set(
-      b.base.x + adsX + bobX + (this.swayX + this.swayAccX) * adsDamp,
-      b.base.y + adsY + bobY + (this.swayY + this.swayAccY) * adsDamp - drawDrop - reloadDrop - crouchDrop - this.landDip,
+      b.base.x + adsX + reloadX + bobX + (this.swayX + this.swayAccX) * adsDamp,
+      b.base.y + adsY + bobY + (this.swayY + this.swayAccY) * adsDamp - drawDrop - reloadDrop + seatKickY - crouchDrop - this.landDip,
       b.base.z + adsZ + this.recoilZ * (1 - 0.35 * this.adsBlend),
     );
     b.group.rotation.set(
-      this.recoilPitch * (1 - 0.3 * this.adsBlend) - reloadRot - this.landDip * 0.6,
+      this.recoilPitch * (1 - 0.3 * this.adsBlend) + reloadPitch - this.landDip * 0.6,
       this.recoilYaw * (1 - 0.3 * this.adsBlend) + this.swayX * 0.6 * adsDamp,
-      reloadRot * 0.45,
+      reloadRoll,
     );
 
-    /* the support hand leaves the handguard for the magwell and comes back */
+    /* the support hand tracks the detachable magazine out & back in during reload */
     if (this.hands) {
-      this.hands.left.group.position.copy(b.support).lerp(b.mag, reloadArc * 0.85);
+      this.hands.left.group.position.copy(b.support).lerp(b.mag, reloadArc * 0.94);
+      this.hands.left.group.position.x += magHandX;
+      this.hands.left.group.position.y += magHandY;
+      this.hands.left.group.position.z += magHandZ;
 
-      /*
-       * Wrist deviation. This joint did not exist before — the glove was welded
-       * to the sleeve — so the hand now lags the recoil and rolls with the reload
-       * instead of travelling as a rigid block on the end of the arm.
-       */
       const rw = this.hands.right.wrist;
       const lw = this.hands.left.wrist;
-      rw.rotation.x = -reloadArc * 0.5 + this.recoilPitch * 0.85;
+      rw.rotation.x = -reloadArc * 0.32 + this.recoilPitch * 0.85;
       rw.rotation.z = this.recoilYaw * 1.4;
-      lw.rotation.x = -reloadArc * 0.95;
-      lw.rotation.z = reloadArc * 0.3;
+      lw.rotation.x = -reloadArc * 0.72;
+      lw.rotation.z = reloadArc * 0.28;
     }
 
     /* muzzle flash follows the rotated & recoiling barrel tip */
@@ -930,6 +1072,7 @@ export class ViewModel {
   }
 
   dispose(): void {
+    this.disposed = true;
     if (this.hands) {
       this.hands.left.group.removeFromParent();
       this.hands.right.group.removeFromParent();
@@ -942,16 +1085,11 @@ export class ViewModel {
     }
     this.grenadeRigs.clear();
     this.grenadeRoot.clear();
-    if (this.ak47) {
-      /* The loaded asset owns its geometries, which are not in `this.geometries`. */
-      this.ak47.group.traverse((obj) => {
-        const mesh = obj as THREE.Mesh;
-        if (mesh.isMesh) mesh.geometry.dispose();
-      });
-      this.ak47.materials.forEach((m) => m.dispose());
-      this.scene.remove(this.ak47.group);
-      this.ak47 = null;
-    }
+    this.authoredRigs.forEach((rig) => {
+      this.scene.remove(rig.group);
+      rig.dispose();
+    });
+    this.authoredRigs.clear();
     this.geometries.forEach((g) => g.dispose());
     Object.values(this.mats).forEach((m) => m.dispose());
     Object.values(this.handMats).forEach((m) => m.dispose());

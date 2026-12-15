@@ -15,7 +15,7 @@
 import * as THREE from '../three';
 import type { Team, WeaponId } from '../types';
 import { getBotWeapon } from './bot-weapons';
-import { loadAk47Model } from './ak47-model';
+import { hasAuthoredWeapon, loadWeaponWorldLod } from './weapon-models';
 import {
   Ragdoll,
   RG_CHEST,
@@ -37,14 +37,15 @@ import {
 
 const GLTF_LOADER_URL = 'https://esm.sh/three@0.171.0/examples/jsm/loaders/GLTFLoader.js';
 
+/** Flip to `true` once modular CT/T character GLBs are embedded or hosted at `/models/`. */
+const ENABLE_EXTERNAL_CHARACTER_GLB = false;
+
 export const MODEL_URLS: Record<Team, string> = {
   CT: '/models/ct.glb',
   T: '/models/t.glb',
 };
 
-export const WEAPON_GLB_URLS: Partial<Record<WeaponId, string>> = {
-  2: '/models/m4a1.glb',
-};
+export const WEAPON_GLB_URLS: Partial<Record<WeaponId, string>> = {};
 
 /* ----------------------------------------------------- skeleton cloning */
 
@@ -130,6 +131,7 @@ async function getLoader(): Promise<{ loadAsync: (url: string) => Promise<{ scen
 
 /** Preload rigged CT/T `.glb` models once; returns null cleanly if unavailable. */
 export function loadSkinnedCharacter(team: Team): Promise<CachedCharacter | null> {
+  if (!ENABLE_EXTERNAL_CHARACTER_GLB) return Promise.resolve(null);
   const existing = charCache.get(team);
   if (existing) return Promise.resolve(existing);
 
@@ -157,13 +159,14 @@ export function loadSkinnedCharacter(team: Team): Promise<CachedCharacter | null
   return p;
 }
 
-/** Load high-detail `.glb` world weapon fitted to `BotWeaponSpec` bounds. */
+/** Load high-detail embedded `LOD2` world weapon fitted to `BotWeaponSpec` bounds. */
 export function loadWorldWeaponGlb(id: WeaponId): Promise<THREE.Group | null> {
   const existing = weaponGlbCache.get(id);
   if (existing) return Promise.resolve(existing);
 
+  const authored = hasAuthoredWeapon(id);
   const url = WEAPON_GLB_URLS[id];
-  if (id !== 1 && !url) return Promise.resolve(null);
+  if (!authored && !url) return Promise.resolve(null);
 
   let p = weaponGlbPromises.get(id);
   if (!p) {
@@ -173,12 +176,10 @@ export function loadWorldWeaponGlb(id: WeaponId): Promise<THREE.Group | null> {
         targetSpec.geo.computeBoundingBox();
         const targetBox = targetSpec.geo.boundingBox!;
 
-        if (id === 1) {
-          // Reuse the high-detail embedded glTF AK-47 scaled directly to world rifle bounds!
-          const ak = await loadAk47Model(targetBox);
-          polishMaterials(ak.group);
-          weaponGlbCache.set(1, ak.group);
-          return ak.group;
+        if (authored) {
+          const worldLod = await loadWeaponWorldLod(id, targetBox);
+          if (worldLod) weaponGlbCache.set(id, worldLod);
+          return worldLod;
         }
 
         const loader = await getLoader();

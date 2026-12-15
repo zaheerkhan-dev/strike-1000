@@ -217,8 +217,11 @@ export function SettingsPanel({
             ]}
           />
         </Row>
-        <Row label="Weapon Finish" hint="Cosmetic — no effect on handling">
-          <div className="flex gap-1">
+        <Row
+          label="Weapon Finish"
+          hint={`${SKINS[settings.skin]?.name ?? 'FACTORY'} · 7 PBR Zone Skins`}
+        >
+          <div className="flex flex-wrap justify-end gap-1">
             {SKIN_ORDER.map((id) => (
               <button
                 key={id}
@@ -235,6 +238,26 @@ export function SettingsPanel({
                 />
               </button>
             ))}
+          </div>
+        </Row>
+        <Row label="Rifle Optics" hint="Toggle optional red-dot sights live">
+          <div className="flex gap-1.5">
+            <button
+              type="button"
+              data-active={settings.m4Optic ?? true}
+              onClick={() => set('m4Optic', !(settings.m4Optic ?? true))}
+              className="tactical-btn px-2 py-1 text-[10px]"
+            >
+              M4 DOT
+            </button>
+            <button
+              type="button"
+              data-active={settings.akOptic ?? false}
+              onClick={() => set('akOptic', !(settings.akOptic ?? false))}
+              className="tactical-btn px-2 py-1 text-[10px]"
+            >
+              AK DOT
+            </button>
           </div>
         </Row>
         <Row label="Starting Weapon">
@@ -309,13 +332,35 @@ export function SettingsPanel({
             />
           </div>
         </Row>
-        <Row label="Graphics Mode" hint="Turbo caps pixel ratio at 1.0">
-          <Segmented<'high' | 'turbo'>
+        <Row label="Graphics Preset" hint="Lights · DPR · anisotropy · smoke & brazier range">
+          <Segmented<'ultra' | 'high' | 'balanced' | 'turbo'>
             value={settings.graphics}
             onChange={(v) => set('graphics', v)}
             options={[
+              { label: 'ULTRA', value: 'ultra' },
               { label: 'HIGH', value: 'high' },
-              { label: '60 TURBO', value: 'turbo' },
+              { label: 'BAL', value: 'balanced' },
+              { label: 'TURBO', value: 'turbo' },
+            ]}
+          />
+        </Row>
+        <Row label="Dynamic Resolution" hint="Auto-scales DPR to defend smooth 60 FPS">
+          <Segmented<'on' | 'off'>
+            value={(settings.dynamicRes ?? true) ? 'on' : 'off'}
+            onChange={(v) => set('dynamicRes', v === 'on')}
+            options={[
+              { label: 'ON', value: 'on' },
+              { label: 'OFF', value: 'off' },
+            ]}
+          />
+        </Row>
+        <Row label="Perf Telemetry HUD" hint="Live FPS · ms · draw calls · tris · DPR · lights">
+          <Segmented<'on' | 'off'>
+            value={(settings.showPerf ?? false) ? 'on' : 'off'}
+            onChange={(v) => set('showPerf', v === 'on')}
+            options={[
+              { label: 'ON', value: 'on' },
+              { label: 'OFF', value: 'off' },
             ]}
           />
         </Row>

@@ -2,6 +2,7 @@
  * BP-01 minimap — rendered straight from the same solids array the physics
  * engine collides against, so the radar is always the true floorplan.
  */
+import { memo } from 'react';
 import { MAP_META, SOLIDS } from '../game/map/map-1000';
 import type { RadarBlip } from '../game/types';
 
@@ -10,7 +11,7 @@ const BRICK = SOLIDS.filter((s) => s.kind === 'brick');
 const B = MAP_META.bounds;
 const VB = `${B.minX} ${B.minZ} ${B.maxX - B.minX} ${B.maxZ - B.minZ}`;
 
-export function Radar({ blips, ffa = false }: { blips: RadarBlip[]; ffa?: boolean }) {
+export const Radar = memo(function Radar({ blips, ffa = false }: { blips: RadarBlip[]; ffa?: boolean }) {
   return (
     <svg
       viewBox={VB}
@@ -104,4 +105,4 @@ export function Radar({ blips, ffa = false }: { blips: RadarBlip[]; ffa?: boolea
       </g>
     </svg>
   );
-}
+});

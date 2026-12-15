@@ -22,6 +22,10 @@ import {
   loadWorldWeaponGlb,
 } from './skinned-bot';
 import {
+  registerWorldWeaponClone,
+  unregisterWorldWeaponClone,
+} from './weapon-models';
+import {
   Ragdoll,
   RG_CHEST,
   RG_ELBOW_L,
@@ -1467,6 +1471,8 @@ export interface BotPose {
   hitFlinch?: number;
   /** M84 flashbang blindness intensity (0..1): raises left hand over visor. */
   blinded?: number;
+  /** Frustum-culled offscreen living bot: skip expensive gait/IK trig while keeping root synced. */
+  skipDetail?: boolean;
 }
 
 export class BotModel {
@@ -1664,6 +1670,7 @@ export class BotModel {
     if (this.disposed || !tpl) return;
     if (!this.gunGlbNodes.has(id)) {
       const inst = tpl.clone(true);
+      registerWorldWeaponClone(id, inst);
       this.gun.add(inst);
       this.gunGlbNodes.set(id, inst);
     }
@@ -1760,6 +1767,11 @@ export class BotModel {
     this.shadow.scale.set(1, 1, 1);
     this.shadow.visible = true;
     this.group.visible = true;
+
+    if (p.skipDetail) {
+      this.flash.visible = false;
+      return;
+    }
 
     const crouch = Math.max(0, Math.min(1, p.crouch));
     const move = Math.max(0, Math.min(1, p.move));
@@ -2504,6 +2516,8 @@ export class BotModel {
 
   dispose(): void {
     this.disposed = true;
+    this.gunGlbNodes.forEach((node, id) => unregisterWorldWeaponClone(id, node));
+    this.gunGlbNodes.clear();
     this.flashMat.dispose();
     this.group.removeFromParent();
     this.group.clear();

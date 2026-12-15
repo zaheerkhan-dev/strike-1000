@@ -53,9 +53,15 @@ interface BreakCell {
   /** Outward face normal */
   nx: number;
   nz: number;
-  /** Slice inside outerSandstoneMesh index buffer */
+  /** Slice inside outerSandstoneMesh front-face index buffer */
   idxStart: number;
   idxCount: number;
+  /** Offset & length of this cell's deferred fracture skirts inside `skirtIndexData` */
+  skirtDataOffset: number;
+  skirtDataLen: number;
+  /** Runtime slot inside the dynamic active-skirt tail (-1 while hidden) */
+  skirtTailStart: number;
+  skirtActive: boolean;
   /** True for cells behind bolted WallBracket torch mounts (never float!) */
   protected: boolean;
   /** True for curated pre-weathered broken brick patches at round start */
@@ -177,7 +183,11 @@ export class DestructibleWallSystem {
   private innerBrickMesh: THREE.Mesh;
   private outerSandstoneMesh: THREE.Mesh;
   private outerIndexAttr: THREE.BufferAttribute;
-  private origIndices: Uint32Array;
+  private frontOrigIndices: Uint32Array;
+  private frontIndexEnd = 0;
+  private skirtIndexData: Uint32Array = new Uint32Array(0);
+  private skirtTailCapacity = 0;
+  private activeSkirtIndices = 0;
 
   private debrisMeshes: THREE.InstancedMesh[] = [];
   private debrisPool: RubbleChunk[] = [];
@@ -224,17 +234,29 @@ export class DestructibleWallSystem {
     });
 
     /* 2. Build Layer 1 (Recessed Bulletproof Red-Brick Core) + Layer 2 (Breakable Sandstone Veneer) */
-    const { innerGeo, outerGeo } = this.buildDualLayerGeometry(torches);
+    const { innerGeo, outerGeo, frontIndexEnd, skirtIndexData, skirtTailCapacity } =
+      this.buildDualLayerGeometry(torches);
+    this.frontIndexEnd = frontIndexEnd;
+    this.skirtIndexData = skirtIndexData;
+    this.skirtTailCapacity = skirtTailCapacity;
+    this.activeSkirtIndices = 0;
+
+    /* Render outer sandstone FIRST (-2) and inner red brick SECOND (-1) so hardware
+       Early-Z depth rejection discards ~95% of hidden brick fragments pre-shader! */
+    this.outerSandstoneMesh = new THREE.Mesh(outerGeo, this.outerMaterial);
+    this.outerSandstoneMesh.name = 'outer-sandstone-veneer';
+    this.outerSandstoneMesh.renderOrder = -2;
+    this.outerIndexAttr = outerGeo.index as THREE.BufferAttribute;
+    this.frontOrigIndices = new Uint32Array(
+      (this.outerIndexAttr.array as Uint32Array).subarray(0, frontIndexEnd),
+    );
+    outerGeo.setDrawRange(0, frontIndexEnd);
+    this.group.add(this.outerSandstoneMesh);
 
     this.innerBrickMesh = new THREE.Mesh(innerGeo, this.innerBrickMaterial);
     this.innerBrickMesh.name = 'inner-brick-core';
+    this.innerBrickMesh.renderOrder = -1;
     this.group.add(this.innerBrickMesh);
-
-    this.outerSandstoneMesh = new THREE.Mesh(outerGeo, this.outerMaterial);
-    this.outerSandstoneMesh.name = 'outer-sandstone-veneer';
-    this.outerIndexAttr = outerGeo.index as THREE.BufferAttribute;
-    this.origIndices = new Uint32Array(this.outerIndexAttr.array as Uint32Array);
-    this.group.add(this.outerSandstoneMesh);
 
     /* 3. Pre-allocated 3D Falling Sandstone Chunk Pool (4 sculpted variants x 32 instances) */
     this.initDebrisPool();
@@ -248,6 +270,9 @@ export class DestructibleWallSystem {
   private buildDualLayerGeometry(torches: TorchMount[]): {
     innerGeo: THREE.BufferGeometry;
     outerGeo: THREE.BufferGeometry;
+    frontIndexEnd: number;
+    skirtIndexData: Uint32Array;
+    skirtTailCapacity: number;
   } {
     const rowCuts = buildRowCuts();
 
@@ -259,7 +284,8 @@ export class DestructibleWallSystem {
     const outerPos: number[] = [];
     const outerNor: number[] = [];
     const outerUv: number[] = [];
-    const outerIdx: number[] = [];
+    const outerFrontIdx: number[] = [];
+    const skirtIdx: number[] = [];
 
     const pushInnerQuad = (
       ax: number, ay: number, az: number,
@@ -377,8 +403,6 @@ export class DestructibleWallSystem {
             const s1 = sCuts[c + 1];
             const sm = (s0 + s1) * 0.5;
             const ym = (y0 + y1) * 0.5;
-            const yq1 = y0 + (y1 - y0) * 0.33;
-            const yq2 = y0 + (y1 - y0) * 0.67;
 
             const cx = fd.ox + fd.tx * sm;
             const cz = fd.oz + fd.tz * sm;
@@ -393,21 +417,20 @@ export class DestructibleWallSystem {
               }
             }
 
-            // 10-point perimeter with 3-segment craggy vertical fracture edges
+            // 8-point perimeter: preserves exact running-bond midpoints `(sm, y0/y1)` for
+            // 0.000 mm staggered seams while giving craggy mid-height vertical fracture edges
             const ring: [number, number][] = [
               jitter(s0, y0, true),
               jitter(sm, y0, false),
               jitter(s1, y0, true),
-              jitter(s1, yq1, true),
-              jitter(s1, yq2, true),
+              jitter(s1, ym, true),
               jitter(s1, y1, true),
               jitter(sm, y1, false),
               jitter(s0, y1, true),
-              jitter(s0, yq2, true),
-              jitter(s0, yq1, true),
+              jitter(s0, ym, true),
             ];
 
-            const idxStart = outerIdx.length;
+            const idxStart = outerFrontIdx.length;
 
             // 1. Flush front polygon fan (0 mm seam with neighbors, continuous world UVs!)
             const vcIdx = pushOuterVert(cx, ym, cz, fd.nx, 0, fd.nz, sm / TILE_SAND, ym / TILE_SAND);
@@ -429,11 +452,13 @@ export class DestructibleWallSystem {
             }
             for (let k = 0; k < ring.length; k++) {
               const k1 = (k + 1) % ring.length;
-              outerIdx.push(vcIdx, frontIds[k], frontIds[k1]);
+              outerFrontIdx.push(vcIdx, frontIds[k], frontIds[k1]);
             }
+            const idxCount = outerFrontIdx.length - idxStart;
 
-            // 2. Hidden 4.4cm deep stone-thickness fracture skirts (instantly revealed when neighbor breaks!)
-            // Inset 2mm inward along the edge normal so intact neighbors & 90-degree pillar corners never Z-fight.
+            // 2. Deferred 4.4cm stone-thickness fracture skirts — stored offline and activated
+            // via `setDrawRange` ONLY when a touching neighbor breaks (saves ~145k tris/frame!)
+            const skirtDataOffset = skirtIdx.length;
             const skirtDepth = VENEER_DEPTH + 0.006;
             const skirtInset = 0.002;
             for (let k = 0; k < ring.length; k++) {
@@ -496,8 +521,9 @@ export class DestructibleWallSystem {
                 vA + 0.018,
               );
               // Outward winding facing away from cell center into the broken cavity
-              outerIdx.push(f1, f0, b0, f1, b0, b1);
+              skirtIdx.push(f1, f0, b0, f1, b0, b1);
             }
+            const skirtDataLen = skirtIdx.length - skirtDataOffset;
 
             const cell: BreakCell = {
               id: this.cells.length,
@@ -515,7 +541,11 @@ export class DestructibleWallSystem {
               nx: fd.nx,
               nz: fd.nz,
               idxStart,
-              idxCount: outerIdx.length - idxStart,
+              idxCount,
+              skirtDataOffset,
+              skirtDataLen,
+              skirtTailStart: -1,
+              skirtActive: false,
               protected: isProtected,
               preBroken: false,
               hp: CELL_MAX_HP,
@@ -535,14 +565,21 @@ export class DestructibleWallSystem {
     innerGeo.setIndex(innerIdx);
     innerGeo.computeBoundingSphere();
 
+    const frontIndexEnd = outerFrontIdx.length;
+    const skirtIndexData = new Uint32Array(skirtIdx);
+    // Reserve dynamic skirt tail for up to ~1,500 skirt-active boundary cells (zero GPU draw cost while unused!)
+    const skirtTailCapacity = Math.min(skirtIndexData.length, 48 * 1500);
+    const combinedIdx = new Uint32Array(frontIndexEnd + skirtTailCapacity);
+    combinedIdx.set(outerFrontIdx, 0);
+
     const outerGeo = new THREE.BufferGeometry();
     outerGeo.setAttribute('position', new THREE.Float32BufferAttribute(outerPos, 3));
     outerGeo.setAttribute('normal', new THREE.Float32BufferAttribute(outerNor, 3));
     outerGeo.setAttribute('uv', new THREE.Float32BufferAttribute(outerUv, 2));
-    outerGeo.setIndex(outerIdx);
+    outerGeo.setIndex(new THREE.BufferAttribute(combinedIdx, 1));
     outerGeo.computeBoundingSphere();
 
-    return { innerGeo, outerGeo };
+    return { innerGeo, outerGeo, frontIndexEnd, skirtIndexData, skirtTailCapacity };
   }
 
   /**
@@ -585,25 +622,66 @@ export class DestructibleWallSystem {
     }
   }
 
+  private activateNeighborSkirts(brokenCell: BreakCell): void {
+    const bucket = this.faceBuckets.get(brokenCell.solidIdx * 4 + brokenCell.faceDir);
+    if (!bucket) return;
+    const arr = this.outerIndexAttr.array as Uint32Array;
+    for (let i = 0; i < bucket.length; i++) {
+      const n = bucket[i];
+      if (n.broken || n.skirtActive || n.skirtDataLen === 0) continue;
+      // Exact touching-edge test (handles staggered running-bond rows above/below & left/right!)
+      if (
+        n.s1 < brokenCell.s0 - 0.05 ||
+        n.s0 > brokenCell.s1 + 0.05 ||
+        n.y1 < brokenCell.y0 - 0.05 ||
+        n.y0 > brokenCell.y1 + 0.05
+      ) {
+        continue;
+      }
+      if (this.activeSkirtIndices + n.skirtDataLen > this.skirtTailCapacity) break;
+      const dst = this.frontIndexEnd + this.activeSkirtIndices;
+      arr.set(
+        this.skirtIndexData.subarray(n.skirtDataOffset, n.skirtDataOffset + n.skirtDataLen),
+        dst,
+      );
+      n.skirtTailStart = dst;
+      n.skirtActive = true;
+      this.activeSkirtIndices += n.skirtDataLen;
+    }
+    this.outerSandstoneMesh.geometry.setDrawRange(0, this.frontIndexEnd + this.activeSkirtIndices);
+  }
+
   private hideCellGeometry(cell: BreakCell): void {
     const arr = this.outerIndexAttr.array as Uint32Array;
     arr.fill(0, cell.idxStart, cell.idxStart + cell.idxCount);
+    if (cell.skirtActive && cell.skirtTailStart >= 0) {
+      arr.fill(0, cell.skirtTailStart, cell.skirtTailStart + cell.skirtDataLen);
+      cell.skirtActive = false;
+      cell.skirtTailStart = -1;
+    }
+    this.activateNeighborSkirts(cell);
     this.outerIndexAttr.needsUpdate = true;
   }
 
   private applyPreBrokenState(): void {
     let any = false;
+    const arr = this.outerIndexAttr.array as Uint32Array;
     for (let i = 0; i < this.cells.length; i++) {
       const cell = this.cells[i];
       if (cell.preBroken) {
         cell.broken = true;
         cell.hp = 0;
-        const arr = this.outerIndexAttr.array as Uint32Array;
         arr.fill(0, cell.idxStart, cell.idxStart + cell.idxCount);
         any = true;
       }
     }
-    if (any) this.outerIndexAttr.needsUpdate = true;
+    if (any) {
+      // Activate 4.4cm beveled stone skirts ONLY on intact neighbors bordering pre-broken cavities!
+      for (let i = 0; i < this.cells.length; i++) {
+        if (this.cells[i].broken) this.activateNeighborSkirts(this.cells[i]);
+      }
+      this.outerIndexAttr.needsUpdate = true;
+    }
   }
 
   /* --------------------------------------------------- 3D debris pool */
@@ -953,13 +1031,17 @@ export class DestructibleWallSystem {
   /* ------------------------------------------------------------- reset */
 
   reset(): void {
-    // Restore full intact outer sandstone index buffer in one memcpy, then re-apply weathered patches
-    (this.outerIndexAttr.array as Uint32Array).set(this.origIndices);
+    // Restore intact front index buffer in one memcpy, clear dynamic skirt tail, then re-apply weathered patches
+    (this.outerIndexAttr.array as Uint32Array).set(this.frontOrigIndices, 0);
+    this.activeSkirtIndices = 0;
     for (let i = 0; i < this.cells.length; i++) {
       const cell = this.cells[i];
       cell.hp = CELL_MAX_HP;
       cell.broken = false;
+      cell.skirtActive = false;
+      cell.skirtTailStart = -1;
     }
+    this.outerSandstoneMesh.geometry.setDrawRange(0, this.frontIndexEnd);
     this.applyPreBrokenState();
     this.outerIndexAttr.needsUpdate = true;
 

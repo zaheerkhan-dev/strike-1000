@@ -12,6 +12,9 @@ import { SOLIDS, TORCHES, PICKUPS, MAP_META } from '../map/map-1000';
 import type { AABB, WeaponId } from '../types';
 import type { TextureSet } from './textures';
 import { BrazierSystem, type BrazierHit } from './brazier-system';
+import { LightingDirector } from './lighting-director';
+import type { PerfProfile } from './perf-config';
+import { loadWeaponPickupGeometry } from './weapon-models';
 import {
   DestructibleWallSystem,
   TILE_BRICK,
@@ -99,7 +102,27 @@ function boxesToGeometry(boxes: AABB[], uvScale: number): THREE.BufferGeometry {
 
 export interface StaticScene {
   group: THREE.Group;
-  update: (time: number, dt?: number) => void;
+  update: (
+    time: number,
+    dt?: number,
+    frustum?: THREE.Frustum,
+    camX?: number,
+    camZ?: number,
+    camFwdX?: number,
+    camFwdZ?: number,
+  ) => void;
+  setProfile: (profile: PerfProfile) => void;
+  triggerBlastLight: (
+    x: number,
+    y: number,
+    z: number,
+    colorHex: number,
+    peak: number,
+    duration: number,
+    distance: number,
+  ) => void;
+  getActiveLightCount: () => number;
+  getVisibleBrazierCount: () => number;
   raycastBrazier: (
     ox: number,
     oy: number,
@@ -253,6 +276,7 @@ export function buildStaticScene(
   stoneSolids: AABB[],
   brickSolids: AABB[],
   textures: TextureSet,
+  profile: PerfProfile,
 ): StaticScene {
   const group = new THREE.Group();
   group.name = 'arena';
@@ -300,7 +324,7 @@ export function buildStaticScene(
     color: 0xd6c8b6,
     emissive: new THREE.Color(0x1c150e),
     emissiveIntensity: 0.28,
-    side: THREE.DoubleSide,
+    side: THREE.FrontSide,
   });
   const ceiling = new THREE.Mesh(ceilGeo, ceilMat);
   ceiling.rotation.x = Math.PI / 2;
@@ -358,55 +382,12 @@ export function buildStaticScene(
   group.add(brickMesh);
 
   /* ----------------------------------- destructible 3-part wall braziers */
-  const braziers = new BrazierSystem(TORCHES, SOLIDS, textures);
+  const braziers = new BrazierSystem(TORCHES, SOLIDS, textures, profile);
   group.add(braziers.group);
 
-  /* ------------------------------------------------------ pooled lights */
-  const lightDefs: { x: number; y: number; z: number; intensity: number }[] = [
-    { x: 0, y: 2.55, z: -2.6, intensity: 25 },
-    { x: 0, y: 2.55, z: 2.6, intensity: 25 },
-    { x: -7.6, y: 2.5, z: 0, intensity: 20 },
-    { x: 7.6, y: 2.5, z: 0, intensity: 20 },
-    { x: -14.2, y: 2.45, z: 0, intensity: 17 },
-    { x: 14.2, y: 2.45, z: 0, intensity: 17 },
-    { x: 0, y: 2.5, z: -13.2, intensity: 20 },
-    { x: 0, y: 2.5, z: 13.2, intensity: 20 },
-  ];
-  const lights: THREE.PointLight[] = [];
-  const lightPhase: number[] = [];
-  const lightBase: number[] = [];
-  const lightTorches: number[][] = [];
-
-  lightDefs.forEach((d, i) => {
-    const l = new THREE.PointLight(0xffc07c, d.intensity, 25, 2);
-    l.position.set(d.x, d.y, d.z);
-    l.castShadow = false;
-    group.add(l);
-    lights.push(l);
-    lightBase.push(d.intensity);
-    lightPhase.push(i * 2.3 + Math.random());
-
-    // Bind each pooled corridor light to its nearest torches for tactical dimming
-    const scored = TORCHES.map((t, ti) => ({
-      ti,
-      dist: Math.hypot(t.x - d.x, t.z - d.z),
-    })).sort((a, b) => a.dist - b.dist);
-    const nearby = scored.filter((s) => s.dist <= 9.2).map((s) => s.ti);
-    lightTorches.push(nearby.length > 0 ? nearby : scored.slice(0, 2).map((s) => s.ti));
-  });
-
-  // Calm, balanced subterranean fill so walls, floor, ceiling concrete slabs, and
-  // rusted steel I-beams all read coherently without harsh orange overload.
-  const ambient = new THREE.AmbientLight(0x9b8e7e, 0.64);
-  group.add(ambient);
-  const hemi = new THREE.HemisphereLight(0xb2a592, 0x625342, 0.80);
-  group.add(hemi);
-  const fill = new THREE.DirectionalLight(0xc8d6e8, 0.48);
-  fill.position.set(0.4, 1, 0.25);
-  group.add(fill);
-  const bounce = new THREE.DirectionalLight(0xe0ceb5, 0.62);
-  bounce.position.set(0.15, -1, 0.2);
-  group.add(bounce);
+  /* -------------------------- dynamic nearest-N corridor lighting director */
+  const lighting = new LightingDirector(TORCHES, profile);
+  group.add(lighting.group);
 
   /* ------------------------------------------------------- floor pickups */
   const pkReceiver = boxGeo(0.055, 0.075, 0.28, 1);
@@ -438,6 +419,7 @@ export function buildStaticScene(
   });
   const pickupGlow = new THREE.InstancedMesh(glowPlane, glowMat, PICKUPS.length);
   const mat4 = new THREE.Matrix4();
+  const zeroMat = new THREE.Matrix4().makeScale(0, 0, 0);
   const q = new THREE.Quaternion();
   const qFlat = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2);
   const scl = new THREE.Vector3(1, 1, 1);
@@ -454,40 +436,88 @@ export function buildStaticScene(
   group.add(pickups);
   group.add(pickupGlow);
 
+  /* Async upgrade of AK-47 & M4A1 floor pads to real 3D LOD2 InstancedMeshes (1 DC each!) */
+  let disposed = false;
+  const authoredPickupMeshes: THREE.InstancedMesh[] = [];
+  const hydrateAuthoredPickups = (weaponId: WeaponId): void => {
+    const indices: number[] = [];
+    PICKUPS.forEach((p, i) => {
+      if (p.weapon === weaponId) indices.push(i);
+    });
+    if (indices.length === 0) return;
+
+    void loadWeaponPickupGeometry(weaponId).then((asset) => {
+      if (disposed || !asset) return;
+      const inst = new THREE.InstancedMesh(asset.geometry, asset.material, indices.length);
+      inst.name = `floor-pickup-lod2-${weaponId}`;
+      for (let k = 0; k < indices.length; k++) {
+        const idx = indices[k];
+        const p = PICKUPS[idx];
+        q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), idx * 0.7);
+        mat4.compose(new THREE.Vector3(p.x, 0.015, p.z), q, scl);
+        inst.setMatrixAt(k, mat4);
+        /* Hide procedural box placeholder for this upgraded rifle pad */
+        pickups.setMatrixAt(idx, zeroMat);
+      }
+      inst.instanceMatrix.needsUpdate = true;
+      pickups.instanceMatrix.needsUpdate = true;
+      group.add(inst);
+      authoredPickupMeshes.push(inst);
+    });
+  };
+  hydrateAuthoredPickups(1);
+  hydrateAuthoredPickups(2);
+
   /* ------------------------------------------------------------ update */
   let prevTime = 0;
 
-  const update = (time: number, dt?: number): void => {
+  const update = (
+    time: number,
+    dt?: number,
+    frustum?: THREE.Frustum,
+    camX?: number,
+    camZ?: number,
+    camFwdX?: number,
+    camFwdZ?: number,
+  ): void => {
     const stepDt = dt !== undefined ? dt : Math.max(0, Math.min(0.05, time - prevTime));
     prevTime = time;
-    braziers.update(time, stepDt);
+    braziers.update(time, stepDt, frustum, camX, camZ);
     walls.update(stepDt);
+    lighting.update(
+      time,
+      stepDt,
+      camX ?? 0,
+      camZ ?? 0,
+      camFwdX ?? 0,
+      camFwdZ ?? -1,
+      braziers.lightFactors,
+    );
+  };
 
-    for (let i = 0; i < lights.length; i++) {
-      const linked = lightTorches[i];
-      let sum = 0;
-      for (let k = 0; k < linked.length; k++) sum += braziers.lightFactors[linked[k]];
-      const aliveRatio = linked.length > 0 ? sum / linked.length : 1;
-      const p = lightPhase[i];
-      const flicker =
-        0.84 +
-        0.11 * Math.sin(time * 8.7 + p) +
-        0.05 * Math.sin(time * 19.3 + p * 1.9) +
-        0.03 * Math.sin(time * 2.6 + p * 0.6);
-      lights[i].intensity = lightBase[i] * flicker * (0.16 + 0.84 * aliveRatio);
-    }
-    pickups.rotation.y = 0;
+  const setProfile = (next: PerfProfile): void => {
+    braziers.setProfile(next);
+    lighting.setProfile(next);
   };
 
   const reset = (): void => {
     braziers.reset();
     walls.reset();
+    lighting.reset();
   };
 
   const dispose = (): void => {
+    disposed = true;
     braziers.dispose();
     walls.dispose();
+    lighting.dispose();
     contactAoTex.dispose();
+    for (let i = 0; i < authoredPickupMeshes.length; i++) {
+      // Geometry is pickup-owned; material is shared & disposed by disposeAllWeaponAssets()
+      authoredPickupMeshes[i].geometry.dispose();
+      group.remove(authoredPickupMeshes[i]);
+    }
+    authoredPickupMeshes.length = 0;
     group.traverse((o) => {
       const mesh = o as THREE.Mesh;
       if (mesh.geometry) mesh.geometry.dispose();
@@ -501,6 +531,11 @@ export function buildStaticScene(
   return {
     group,
     update,
+    setProfile,
+    triggerBlastLight: (x, y, z, colorHex, peak, duration, distance) =>
+      lighting.triggerBurst(x, y, z, colorHex, peak, duration, distance),
+    getActiveLightCount: () => lighting.activeLightCount,
+    getVisibleBrazierCount: () => braziers.visibleCount,
     raycastBrazier: (ox, oy, oz, dx, dy, dz, maxT) =>
       braziers.raycastHit(ox, oy, oz, dx, dy, dz, maxT),
     destroyBrazier: (index, dx, dy, dz) => braziers.destroyAt(index, dx, dy, dz),
@@ -523,6 +558,6 @@ export function buildStaticScene(
     getWallStats: () => walls.getStats(),
     reset,
     dispose,
-    drawCalls: 19,
+    drawCalls: 14,
   };
 }

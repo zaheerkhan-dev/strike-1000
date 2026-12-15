@@ -36,7 +36,9 @@ import {
 } from '../constants';
 import { GRENADE_PICKUPS, TORCHES } from '../map/map-1000';
 import { raycastSolids } from '../weapons/ballistics';
-import type { AABB, GraphicsMode, GrenadeKind } from '../types';
+import type { AABB, GrenadeKind } from '../types';
+import type { PerfProfile } from '../renderer/perf-config';
+import { getSharedNoiseLut } from '../renderer/noise-lut';
 import {
   GRENADE_METRICS,
   cloneGrenadeGlb,
@@ -54,55 +56,77 @@ export interface GrenadeCallbacks {
   onHeDetonate: (x: number, y: number, z: number, ownerIsPlayer: boolean) => void;
   onFlashDetonate: (x: number, y: number, z: number, ownerIsPlayer: boolean) => void;
   onSmokeIgnite: (x: number, y: number, z: number) => void;
+  /** Route HE blast & M84 strobe lighting into the shared LightingDirector burst slot. */
+  onFlashLight?: (
+    x: number,
+    y: number,
+    z: number,
+    colorHex: number,
+    peak: number,
+    duration: number,
+    distance: number,
+  ) => void;
 }
 
 /* ----------------------------------------------------------- GLSL VFX */
 
-/** Radial floor pickup pad shader: crisp glowing tactical ring when ready,
- *  animated 5-second clockwise cooldown recharge arc while respawning. */
+/** Instanced radial floor pickup pad shader (1 single draw call for all 12 pads!):
+ *  crisp glowing tactical ring when ready, animated 5-second clockwise recharge arc. */
 const PAD_RING_VERT = /* glsl */ `
+  attribute vec3 iOffset;
+  attribute vec3 iColor;
+  attribute float iReady;
+  attribute float iProgress;
+  attribute float iPhase;
   varying vec2 vUv;
+  varying vec3 vColor;
+  varying float vReady;
+  varying float vProgress;
+  varying float vPhase;
   void main() {
     vUv = uv;
-    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    vColor = iColor;
+    vReady = iReady;
+    vProgress = iProgress;
+    vPhase = iPhase;
+    vec3 worldPos = iOffset + position;
+    gl_Position = projectionMatrix * viewMatrix * vec4(worldPos, 1.0);
   }
 `;
 
 const PAD_RING_FRAG = /* glsl */ `
-  uniform vec3 uColor;
-  uniform float uReady;
-  uniform float uProgress;
   uniform float uTime;
   varying vec2 vUv;
+  varying vec3 vColor;
+  varying float vReady;
+  varying float vProgress;
+  varying float vPhase;
 
   void main() {
     vec2 p = vUv * 2.0 - 1.0;
     float r = length(p);
     if (r > 1.0) discard;
 
-    // Outer tactical ring + subtle inner disc
     float ring = smoothstep(0.98, 0.90, r) * smoothstep(0.73, 0.81, r);
     float innerFill = smoothstep(0.76, 0.15, r) * 0.14;
     float centerDot = smoothstep(0.14, 0.06, r) * 0.28;
 
     float alpha = 0.0;
-    vec3 col = uColor;
+    vec3 col = vColor;
 
-    if (uReady > 0.5) {
-      float pulse = 0.78 + 0.22 * sin(uTime * 3.4);
+    if (vReady > 0.5) {
+      float pulse = 0.78 + 0.22 * sin((uTime + vPhase) * 3.4);
       alpha = ring * (0.72 * pulse) + innerFill * pulse + centerDot;
     } else {
-      // Clockwise recharge progress arc from 12 o'clock (0..1 over 5.0 s)
-      float ang = atan(p.x, -p.y); // -PI..PI
+      float ang = atan(p.x, -p.y);
       float frac = (ang < 0.0 ? ang + 6.2831853 : ang) / 6.2831853;
-      float filled = step(frac, uProgress);
+      float filled = step(frac, vProgress);
       float dimRing = ring * 0.16;
       float progRing = ring * filled * 0.68;
-      // Bright leading edge notch
-      float tipDist = abs(frac - uProgress);
-      float tip = ring * smoothstep(0.045, 0.0, tipDist) * step(0.01, uProgress) * 0.9;
+      float tipDist = abs(frac - vProgress);
+      float tip = ring * smoothstep(0.045, 0.0, tipDist) * step(0.01, vProgress) * 0.9;
       alpha = dimRing + progRing + tip + innerFill * 0.25;
-      col = mix(uColor * 0.55, uColor * 1.25, clamp(filled + tip, 0.0, 1.0));
+      col = mix(vColor * 0.55, vColor * 1.25, clamp(filled + tip, 0.0, 1.0));
     }
 
     gl_FragColor = vec4(col, alpha);
@@ -189,6 +213,7 @@ const VOL_SMOKE_VERT = /* glsl */ `
 
 const VOL_SMOKE_FRAG = /* glsl */ `
   uniform float uTime;
+  uniform sampler2D uNoiseLut;
   varying vec2 vUv;
   varying float vAlpha;
   varying float vSeed;
@@ -196,48 +221,19 @@ const VOL_SMOKE_FRAG = /* glsl */ `
   varying float vGlow;
   varying float vCamDist;
 
-  float hash2(vec2 p) {
-    p = fract(p * vec2(123.34, 456.21));
-    p += dot(p, p + 45.32);
-    return fract(p.x * p.y);
-  }
-
-  float vnoise(vec2 p) {
-    vec2 i = floor(p);
-    vec2 f = fract(p);
-    f = f * f * (3.0 - 2.0 * f);
-    float a = hash2(i);
-    float b = hash2(i + vec2(1.0, 0.0));
-    float c = hash2(i + vec2(0.0, 1.0));
-    float d = hash2(i + vec2(1.0, 1.0));
-    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
-  }
-
-  float fbm(vec2 p) {
-    float v = 0.0;
-    float a = 0.52;
-    mat2 rot = mat2(0.80, 0.60, -0.60, 0.80);
-    for (int i = 0; i < 4; i++) {
-      v += a * vnoise(p);
-      p = rot * p * 2.04 + vec2(1.7, 9.2);
-      a *= 0.5;
-    }
-    return v;
-  }
-
   void main() {
     if (vAlpha <= 0.004) discard;
     vec2 p = vUv * 2.0 - 1.0;
     float r = length(p);
     if (r >= 1.0) discard;
 
-    // Organic domain-warped billowing cloud shape (zero circular sprite look!)
+    // 2-tap hardware LUT domain-warped billowing cloud (~24x faster than 12-octave fBM!)
     float t = uTime * 0.34 + vSeed * 13.7;
-    vec2 warp = vec2(
-      fbm(p * 2.1 + vec2(t * 0.45, -t * 0.35)),
-      fbm(p * 2.1 + vec2(-t * 0.38, t * 0.42) + 4.3)
-    );
-    float cloud = fbm(p * 2.35 + (warp - 0.5) * 0.95 + vec2(vSeed * 5.1, -t * 0.55));
+    vec2 uvBase = p * 0.42 + 0.5;
+    vec4 wTap = texture2D(uNoiseLut, uvBase + vec2(t * 0.09 + vSeed * 0.17, -t * 0.07));
+    vec2 warp = (wTap.ba - 0.5) * 0.36;
+    vec4 cTap = texture2D(uNoiseLut, uvBase * 1.15 + warp + vec2(vSeed * 0.31, -t * 0.11));
+    float cloud = mix(cTap.r, cTap.g, 0.40);
 
     // Soft irregular silhouette edge + fluffy interior density
     float radial = smoothstep(1.0, 0.16, r + (cloud - 0.52) * 0.44);
@@ -285,7 +281,6 @@ interface PickupSlot {
   phase: number;
   parts: GrenadeParts;
   holder: THREE.Group;
-  padMat: THREE.ShaderMaterial;
 }
 
 interface ActiveProjectile {
@@ -338,14 +333,6 @@ interface FireballSlot {
   shockMesh: THREE.Mesh;
   shockMat: THREE.MeshBasicMaterial;
   shockMaxScale: number;
-}
-
-interface BlastLightSlot {
-  active: boolean;
-  age: number;
-  dur: number;
-  peak: number;
-  light: THREE.PointLight;
 }
 
 interface BlastPuff {
@@ -421,17 +408,16 @@ interface FragSpark {
 const MAX_PROJECTILES = 12;
 const MAX_SPOONS = 12;
 const MAX_FIREBALLS = 4;
-const MAX_BLAST_LIGHTS = 3;
 const MAX_SCORCH_DECALS = 12;
 const MAX_FRAG_SPARKS = 180;
-const PUFFS_PER_SMOKE_HIGH = 38;
-const PUFFS_PER_SMOKE_TURBO = 22;
+const PUFFS_PER_SMOKE_MAX = 38;
 const MAX_BLAST_PUFFS = 112;
-const MAX_VOL_INSTANCES = MAX_ACTIVE_SMOKES * PUFFS_PER_SMOKE_HIGH + MAX_BLAST_PUFFS;
+const MAX_VOL_INSTANCES = MAX_ACTIVE_SMOKES * PUFFS_PER_SMOKE_MAX + MAX_BLAST_PUFFS;
 const PICKUP_WORLD_SCALE = 2.25;
 const PROJECTILE_WORLD_SCALE = 1.48;
 
 const scratchNorm = { x: 0, y: 0, z: 0 };
+const scratchPickupSphere = new THREE.Sphere(new THREE.Vector3(), 0.36);
 
 /** Procedural radial carbon scorch crater + soot-streak decal texture. */
 function buildScorchTexture(): THREE.CanvasTexture {
@@ -494,10 +480,14 @@ export class GrenadeSystem {
 
   private solids: AABB[];
   private cb: GrenadeCallbacks;
-  private puffsPerSmoke = PUFFS_PER_SMOKE_HIGH;
+  private puffsPerSmoke = 30;
   private disposed = false;
 
   private pickups: PickupSlot[] = [];
+  private padRingMesh: THREE.Mesh;
+  private padRingMat: THREE.ShaderMaterial;
+  private padReadyAttr: THREE.InstancedBufferAttribute;
+  private padProgAttr: THREE.InstancedBufferAttribute;
   private projectiles: ActiveProjectile[] = [];
   private spoons: DetachedSpoon[] = [];
   private spoonCursor = 0;
@@ -508,9 +498,6 @@ export class GrenadeSystem {
   private flashOrbMat: THREE.ShaderMaterial;
   private flashOrbAge = 1;
   private flashOrbDur = 0.24;
-
-  private blastLights: BlastLightSlot[] = [];
-  private blastLightCursor = 0;
 
   private scorchMeshes: THREE.Mesh[] = [];
   private scorchCursor = 0;
@@ -549,38 +536,46 @@ export class GrenadeSystem {
 
   private time = 0;
 
-  constructor(solids: AABB[], sparkMap: THREE.Texture, cb: GrenadeCallbacks, graphics: GraphicsMode) {
+  constructor(solids: AABB[], sparkMap: THREE.Texture, cb: GrenadeCallbacks, profile: PerfProfile) {
     this.solids = solids;
     this.cb = cb;
-    this.puffsPerSmoke = graphics === 'turbo' ? PUFFS_PER_SMOKE_TURBO : PUFFS_PER_SMOKE_HIGH;
+    this.puffsPerSmoke = profile.smokePuffsPerCloud;
 
-    /* 1. Build 12 symmetric floor pickup pads with 5.0 s visual recharge rings */
-    const padGeo = new THREE.PlaneGeometry(0.68, 0.68);
-    padGeo.rotateX(-Math.PI / 2);
+    /* 1. Build 12 symmetric floor pickup pads with ONE instanced 5.0 s radial recharge ring draw call */
+    const padCount = GRENADE_PICKUPS.length;
+    const basePad = new THREE.PlaneGeometry(0.68, 0.68);
+    basePad.rotateX(-Math.PI / 2);
+    const padGeo = new THREE.InstancedBufferGeometry();
+    padGeo.index = basePad.index;
+    padGeo.setAttribute('position', basePad.attributes.position);
+    padGeo.setAttribute('uv', basePad.attributes.uv);
+    basePad.dispose();
 
-    for (let i = 0; i < GRENADE_PICKUPS.length; i++) {
+    const padOff = new Float32Array(padCount * 3);
+    const padCol = new Float32Array(padCount * 3);
+    const padReady = new Float32Array(padCount);
+    const padProg = new Float32Array(padCount);
+    const padPhase = new Float32Array(padCount);
+    const tmpColor = new THREE.Color();
+
+    for (let i = 0; i < padCount; i++) {
       const def = GRENADE_PICKUPS[i];
       const metrics = GRENADE_METRICS[def.kind];
+      const phase = i * 1.13;
+      const i3 = i * 3;
+      padOff[i3] = def.x;
+      padOff[i3 + 1] = 0.014;
+      padOff[i3 + 2] = def.z;
+      tmpColor.setHex(metrics.accentHex);
+      padCol[i3] = tmpColor.r;
+      padCol[i3 + 1] = tmpColor.g;
+      padCol[i3 + 2] = tmpColor.b;
+      padReady[i] = 1.0;
+      padProg[i] = 1.0;
+      padPhase[i] = phase;
+
       const holder = new THREE.Group();
       holder.position.set(def.x, 0, def.z);
-
-      const padMat = new THREE.ShaderMaterial({
-        uniforms: {
-          uColor: { value: new THREE.Color(metrics.accentHex) },
-          uReady: { value: 1.0 },
-          uProgress: { value: 1.0 },
-          uTime: { value: 0.0 },
-        },
-        vertexShader: PAD_RING_VERT,
-        fragmentShader: PAD_RING_FRAG,
-        transparent: true,
-        depthWrite: false,
-      });
-      const padMesh = new THREE.Mesh(padGeo, padMat);
-      padMesh.position.y = 0.014;
-      padMesh.renderOrder = 1;
-      holder.add(padMesh);
-
       const parts = cloneGrenadeGlb(def.kind) ?? createFallbackGrenade(def.kind);
       parts.root.scale.setScalar(PICKUP_WORLD_SCALE);
       parts.root.position.y = 0.032 + parts.bottomOffset * PICKUP_WORLD_SCALE;
@@ -593,12 +588,35 @@ export class GrenadeSystem {
         kind: def.kind,
         respawnT: 0,
         popT: 1,
-        phase: i * 1.13,
+        phase,
         parts,
         holder,
-        padMat,
       });
     }
+
+    this.padReadyAttr = new THREE.InstancedBufferAttribute(padReady, 1);
+    this.padProgAttr = new THREE.InstancedBufferAttribute(padProg, 1);
+    this.padReadyAttr.setUsage(THREE.DynamicDrawUsage);
+    this.padProgAttr.setUsage(THREE.DynamicDrawUsage);
+    padGeo.setAttribute('iOffset', new THREE.InstancedBufferAttribute(padOff, 3));
+    padGeo.setAttribute('iColor', new THREE.InstancedBufferAttribute(padCol, 3));
+    padGeo.setAttribute('iReady', this.padReadyAttr);
+    padGeo.setAttribute('iProgress', this.padProgAttr);
+    padGeo.setAttribute('iPhase', new THREE.InstancedBufferAttribute(padPhase, 1));
+    padGeo.instanceCount = padCount;
+    padGeo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0.05, 0), 36);
+
+    this.padRingMat = new THREE.ShaderMaterial({
+      uniforms: { uTime: { value: 0.0 } },
+      vertexShader: PAD_RING_VERT,
+      fragmentShader: PAD_RING_FRAG,
+      transparent: true,
+      depthWrite: false,
+    });
+    this.padRingMesh = new THREE.Mesh(padGeo, this.padRingMat);
+    this.padRingMesh.frustumCulled = false;
+    this.padRingMesh.renderOrder = 1;
+    this.group.add(this.padRingMesh);
 
     /* 2. Pre-allocate projectile slots */
     for (let i = 0; i < MAX_PROJECTILES; i++) {
@@ -699,13 +717,7 @@ export class GrenadeSystem {
     this.flashOrbMesh.renderOrder = 7;
     this.group.add(this.flashOrbMesh);
 
-    /* 6. Pooled dynamic blast / flash strobe PointLights */
-    for (let i = 0; i < MAX_BLAST_LIGHTS; i++) {
-      const light = new THREE.PointLight(0xff9438, 0, 16, 1.7);
-      light.position.set(0, -999, 0);
-      this.group.add(light);
-      this.blastLights.push({ active: false, age: 1, dur: 0.35, peak: 22, light });
-    }
+    /* 6. Dynamic blast & flash strobe lighting routes through LightingDirector (`cb.onFlashLight`) */
 
     /* 7. Pooled ground carbon scorch decals */
     this.scorchTex = buildScorchTexture();
@@ -837,7 +849,10 @@ export class GrenadeSystem {
     vGeo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 1.6, 0), 46);
 
     this.volMat = new THREE.ShaderMaterial({
-      uniforms: { uTime: { value: 0 } },
+      uniforms: {
+        uTime: { value: 0 },
+        uNoiseLut: { value: getSharedNoiseLut() },
+      },
       vertexShader: VOL_SMOKE_VERT,
       fragmentShader: VOL_SMOKE_FRAG,
       transparent: true,
@@ -885,8 +900,8 @@ export class GrenadeSystem {
     realSpoon.geometry.dispose();
   }
 
-  setGraphics(mode: GraphicsMode): void {
-    this.puffsPerSmoke = mode === 'turbo' ? PUFFS_PER_SMOKE_TURBO : PUFFS_PER_SMOKE_HIGH;
+  setProfile(profile: PerfProfile): void {
+    this.puffsPerSmoke = profile.smokePuffsPerCloud;
   }
 
   /* --------------------------------------------------- floor pickups */
@@ -912,8 +927,10 @@ export class GrenadeSystem {
         p.respawnT = GRENADE_PICKUP_RESPAWN;
         p.popT = 0;
         p.parts.root.visible = false;
-        p.padMat.uniforms.uReady.value = 0.0;
-        p.padMat.uniforms.uProgress.value = 0.0;
+        this.padReadyAttr.setX(i, 0.0);
+        this.padProgAttr.setX(i, 0.0);
+        this.padReadyAttr.needsUpdate = true;
+        this.padProgAttr.needsUpdate = true;
         return p.kind;
       }
     }
@@ -1383,15 +1400,7 @@ export class GrenadeSystem {
     peak: number,
     dur: number,
   ): void {
-    const slot = this.blastLights[this.blastLightCursor];
-    this.blastLightCursor = (this.blastLightCursor + 1) % MAX_BLAST_LIGHTS;
-    slot.active = true;
-    slot.age = 0;
-    slot.dur = dur;
-    slot.peak = peak;
-    slot.light.color.setHex(hex);
-    slot.light.position.set(x, y, z);
-    slot.light.intensity = peak;
+    this.cb.onFlashLight?.(x, y, z, hex, peak, dur, 18);
   }
 
   private spawnBlastPuff(
@@ -1466,19 +1475,21 @@ export class GrenadeSystem {
     if (safeDt <= 0) return;
     this.time += safeDt;
     this.volMat.uniforms.uTime.value = this.time;
+    this.padRingMat.uniforms.uTime.value = this.time;
 
     /* 1. Floor pickups: 5.0 s recharge countdown + display spin & pop-in */
+    let padDirty = false;
     for (let i = 0; i < this.pickups.length; i++) {
       const p = this.pickups[i];
-      p.padMat.uniforms.uTime.value = this.time + p.phase;
 
       if (p.respawnT > 0) {
         p.respawnT = Math.max(0, p.respawnT - safeDt);
         const prog = 1 - p.respawnT / GRENADE_PICKUP_RESPAWN;
-        p.padMat.uniforms.uProgress.value = prog;
+        this.padProgAttr.setX(i, prog);
+        padDirty = true;
         if (p.respawnT <= 0) {
-          p.padMat.uniforms.uReady.value = 1.0;
-          p.padMat.uniforms.uProgress.value = 1.0;
+          this.padReadyAttr.setX(i, 1.0);
+          this.padProgAttr.setX(i, 1.0);
           p.parts.root.visible = true;
           p.popT = 0.001;
         }
@@ -1486,7 +1497,6 @@ export class GrenadeSystem {
         if (p.popT < 1) {
           p.popT = Math.min(1, p.popT + safeDt / 0.3);
         }
-        // Subtle elastic overshoot pop when respawning
         const t = p.popT;
         const popScale =
           t < 1 ? 1 + Math.sin(t * Math.PI) * 0.22 * (1 - t) - Math.pow(1 - t, 3) : 1;
@@ -1496,6 +1506,10 @@ export class GrenadeSystem {
         p.parts.root.position.y =
           0.036 + p.parts.bottomOffset * s + Math.sin(this.time * 2.6 + p.phase) * 0.012;
       }
+    }
+    if (padDirty) {
+      this.padReadyAttr.needsUpdate = true;
+      this.padProgAttr.needsUpdate = true;
     }
 
     /* 2. Live projectiles (4-substep sphere-vs-SOLIDS bounce physics) */
@@ -1714,20 +1728,7 @@ export class GrenadeSystem {
       }
     }
 
-    /* 6. Dynamic blast & flash strobe PointLights */
-    for (let i = 0; i < this.blastLights.length; i++) {
-      const bl = this.blastLights[i];
-      if (!bl.active) continue;
-      bl.age += safeDt;
-      const p = bl.age / bl.dur;
-      if (p >= 1) {
-        bl.active = false;
-        bl.light.intensity = 0;
-        bl.light.position.y = -999;
-      } else {
-        bl.light.intensity = bl.peak * Math.pow(1 - p, 2.1);
-      }
-    }
+    /* 6. Burst lighting is stepped inside LightingDirector */
 
     /* 7. Shrapnel & 12-port magnesium sparks */
     let sparkDirty = false;
@@ -1902,6 +1903,31 @@ export class GrenadeSystem {
     }
   }
 
+  /**
+   * Per-pad frustum + distance culling for the 12 detailed 3D floor grenade pickups.
+   * The instanced glowing pad rings (`padRingMesh`, 1 draw call) remain visible across
+   * the entire arena so players can always read pad timers from afar, while high-poly
+   * 3D grenade meshes outside the camera view or beyond `maxDist` skip GPU submission.
+   */
+  cullPickups(frustum: THREE.Frustum, camX: number, camZ: number, maxDist = 20): void {
+    const maxDistSq = maxDist * maxDist;
+    for (let i = 0; i < this.pickups.length; i++) {
+      const p = this.pickups[i];
+      if (p.respawnT > 0) {
+        p.holder.visible = false;
+        continue;
+      }
+      const dx = p.x - camX;
+      const dz = p.z - camZ;
+      if (dx * dx + dz * dz > maxDistSq) {
+        p.holder.visible = false;
+        continue;
+      }
+      scratchPickupSphere.center.set(p.x, 0.16, p.z);
+      p.holder.visible = frustum.intersectsSphere(scratchPickupSphere);
+    }
+  }
+
   /* --------------------------------------------------- reset & dispose */
 
   reset(): void {
@@ -1910,11 +1936,14 @@ export class GrenadeSystem {
       const p = this.pickups[i];
       p.respawnT = 0;
       p.popT = 1;
+      p.holder.visible = true;
       p.parts.root.visible = true;
       p.parts.root.scale.setScalar(PICKUP_WORLD_SCALE);
-      p.padMat.uniforms.uReady.value = 1.0;
-      p.padMat.uniforms.uProgress.value = 1.0;
+      this.padReadyAttr.setX(i, 1.0);
+      this.padProgAttr.setX(i, 1.0);
     }
+    this.padReadyAttr.needsUpdate = true;
+    this.padProgAttr.needsUpdate = true;
 
     // Clear all live projectiles & smoking canisters
     for (let i = 0; i < this.projectiles.length; i++) {
@@ -1936,10 +1965,6 @@ export class GrenadeSystem {
       this.fireballs[i].shockMesh.visible = false;
     }
     this.flashOrbMesh.visible = false;
-    for (let i = 0; i < this.blastLights.length; i++) {
-      this.blastLights[i].active = false;
-      this.blastLights[i].light.intensity = 0;
-    }
     for (let i = 0; i < this.scorchMeshes.length; i++) {
       this.scorchMeshes[i].visible = false;
     }
@@ -1975,9 +2000,8 @@ export class GrenadeSystem {
     if (this.fireballs[0]) {
       this.fireballs[0].shockMesh.geometry.dispose();
     }
-    for (const p of this.pickups) {
-      p.padMat.dispose();
-    }
+    this.padRingMesh.geometry.dispose();
+    this.padRingMat.dispose();
     this.group.clear();
   }
 }
