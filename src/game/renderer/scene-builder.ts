@@ -10,7 +10,7 @@ import * as THREE from '../three';
 import { CEILING_Y } from '../constants';
 import { BEAM_LINES, SOLIDS, TORCHES, PICKUPS, MAP_META } from '../map/map-1000';
 import type { AABB, WeaponId } from '../types';
-import type { TextureSet } from './textures';
+import { bindTexture, type TextureSet } from './textures';
 import { BrazierSystem, type BrazierHit } from './brazier-system';
 import { LightingDirector } from './lighting-director';
 import type { PerfProfile } from './perf-config';
@@ -339,6 +339,10 @@ export function buildStaticScene(
     emissive: new THREE.Color(0x110d08),
     emissiveIntensity: 0.22,
   });
+  bindTexture(textures, 'floor', floorMat, 'map');
+  bindTexture(textures, 'floorNormal', floorMat, 'normalMap');
+  bindTexture(textures, 'floorOrm', floorMat, 'roughnessMap');
+  bindTexture(textures, 'floorOrm', floorMat, 'aoMap');
   const floor = new THREE.Mesh(floorGeo, floorMat);
   floor.rotation.x = -Math.PI / 2;
   floor.receiveShadow = false;
@@ -363,6 +367,10 @@ export function buildStaticScene(
     emissiveIntensity: 0.28,
     side: THREE.FrontSide,
   });
+  bindTexture(textures, 'ceiling', ceilMat, 'map');
+  bindTexture(textures, 'ceilingNormal', ceilMat, 'normalMap');
+  bindTexture(textures, 'ceilingOrm', ceilMat, 'roughnessMap');
+  bindTexture(textures, 'ceilingOrm', ceilMat, 'aoMap');
   const ceiling = new THREE.Mesh(ceilGeo, ceilMat);
   ceiling.rotation.x = Math.PI / 2;
   ceiling.position.y = CEILING_Y;
@@ -378,6 +386,7 @@ export function buildStaticScene(
     emissive: new THREE.Color(0x180e07),
     emissiveIntensity: 0.26,
   });
+  bindTexture(textures, 'ceilingNormal', beamsMat, 'normalMap');
   const ceilingBeams = new THREE.Mesh(beamsGeo, beamsMat);
   ceilingBeams.name = 'ceiling-steel-beams';
   group.add(ceilingBeams);
@@ -415,6 +424,10 @@ export function buildStaticScene(
     emissive: new THREE.Color(0x1b0b06),
     emissiveIntensity: 0.26,
   });
+  bindTexture(textures, 'brick', brickMat, 'map');
+  bindTexture(textures, 'brickNormal', brickMat, 'normalMap');
+  bindTexture(textures, 'brickOrm', brickMat, 'roughnessMap');
+  bindTexture(textures, 'brickOrm', brickMat, 'aoMap');
   const brickMesh = new THREE.Mesh(brickGeo, brickMat);
   group.add(brickMesh);
 

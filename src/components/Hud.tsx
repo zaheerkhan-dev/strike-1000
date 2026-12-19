@@ -7,9 +7,8 @@ import { WEAPONS } from '../game/weapons/weapon-specs';
 import { BASE_FOV, TOUCH_TAP_SLOP } from '../game/constants';
 import { MAP_META } from '../game/map/map-1000';
 
-const AWP_ZOOM_LABELS = WEAPONS[5].zoomFovs.map((fov) => `${Math.round(BASE_FOV / fov)}× ZOOM`);
-
 const WEAPON_KEYS = [1, 2, 3, 4, 5] as const;
+const AWP_ZOOM_LABELS = WEAPONS[5].zoomFovs.map((fov) => `${Math.round(BASE_FOV / fov)}× ZOOM`);
 
 const GRENADE_SLOTS: {
   kind: GrenadeKind;
@@ -18,9 +17,9 @@ const GRENADE_SLOTS: {
   fullName: string;
   color: string;
 }[] = [
-  { kind: 'he', keyNum: '6', label: 'HE', fullName: 'M67 FRAG', color: '#ef8338' },
-  { kind: 'flash', keyNum: '7', label: 'STUN', fullName: 'M84 STUN', color: '#8bd8ff' },
-  { kind: 'smoke', keyNum: '8', label: 'SMOKE', fullName: 'M18 SMOKE', color: '#c2cbd4' },
+  { kind: 'he', keyNum: '6', label: 'HE', fullName: 'M67 FRAG', color: '#f59e0b' },
+  { kind: 'flash', keyNum: '7', label: 'STUN', fullName: 'M84 STUN', color: '#7dd3fc' },
+  { kind: 'smoke', keyNum: '8', label: 'SMOKE', fullName: 'M18 SMOKE', color: '#cbd5e1' },
 ];
 
 function fmtTime(t: number): string {
@@ -74,19 +73,20 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
   const sniperScoped = snap.weapon === 5 && snap.scoped > 0;
   const rifleAds = snap.weapon !== 5 && snap.scoped > 0;
   const lowHp = snap.health <= 35;
-  const radarSize = compact ? 96 : 156;
+  const hpPct = Math.max(0, Math.min(100, snap.health));
+  const armorPct = Math.max(0, Math.min(100, snap.armor));
+  const hpBarColor = hpPct <= 30 ? '#f05a4a' : hpPct <= 55 ? '#f5a623' : '#f4f6f8';
+  const radarSize = compact ? 92 : 148;
   const isFfa = snap.mode === 'FFA';
 
-  /* Round clock. LIVE counts down; the break shows the next round starting;
-     a finished match shows neither. */
   const roundLabel =
     snap.roundState === 'LIVE'
       ? compact
         ? 'TIME'
-        : 'ROUND TIME'
+        : 'ROUND'
       : snap.roundState === 'ROUND_OVER'
-        ? 'NEXT ROUND'
-        : 'MATCH OVER';
+        ? 'NEXT'
+        : 'FINAL';
   const roundClock =
     snap.roundState === 'LIVE'
       ? fmtTime(snap.roundTime)
@@ -95,13 +95,24 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
         : '—';
   const clockLow = snap.roundState === 'LIVE' && snap.roundTime <= 10;
 
+  const activeGrenadeMeta = snap.activeGrenade
+    ? GRENADE_SLOTS.find((g) => g.kind === snap.activeGrenade) ?? null
+    : null;
+  const pickupMeta =
+    snap.grenadePickupT > 0 && snap.grenadePickupKind
+      ? GRENADE_SLOTS.find((g) => g.kind === snap.grenadePickupKind) ?? null
+      : null;
+
+  const curSpec = WEAPONS[snap.weapon];
+  const magFrac = activeGrenadeMeta
+    ? Math.min(1, snap.grenades[activeGrenadeMeta.kind] / 2)
+    : Math.max(0, Math.min(1, snap.mag / Math.max(1, curSpec.mag)));
+
   /* ------------------------------------------------------------- blocks */
   const radarBlock = (
     <button
       type="button"
-      className="hud-plate block p-1.5 text-left"
-      /* A drag that merely starts on the radar must fall through to aiming, so
-         only a press that stays put toggles the scoreboard. */
+      className="hud-plate relative block overflow-hidden p-1 text-left"
       onPointerDown={
         compact
           ? (e) => {
@@ -121,70 +132,115 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
       aria-label={compact ? 'toggle scoreboard' : undefined}
       style={compact ? { pointerEvents: 'auto', touchAction: 'none' } : undefined}
     >
-      {!compact && (
-        <div className="mb-1 flex items-center justify-between px-0.5">
-          <span className="hud-caption">
-            {MAP_META.sheet} / {MAP_META.name}
-          </span>
-          <span className="hud-caption text-[var(--orunk-accent)]">LIVE</span>
-        </div>
-      )}
       <div
-        className="overflow-hidden border border-[rgba(249,115,22,0.18)]"
+        className="relative overflow-hidden rounded-[3px] border border-[rgba(255,255,255,0.08)]"
         style={{ width: radarSize, height: radarSize }}
       >
         <Radar blips={snap.radar} ffa={isFfa} />
+        <span className="pointer-events-none absolute left-1/2 top-0.5 -translate-x-1/2 font-mono-t text-[8px] font-bold text-[rgba(244,246,248,0.68)]">
+          N
+        </span>
       </div>
       {compact && (
-        <div className="mt-1 flex items-center justify-between px-0.5">
-          <span className="hud-caption text-[8px]">{MAP_META.sheet}</span>
-          <span className="hud-caption text-[8px] text-[var(--orunk-accent)]">K/D</span>
+        <div className="mt-0.5 flex items-center justify-between px-1">
+          <span className="font-heading text-[8px] font-semibold tracking-[0.12em] text-[var(--orunk-muted)]">
+            {MAP_META.name}
+          </span>
+          <span className="font-heading text-[8px] font-semibold tracking-[0.12em] text-[var(--orunk-accent)]">
+            BOARD
+          </span>
         </div>
       )}
     </button>
   );
 
-  const healthBlock = (
-    <div className={`hud-plate flex items-end ${compact ? 'gap-2 px-2 py-1' : 'gap-4 px-3 py-2'}`}>
-      <div className="flex items-center gap-1.5">
-        <Heart
-          size={compact ? 11 : 16}
-          className={snap.health <= 35 ? 'text-[#ff5b3a]' : 'text-[var(--orunk-accent)]'}
-        />
-        <div>
-          {!compact && <div className="hud-caption">HEALTH</div>}
-          <div
-            className={`hud-value font-bold ${compact ? 'text-base' : 'text-3xl'}`}
-            style={{ color: snap.health <= 35 ? '#ff6b4a' : 'var(--orunk-fg)' }}
-          >
-            {snap.health}
+  /* PUBG-style bottom-center Health + Armor horizontal bars on desktop */
+  const vitalsDesktop = (
+    <div className="hud-plate flex items-center gap-3 px-3.5 py-2">
+      <div className="flex flex-col gap-1">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-1.5">
+            <Heart
+              size={12}
+              className={lowHp ? 'hp-critical text-[#f05a4a]' : 'text-[rgba(244,246,248,0.85)]'}
+              fill={lowHp ? '#f05a4a' : 'none'}
+            />
+            <span
+              className={`hud-value text-[20px] font-bold ${lowHp ? 'hp-critical' : ''}`}
+              style={{ color: lowHp ? '#f05a4a' : '#f8fafc' }}
+            >
+              {snap.health}
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <Shield size={11} className="text-[var(--orunk-ct)]" />
+            <span className="hud-value text-[15px] font-semibold text-[#cfe6fa]">
+              {snap.armor}
+            </span>
           </div>
         </div>
-      </div>
-      <div className={`bg-[var(--orunk-border)] ${compact ? 'mb-0.5 h-4 w-px' : 'mb-1 h-8 w-px'}`} />
-      <div className="flex items-center gap-1.5">
-        <Shield size={compact ? 11 : 16} className="text-[#8fa8c0]" />
-        <div>
-          {!compact && <div className="hud-caption">ARMOR</div>}
-          <div className={`hud-value font-bold text-[#c3d3e2] ${compact ? 'text-base' : 'text-3xl'}`}>
-            {snap.armor}
+        <div className="flex items-center gap-1.5">
+          <div className="hud-bar-track h-[7px] w-[184px]">
+            <div
+              className="hud-bar-fill"
+              style={{
+                width: `${hpPct}%`,
+                backgroundColor: hpBarColor,
+                boxShadow: lowHp ? '0 0 10px rgba(240,90,74,0.7)' : 'none',
+              }}
+            />
+          </div>
+          <div className="hud-bar-track h-[7px] w-[72px]">
+            <div
+              className="hud-bar-fill"
+              style={{
+                width: `${armorPct}%`,
+                backgroundColor: '#5aa9f0',
+              }}
+            />
           </div>
         </div>
       </div>
     </div>
   );
 
-  const activeGrenadeMeta = snap.activeGrenade
-    ? GRENADE_SLOTS.find((g) => g.kind === snap.activeGrenade) ?? null
-    : null;
-  const pickupMeta =
-    snap.grenadePickupT > 0 && snap.grenadePickupKind
-      ? GRENADE_SLOTS.find((g) => g.kind === snap.grenadePickupKind) ?? null
-      : null;
+  const vitalsCompact = (
+    <div className="hud-plate flex w-[100px] flex-col gap-1 px-2 py-1.5">
+      <div className="flex items-center justify-between">
+        <div className="flex items-center gap-1">
+          <Heart size={10} className={lowHp ? 'hp-critical text-[#f05a4a]' : 'text-[#f4f6f8]'} />
+          <span
+            className="hud-value text-[14px] font-bold"
+            style={{ color: lowHp ? '#f05a4a' : '#f8fafc' }}
+          >
+            {snap.health}
+          </span>
+        </div>
+        <div className="flex items-center gap-1">
+          <Shield size={9} className="text-[var(--orunk-ct)]" />
+          <span className="hud-value text-[12px] font-semibold text-[#cfe6fa]">{snap.armor}</span>
+        </div>
+      </div>
+      <div className="flex gap-1">
+        <div className="hud-bar-track h-[4px] flex-[2]">
+          <div
+            className="hud-bar-fill"
+            style={{ width: `${hpPct}%`, backgroundColor: hpBarColor }}
+          />
+        </div>
+        <div className="hud-bar-track h-[4px] flex-1">
+          <div
+            className="hud-bar-fill"
+            style={{ width: `${armorPct}%`, backgroundColor: '#5aa9f0' }}
+          />
+        </div>
+      </div>
+    </div>
+  );
 
   const ammoBlock = (
-    <div className="flex flex-col items-end gap-1">
-      {/* Compact tactical grenade utility bar ([6] HE · [7] STUN · [8] SMOKE) */}
+    <div className="flex flex-col items-end gap-1.5">
+      {/* Utility keycap strip */}
       <div className="flex items-center gap-1">
         {GRENADE_SLOTS.map((slot) => {
           const count = snap.grenades[slot.kind];
@@ -194,146 +250,173 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
             <div
               key={slot.kind}
               data-testid={`hud-grenade-${slot.kind}`}
-              className={`hud-plate flex items-center gap-1 ${compact ? 'px-1.5 py-0.5' : 'px-2 py-1'}`}
+              className={`hud-pill flex items-center gap-1 ${compact ? 'px-1.5 py-0.5' : 'px-2 py-1'}`}
               style={{
-                opacity: count > 0 || isActive ? 1 : 0.36,
-                borderColor: isActive
-                  ? slot.color
-                  : isPicked
-                    ? slot.color
-                    : 'var(--orunk-border)',
-                background: isActive
-                  ? 'rgba(24,20,16,0.92)'
-                  : isPicked
-                    ? 'rgba(34,26,18,0.88)'
-                    : undefined,
+                opacity: count > 0 || isActive ? 1 : 0.34,
+                borderColor:
+                  isActive || isPicked ? slot.color : 'rgba(255,255,255,0.09)',
+                background: isActive ? 'rgba(24,30,42,0.92)' : undefined,
               }}
             >
-              {!compact && <span className="hud-caption text-[8px] opacity-70">{slot.keyNum}</span>}
+              {!compact && (
+                <span className="rounded-[2px] bg-[rgba(255,255,255,0.08)] px-1 font-mono-t text-[8px] font-semibold text-[rgba(244,246,248,0.68)]">
+                  {slot.keyNum}
+                </span>
+              )}
               <span
-                className="font-heading text-[9px] tracking-[0.14em]"
+                className="font-heading text-[10px] font-semibold tracking-[0.1em]"
                 style={{ color: isActive || count > 0 ? slot.color : 'var(--orunk-muted)' }}
               >
                 {slot.label}
               </span>
-              <span
-                className="hud-value text-[11px] font-bold"
-                style={{ color: count > 0 ? 'var(--orunk-fg)' : 'var(--orunk-muted)' }}
-              >
-                ×{count}
-              </span>
+              <span className="font-mono-t text-[10px] font-bold text-[#f8fafc]">{count}</span>
             </div>
           );
         })}
       </div>
 
-      <div className={`hud-plate flex items-end ${compact ? 'gap-2 px-2 py-1' : 'gap-3 px-3 py-2'}`}>
-        <div className="flex flex-col items-end">
-          <div className="flex items-center gap-2">
-            <span className="hud-caption" style={activeGrenadeMeta ? { color: activeGrenadeMeta.color } : undefined}>
-              {activeGrenadeMeta ? activeGrenadeMeta.fullName : snap.weaponName}
-            </span>
-            {!activeGrenadeMeta && snap.silenced && <span className="hud-caption text-[var(--orunk-accent)]">SUPP</span>}
-            {!activeGrenadeMeta && rifleAds && <span className="hud-caption text-[#cfe6fa]">ADS</span>}
-            {!activeGrenadeMeta && snap.boltProgress > 0 && <span className="hud-caption text-[#ffd08a]">BOLT</span>}
-            {activeGrenadeMeta && (
-              <span className="hud-caption text-[#e8dcc6]">
+      {/* Weapon + Ammo Dock */}
+      <div
+        className={`hud-plate relative overflow-hidden ${compact ? 'px-2.5 py-1.5' : 'min-w-[206px] px-3.5 py-2.5'}`}
+      >
+        <div
+          className="absolute bottom-0 right-0 top-0 w-[3px]"
+          style={{
+            background: activeGrenadeMeta
+              ? activeGrenadeMeta.color
+              : snap.mag <= 3
+                ? '#f05a4a'
+                : 'rgba(245,166,35,0.85)',
+            transformOrigin: 'bottom',
+            transform: `scaleY(${magFrac})`,
+            transition: 'transform 100ms ease-out',
+          }}
+        />
+        <div className="flex items-end justify-between gap-4">
+          <div className="flex flex-col items-start gap-1">
+            <div className="flex items-center gap-1.5">
+              <span
+                className="font-heading text-[12px] font-bold tracking-[0.1em]"
+                style={{ color: activeGrenadeMeta ? activeGrenadeMeta.color : '#f4f6f8' }}
+              >
+                {activeGrenadeMeta ? activeGrenadeMeta.fullName : snap.weaponName}
+              </span>
+              {!activeGrenadeMeta && snap.silenced && (
+                <span className="rounded-[2px] bg-[rgba(245,166,35,0.18)] px-1 py-[1px] font-heading text-[8.5px] font-bold tracking-[0.1em] text-[var(--orunk-accent)]">
+                  SUPP
+                </span>
+              )}
+              {!activeGrenadeMeta && rifleAds && (
+                <span className="rounded-[2px] bg-[rgba(90,169,240,0.18)] px-1 py-[1px] font-heading text-[8.5px] font-bold tracking-[0.1em] text-[#9ecbf7]">
+                  ADS
+                </span>
+              )}
+              {!activeGrenadeMeta && snap.boltProgress > 0 && (
+                <span className="rounded-[2px] bg-[rgba(255,208,138,0.18)] px-1 py-[1px] font-heading text-[8.5px] font-bold tracking-[0.1em] text-[#ffd08a]">
+                  BOLT
+                </span>
+              )}
+            </div>
+            {activeGrenadeMeta ? (
+              <span className="font-heading text-[9px] tracking-[0.12em] text-[var(--orunk-muted)]">
                 {snap.grenadePriming
                   ? snap.grenadePrimeMode === 'under'
                     ? 'LOB READY'
                     : 'PIN PULLED'
                   : 'LMB THROW · RMB LOB'}
               </span>
+            ) : (
+              !compact && (
+                <div className="flex items-center gap-1">
+                  {WEAPON_KEYS.map((id) => {
+                    const unlocked = snap.unlockedWeapons.includes(id);
+                    const eq = snap.weapon === id;
+                    return (
+                      <span
+                        key={id}
+                        className="rounded-[2px] px-1 py-[1px] font-mono-t text-[8px] font-semibold"
+                        style={{
+                          opacity: eq ? 1 : unlocked ? 0.55 : 0.2,
+                          background: eq ? 'rgba(245,166,35,0.22)' : 'rgba(255,255,255,0.06)',
+                          color: eq ? 'var(--orunk-accent)' : '#cbd5e1',
+                        }}
+                      >
+                        {id} {WEAPONS[id].short}
+                      </span>
+                    );
+                  })}
+                </div>
+              )
             )}
           </div>
-          <div className="flex items-baseline gap-1">
+
+          <div className="flex items-baseline gap-1 pr-1">
             <span
-              className={`hud-value font-bold ${compact ? 'text-xl' : 'text-4xl'}`}
+              className={`hud-value font-bold ${compact ? 'text-[22px]' : 'text-[38px]'}`}
               style={{
                 color: activeGrenadeMeta
                   ? activeGrenadeMeta.color
                   : snap.mag <= 3
-                    ? '#ff6b4a'
-                    : 'var(--orunk-fg)',
+                    ? '#f05a4a'
+                    : '#f8fafc',
               }}
             >
               {activeGrenadeMeta ? snap.grenades[activeGrenadeMeta.kind] : snap.mag}
             </span>
-            <span
-              className={`hud-value text-[var(--orunk-muted)] ${compact ? 'text-xs' : 'text-lg'}`}
-            >
-              {activeGrenadeMeta ? '/ 2' : `/ ${snap.reserve}`}
+            <span className={`font-mono-t text-[var(--orunk-muted)] ${compact ? 'text-[11px]' : 'text-[14px]'}`}>
+              / {activeGrenadeMeta ? '2' : snap.reserve}
             </span>
           </div>
         </div>
-        {!compact && (
-          <div className="mb-1 flex flex-col gap-0.5">
-            {WEAPON_KEYS.map((id) => {
-              const unlocked = snap.unlockedWeapons.includes(id);
-              const eq = !activeGrenadeMeta && snap.weapon === id;
-              return (
-                <div
-                  key={id}
-                  className="flex items-center gap-1"
-                  style={{ opacity: eq ? 1 : unlocked ? 0.42 : 0.16 }}
-                >
-                  <span className="hud-caption w-2 text-[8px]">{id}</span>
-                  <span
-                    className="text-[9px]"
-                    style={{
-                      color: eq ? 'var(--orunk-accent)' : 'var(--orunk-muted)',
-                      textDecoration: unlocked ? 'none' : 'line-through',
-                    }}
-                  >
-                    {WEAPONS[id].short}
-                  </span>
-                </div>
-              );
-            })}
+        {snap.reloading && !activeGrenadeMeta && (
+          <div className="mt-1.5 h-[3px] w-full overflow-hidden rounded-full bg-[rgba(255,255,255,0.12)]">
+            <div
+              className="h-full bg-[var(--orunk-accent)]"
+              style={{ width: `${Math.round(snap.reloadProgress * 100)}%` }}
+            />
           </div>
         )}
       </div>
-      {snap.reloading && !activeGrenadeMeta && (
-        <div className="mt-1 h-[3px] w-full overflow-hidden bg-[rgba(255,255,255,0.12)]">
-          <div
-            className="h-full bg-[var(--orunk-accent)]"
-            style={{ width: `${Math.round(snap.reloadProgress * 100)}%` }}
-          />
-        </div>
-      )}
     </div>
   );
 
   const feedBlock = (
     <>
       {!compact && !snap.perf && (
-        <div className="hud-plate mb-1 flex w-full items-center justify-between px-2 py-1">
-          <span className="hud-caption">FPS</span>
-          <span className="hud-value text-xs text-[var(--orunk-accent)]">
-            {snap.fps} · {snap.frameMs.toFixed(1)}ms
+        <div className="hud-pill mb-1 flex items-center gap-2 px-2.5 py-1">
+          <span className="hud-caption text-[8.5px]">FPS</span>
+          <span className="font-mono-t text-[11px] font-semibold text-[#f4f6f8]">
+            {snap.fps}
+          </span>
+          <span className="font-mono-t text-[10px] text-[var(--orunk-muted)]">
+            {snap.frameMs.toFixed(1)}ms
           </span>
         </div>
       )}
       {snap.killfeed.slice(compact ? -3 : -5).map((k) => (
         <div
           key={k.id}
-          className="feed-row hud-plate flex w-full items-center gap-1.5 px-2 py-1 text-[11px]"
+          className="feed-row hud-pill flex items-center gap-1.5 px-2.5 py-1 text-[11px]"
+          style={{
+            borderLeft: `2px solid ${k.killerTeam === 'CT' ? '#5aa9f0' : '#f06449'}`,
+          }}
         >
           <span
-            style={{ color: k.killerTeam === 'CT' ? '#8fc0e8' : '#e8a08f' }}
-            className="font-semibold"
+            style={{ color: k.killerTeam === 'CT' ? '#8fc7f8' : '#f8a596' }}
+            className="font-heading text-[12px] font-semibold tracking-[0.04em]"
           >
             {k.killer}
           </span>
-          <span className="text-[var(--orunk-muted)]">▸</span>
           {k.headshot ? (
             <Crosshair size={11} className="text-[var(--orunk-accent)]" />
           ) : (
-            <span className="text-[10px] text-[var(--orunk-muted)]">{k.weapon}</span>
+            <span className="rounded-[2px] bg-[rgba(255,255,255,0.08)] px-1 font-mono-t text-[8.5px] text-[rgba(244,246,248,0.72)]">
+              {k.weapon}
+            </span>
           )}
           <span
-            style={{ color: k.victimTeam === 'CT' ? '#8fc0e8' : '#e8a08f' }}
-            className="font-semibold"
+            style={{ color: k.victimTeam === 'CT' ? '#8fc7f8' : '#f8a596' }}
+            className="font-heading text-[12px] font-semibold tracking-[0.04em]"
           >
             {k.victim}
           </span>
@@ -342,43 +425,49 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
     </>
   );
 
+  /* Broadcast-style centered match bar (CT | clock | T) */
   const scoreBlock = (
-    <div className="hud-plate flex items-stretch">
+    <div className="hud-plate flex items-stretch overflow-hidden">
       <div
-        className={`flex flex-col items-center justify-center bg-[rgba(91,155,213,0.14)] ${
-          compact ? 'w-12 px-1.5 py-1' : 'w-20 px-3 py-1.5'
+        className={`relative flex flex-col items-center justify-center ${
+          compact ? 'w-11 px-1 py-1' : 'w-[72px] px-3 py-1.5'
         }`}
+        style={{ background: 'rgba(90,169,240,0.12)' }}
       >
-        <span className="hud-caption text-[#8fc0e8]">{isFfa ? 'YOU' : 'CT'}</span>
-        <span className={`hud-value font-bold text-[#cfe6fa] ${compact ? 'text-base' : 'text-2xl'}`}>
+        <div className="absolute inset-x-0 bottom-0 h-[2px] bg-[var(--orunk-ct)]" />
+        <span className="hud-caption text-[#8fc7f8]">{isFfa ? 'YOU' : 'CT'}</span>
+        <span className={`hud-value font-bold text-[#f4f6f8] ${compact ? 'text-[17px]' : 'text-[24px]'}`}>
           {isFfa ? snap.playerKills : snap.scoreCT}
         </span>
       </div>
+
       <div
-        className={`flex flex-col items-center justify-center ${
-          compact ? 'w-[62px] px-1 py-1' : 'w-24 px-3 py-1.5'
+        className={`flex flex-col items-center justify-center border-x border-[rgba(255,255,255,0.08)] ${
+          compact ? 'w-[58px] px-1 py-1' : 'w-[92px] px-3 py-1.5'
         }`}
       >
-        <span className="hud-caption">{roundLabel}</span>
         <span
-          className={`hud-value font-semibold ${compact ? 'text-sm' : 'text-lg'}`}
-          style={{ color: clockLow ? '#ff6b4a' : 'var(--orunk-fg)' }}
+          className={`hud-value font-bold tracking-[0.04em] ${compact ? 'text-[15px]' : 'text-[21px]'}`}
+          style={{ color: clockLow ? '#f05a4a' : '#f8fafc' }}
         >
           {roundClock}
         </span>
-        <span className="hud-caption mt-0.5 text-[9px] opacity-70">
-          R{snap.round} / {snap.roundLimit}
+        <span className="font-heading text-[9px] font-semibold tracking-[0.14em] text-[var(--orunk-muted)]">
+          {roundLabel} {snap.round}/{snap.roundLimit}
         </span>
       </div>
+
       <div
-        className={`flex flex-col items-center justify-center bg-[rgba(224,103,74,0.14)] ${
-          compact ? 'w-12 px-1.5 py-1' : 'w-20 px-3 py-1.5'
+        className={`relative flex flex-col items-center justify-center ${
+          compact ? 'w-11 px-1 py-1' : 'w-[72px] px-3 py-1.5'
         }`}
+        style={{ background: 'rgba(240,100,73,0.12)' }}
       >
-        <span className="hud-caption max-w-full truncate text-[#e8a08f]">
+        <div className="absolute inset-x-0 bottom-0 h-[2px] bg-[var(--orunk-t)]" />
+        <span className="hud-caption max-w-full truncate text-[#f8a596]">
           {isFfa ? (snap.leaderName === 'YOU' ? '#2 BOT' : 'LEAD') : 'T'}
         </span>
-        <span className={`hud-value font-bold text-[#f7d0c6] ${compact ? 'text-base' : 'text-2xl'}`}>
+        <span className={`hud-value font-bold text-[#f4f6f8] ${compact ? 'text-[17px]' : 'text-[24px]'}`}>
           {isFfa ? (snap.leaderName === 'YOU' ? snap.runnerUpKills : snap.leaderKills) : snap.scoreT}
         </span>
       </div>
@@ -387,12 +476,12 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
 
   return (
     <div className="hud-layer">
-      {/* -------------------------------------------------- damage vignette */}
+      {/* damage vignette */}
       {(lowHp || snap.hurtFlash > 0) && snap.alive && (
         <div
           className="absolute inset-0"
           style={{
-            background: `radial-gradient(circle at 50% 50%, transparent ${snap.hurtFlash > 0 ? '38%' : '45%'}, rgba(175,24,12,${Math.min(
+            background: `radial-gradient(circle at 50% 50%, transparent ${snap.hurtFlash > 0 ? '38%' : '45%'}, rgba(190,32,20,${Math.min(
               0.68,
               (lowHp ? 0.42 : 0) + snap.hurtFlash * 1.15,
             ).toFixed(2)}) 100%)`,
@@ -400,7 +489,7 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
         />
       )}
 
-      {/* --------------------------------------------------------- damage arcs */}
+      {/* directional damage arcs */}
       {snap.damage.length > 0 && snap.alive && (
         <svg
           className="absolute inset-0 h-full w-full"
@@ -412,49 +501,47 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
               <path
                 d="M -22 -40 A 46 46 0 0 1 22 -40"
                 fill="none"
-                stroke="#ff5b3a"
-                strokeWidth="3.4"
+                stroke="#f05a4a"
+                strokeWidth="3.2"
                 strokeLinecap="round"
-                opacity="0.85"
+                opacity="0.88"
               />
             </g>
           ))}
         </svg>
       )}
 
-      {/* ------------------------------------------------------------- scope (AWP ONLY) */}
+      {/* AWP scope overlay */}
       {sniperScoped && snap.alive && (
         <div className="absolute inset-0">
           <div className="scope-mask" />
-          <div className="absolute left-1/2 top-1/2 h-px w-[72vmin] -translate-x-1/2 -translate-y-1/2 bg-[rgba(10,10,10,0.85)]" />
-          <div className="absolute left-1/2 top-1/2 h-[72vmin] w-px -translate-x-1/2 -translate-y-1/2 bg-[rgba(10,10,10,0.85)]" />
+          <div className="absolute left-1/2 top-1/2 h-px w-[72vmin] -translate-x-1/2 -translate-y-1/2 bg-[rgba(10,10,10,0.88)]" />
+          <div className="absolute left-1/2 top-1/2 h-[72vmin] w-px -translate-x-1/2 -translate-y-1/2 bg-[rgba(10,10,10,0.88)]" />
           <div className="absolute left-1/2 top-1/2 h-[9px] w-[9px] -translate-x-1/2 -translate-y-1/2">
-            <div className="absolute left-1/2 top-0 h-full w-px -translate-x-1/2 bg-[#e8dcc6]" />
-            <div className="absolute left-0 top-1/2 h-px w-full -translate-y-1/2 bg-[#e8dcc6]" />
+            <div className="absolute left-1/2 top-0 h-full w-px -translate-x-1/2 bg-[#f8fafc]" />
+            <div className="absolute left-0 top-1/2 h-px w-full -translate-y-1/2 bg-[#f8fafc]" />
           </div>
           {[-18, -12, -6, 6, 12, 18].map((d) => (
             <div key={`mx${d}`}>
               <div
-                className="absolute left-1/2 top-1/2 h-[2px] w-[2px] rounded-full bg-[#e8dcc6]"
+                className="absolute left-1/2 top-1/2 h-[2px] w-[2px] rounded-full bg-[#f8fafc]"
                 style={{ transform: `translate(calc(-50% + ${d * 0.9}vmin), -50%)` }}
               />
               <div
-                className="absolute left-1/2 top-1/2 h-[2px] w-[2px] rounded-full bg-[#e8dcc6]"
+                className="absolute left-1/2 top-1/2 h-[2px] w-[2px] rounded-full bg-[#f8fafc]"
                 style={{ transform: `translate(-50%, calc(-50% + ${d * 0.9}vmin))` }}
               />
             </div>
           ))}
-          <div className="absolute bottom-[calc(50%+38vmin)] left-1/2 -translate-x-1/2">
-            <span className="hud-caption text-[#e8dcc6]">
+          <div className="hud-pill absolute bottom-[calc(50%+38vmin)] left-1/2 -translate-x-1/2 px-2.5 py-0.5">
+            <span className="hud-caption text-[#f8fafc]">
               {AWP_ZOOM_LABELS[Math.max(0, Math.min(AWP_ZOOM_LABELS.length - 1, snap.scoped - 1))]}
             </span>
           </div>
         </div>
       )}
 
-      {/* --------------------------------------------------------- crosshair */}
-      {/* Fade out hip-fire crosshair smoothly during ADS on 3D-sight rifles (AK-47 / M4A1)
-          so the player aims cleanly through the 3D red-dot / iron sights without double-reticle clutter. */}
+      {/* dynamic crosshair */}
       {!sniperScoped && snap.alive && (
         <div
           className="absolute left-1/2 top-1/2 h-0 w-0 transition-opacity duration-75"
@@ -463,72 +550,75 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
               rifleAds && (snap.weapon === 1 || snap.weapon === 2)
                 ? 0
                 : snap.muzzleBlocked
-                  ? 0.3
+                  ? 0.28
                   : rifleAds
                     ? 0.35
                     : 1,
           }}
         >
-          <div className="crosshair-line" style={{ width: 2, height: 9, left: -1, top: -gap - 9 }} />
-          <div className="crosshair-line" style={{ width: 2, height: 9, left: -1, top: gap }} />
-          <div className="crosshair-line" style={{ width: 9, height: 2, top: -1, left: -gap - 9 }} />
-          <div className="crosshair-line" style={{ width: 9, height: 2, top: -1, left: gap }} />
+          <div className="crosshair-line" style={{ width: 2, height: 8, left: -1, top: -gap - 8 }} />
+          <div className="crosshair-line" style={{ width: 2, height: 8, left: -1, top: gap }} />
+          <div className="crosshair-line" style={{ width: 8, height: 2, top: -1, left: -gap - 8 }} />
+          <div className="crosshair-line" style={{ width: 8, height: 2, top: -1, left: gap }} />
           <div
-            className="absolute rounded-full bg-[rgba(255,244,226,0.85)]"
-            style={{ width: 2, height: 2, left: -1, top: -1 }}
+            className="absolute rounded-full bg-white"
+            style={{ width: 2, height: 2, left: -1, top: -1, boxShadow: '0 0 2px #000' }}
           />
         </div>
       )}
 
-      {/* barrel buried in a wall — weapon lowered, trigger dead */}
+      {/* status callouts */}
       {snap.muzzleBlocked && snap.alive && (
-        <div className="absolute left-1/2 top-[calc(50%+62px)] -translate-x-1/2 whitespace-nowrap">
+        <div className="hud-pill absolute left-1/2 top-[calc(50%+62px)] -translate-x-1/2 whitespace-nowrap px-2.5 py-0.5">
           <span className="hud-caption text-[var(--orunk-accent)]">MUZZLE BLOCKED</span>
         </div>
       )}
 
-      {/* ------------------------------------------------------- kill confirm */}
       {snap.killConfirm > 0 && snap.alive && (
         <div
           className="absolute left-1/2 top-[calc(50%+26px)] -translate-x-1/2"
           style={{ opacity: Math.min(1, snap.killConfirm * 3.5) }}
         >
           <span
-            className="hud-caption tracking-[0.22em]"
-            style={{ color: snap.headshot > 0 ? '#ff6b4a' : 'var(--orunk-accent)' }}
+            className="font-heading text-[12px] font-bold tracking-[0.18em]"
+            style={{
+              color: snap.headshot > 0 ? '#f05a4a' : '#f5a623',
+              textShadow: '0 1px 6px rgba(0,0,0,0.9)',
+            }}
           >
             {snap.headshot > 0 ? 'HEADSHOT +1' : 'ELIMINATION +1'}
           </span>
         </div>
       )}
 
-      {/* ----------------------------------------------- enemy flashed confirm */}
       {snap.flashedConfirmT > 0 && snap.flashedCount > 0 && snap.alive && (
         <div
           className="absolute left-1/2 top-[calc(50%+44px)] -translate-x-1/2"
           style={{ opacity: Math.min(1, snap.flashedConfirmT * 2.2) }}
         >
-          <span className="hud-caption tracking-[0.22em] text-[#9be2ff]">
+          <span
+            className="font-heading text-[11px] font-bold tracking-[0.18em] text-[#7dd3fc]"
+            style={{ textShadow: '0 1px 6px rgba(0,0,0,0.9)' }}
+          >
             STUNNED ×{snap.flashedCount}
           </span>
         </div>
       )}
 
-      {/* --------------------------------------------- grenade pickup toast */}
       {pickupMeta && snap.alive && (
         <div
-          className="absolute left-1/2 bottom-[14%] -translate-x-1/2"
+          className="absolute bottom-[16%] left-1/2 -translate-x-1/2"
           style={{ opacity: Math.min(1, snap.grenadePickupT * 2.2) }}
         >
           <div className="hud-plate px-3 py-1" style={{ borderColor: pickupMeta.color }}>
-            <span className="hud-caption tracking-[0.2em]" style={{ color: pickupMeta.color }}>
+            <span className="hud-caption tracking-[0.16em]" style={{ color: pickupMeta.color }}>
               +1 {pickupMeta.fullName}
             </span>
           </div>
         </div>
       )}
 
-      {/* ------------------------------------------------------- hit marker */}
+      {/* hit marker */}
       {snap.hitmarker > 0 && snap.alive && (
         <div
           className="absolute left-1/2 top-1/2"
@@ -541,28 +631,28 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
             <div
               className="absolute left-1/2 top-0 h-full w-[2px] -translate-x-1/2"
               style={{
-                background: snap.headshot > 0 ? '#ff4d3d' : '#fff4e2',
+                background: snap.headshot > 0 ? '#f05a4a' : '#fff',
                 clipPath: 'polygon(0 0,100% 0,100% 38%,0 38%)',
               }}
             />
             <div
               className="absolute left-1/2 top-0 h-full w-[2px] -translate-x-1/2"
               style={{
-                background: snap.headshot > 0 ? '#ff4d3d' : '#fff4e2',
+                background: snap.headshot > 0 ? '#f05a4a' : '#fff',
                 clipPath: 'polygon(0 62%,100% 62%,100% 100%,0 100%)',
               }}
             />
             <div
-              className="absolute top-1/2 left-0 h-[2px] w-full -translate-y-1/2"
+              className="absolute left-0 top-1/2 h-[2px] w-full -translate-y-1/2"
               style={{
-                background: snap.headshot > 0 ? '#ff4d3d' : '#fff4e2',
+                background: snap.headshot > 0 ? '#f05a4a' : '#fff',
                 clipPath: 'polygon(0 0,38% 0,38% 100%,0 100%)',
               }}
             />
             <div
-              className="absolute top-1/2 left-0 h-[2px] w-full -translate-y-1/2"
+              className="absolute left-0 top-1/2 h-[2px] w-full -translate-y-1/2"
               style={{
-                background: snap.headshot > 0 ? '#ff4d3d' : '#fff4e2',
+                background: snap.headshot > 0 ? '#f05a4a' : '#fff',
                 clipPath: 'polygon(62% 0,100% 0,100% 100%,62% 100%)',
               }}
             />
@@ -570,7 +660,7 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
         </div>
       )}
 
-      {/* ------------------------------------------------------------ layout */}
+      {/* primary HUD layout */}
       {compact ? (
         <>
           <div
@@ -578,7 +668,7 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
             style={{ pointerEvents: 'none' }}
           >
             {radarBlock}
-            {healthBlock}
+            {vitalsCompact}
           </div>
           <div className="absolute right-2 top-[56px] flex w-[186px] flex-col items-end gap-1">
             {ammoBlock}
@@ -587,46 +677,40 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
         </>
       ) : (
         <>
-          <div className="absolute left-3 top-3">{radarBlock}</div>
-          <div className="absolute bottom-3 left-3">{healthBlock}</div>
-          <div className="absolute bottom-3 right-3">{ammoBlock}</div>
-          <div className="absolute right-3 top-3 flex w-[260px] flex-col items-end gap-1">
+          <div className="absolute left-4 top-4">{radarBlock}</div>
+          <div className="absolute bottom-5 left-1/2 -translate-x-1/2">{vitalsDesktop}</div>
+          <div className="absolute bottom-5 right-5">{ammoBlock}</div>
+          <div className="absolute right-4 top-4 flex flex-col items-end gap-1.5">
             {feedBlock}
           </div>
         </>
       )}
 
-      {/* ------------------------------------------------------- score / timer */}
-      <div
-        className={
-          compact
-            ? 'absolute left-1/2 top-2 -translate-x-1/2'
-            : 'absolute left-1/2 top-3 -translate-x-1/2'
-        }
-      >
+      {/* centered score bar */}
+      <div className={compact ? 'absolute left-1/2 top-2 -translate-x-1/2' : 'absolute left-1/2 top-3 -translate-x-1/2'}>
         {scoreBlock}
       </div>
 
-      {/* ------------------------------------------------ optional perf telemetry */}
+      {/* perf telemetry */}
       {snap.perf && (
         <div
           data-testid="perf-telemetry"
-          className="hud-plate font-mono-t absolute right-3 top-2 flex items-center gap-2 px-2 py-1 text-[10px] tracking-[0.06em]"
+          className="hud-pill absolute right-4 top-3 flex items-center gap-2 px-2.5 py-1 font-mono-t text-[10px]"
         >
           <span
             style={{
               color:
                 snap.perf.frameMs < 17.5
-                  ? '#7be08a'
+                  ? '#3dd68c'
                   : snap.perf.frameMs < 23
-                    ? '#f5b942'
-                    : '#ff5b3a',
+                    ? '#f5a623'
+                    : '#f05a4a',
             }}
           >
             {snap.perf.fps} FPS
           </span>
           <span className="text-[var(--orunk-muted)]">{snap.perf.frameMs.toFixed(1)}ms</span>
-          <span className="text-[var(--orunk-fg)]">{snap.perf.drawCalls} DC</span>
+          <span className="text-[#f4f6f8]">{snap.perf.drawCalls} DC</span>
           <span className="text-[var(--orunk-muted)]">
             {(snap.perf.triangles / 1000).toFixed(1)}kΔ
           </span>
@@ -635,99 +719,120 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
         </div>
       )}
 
-      {/* ------------------------------------------------------- round banner */}
+      {/* round end banner */}
       {snap.roundState === 'ROUND_OVER' && snap.roundBanner && (
         <div className="absolute left-1/2 top-[22%] -translate-x-1/2">
-          <div className="hud-plate border border-[var(--orunk-accent)] px-5 py-2.5 text-center">
-            <div className="hud-caption text-[var(--orunk-accent)]">
-              NEXT ROUND IN {Math.max(1, Math.ceil(snap.roundOverIn))}
-            </div>
-            <div className="font-heading mt-0.5 whitespace-nowrap text-lg tracking-[0.18em] text-[var(--orunk-fg)] sm:text-2xl">
-              {snap.roundBanner}
+          <div className="hud-plate overflow-hidden text-center">
+            <div className="h-[2px] w-full bg-[var(--orunk-accent)]" />
+            <div className="px-6 py-2.5">
+              <div className="hud-caption text-[var(--orunk-accent)]">
+                NEXT ROUND IN {Math.max(1, Math.ceil(snap.roundOverIn))}
+              </div>
+              <div className="font-heading mt-0.5 whitespace-nowrap text-xl font-bold tracking-[0.16em] text-[#f8fafc] sm:text-2xl">
+                {snap.roundBanner}
+              </div>
             </div>
           </div>
         </div>
       )}
 
-      {/* ----------------------------------------------------------- dead UI */}
+      {/* death overlay */}
       {!snap.alive && (
-        <div className="absolute inset-0 z-[14] flex flex-col items-center justify-center bg-[rgba(8,6,5,0.45)]">
-          <div className="hud-caption text-[#ff6b4a]">ELIMINATED</div>
-          <div className="font-heading mt-1 text-3xl tracking-[0.2em] text-[var(--orunk-fg)] sm:text-4xl">
-            {snap.respawnIn < 900 ? `RESPAWN ${Math.ceil(snap.respawnIn)}` : 'SPECTATING'}
+        <div className="absolute inset-0 z-[14] flex flex-col items-center justify-center bg-[rgba(6,8,12,0.52)] backdrop-blur-[2px]">
+          <div className="hud-caption text-[#f05a4a]">ELIMINATED</div>
+          <div className="font-heading mt-1 text-3xl font-bold tracking-[0.18em] text-[#f8fafc] sm:text-4xl">
+            {snap.respawnIn < 900 ? `RESPAWN IN ${Math.ceil(snap.respawnIn)}` : 'SPECTATING'}
           </div>
         </div>
       )}
 
-      {/* -------------------------------------------------------- scoreboard */}
+      {/* tab scoreboard */}
       {showBoard && (
         <div
-          className="absolute inset-0 z-[25] flex items-center justify-center bg-[rgba(6,5,4,0.72)]"
+          className="absolute inset-0 z-[25] flex items-center justify-center bg-[rgba(6,8,12,0.74)] backdrop-blur-sm"
           style={{ pointerEvents: 'auto' }}
           onClick={compact ? () => setShowBoard(false) : undefined}
         >
           <div
-            className={`panel ${compact ? 'max-h-[92vh] overflow-y-auto p-3' : 'p-4'} w-[min(760px,94vw)]`}
+            className={`panel ${compact ? 'max-h-[92vh] overflow-y-auto p-3.5' : 'p-5'} w-[min(780px,94vw)]`}
           >
-            <div className="mb-3 flex items-center justify-between border-b border-[var(--orunk-border)] pb-2">
-              <span className="font-heading text-base tracking-[0.2em] text-[var(--orunk-fg)] sm:text-lg">
-                {MAP_META.name} — SCOREBOARD
-              </span>
-              <span className="hud-caption">
-                {isFfa
-                  ? `FFA · YOU ${snap.playerKills} · LEAD ${snap.leaderName} (${snap.leaderKills}) · ROUND ${snap.round}`
-                  : `CT ${snap.scoreCT} · T ${snap.scoreT} · ROUND ${snap.round}`}
-              </span>
+            <div className="mb-3 flex items-center justify-between border-b border-[var(--orunk-border)] pb-2.5">
+              <div>
+                <div className="hud-caption text-[var(--orunk-accent)]">
+                  {snap.mode} · ROUND {snap.round}/{snap.roundLimit}
+                </div>
+                <span className="font-heading text-xl font-bold tracking-[0.14em] text-[#f8fafc]">
+                  {MAP_META.name} SCOREBOARD
+                </span>
+              </div>
+              <div className="flex items-center gap-3 font-heading text-lg font-bold">
+                {isFfa ? (
+                  <span className="text-[var(--orunk-accent)]">
+                    YOU {snap.playerKills} · LEAD {snap.leaderKills}
+                  </span>
+                ) : (
+                  <>
+                    <span className="text-[var(--orunk-ct)]">CT {snap.scoreCT}</span>
+                    <span className="text-[var(--orunk-muted)]">:</span>
+                    <span className="text-[var(--orunk-t)]">{snap.scoreT} T</span>
+                  </>
+                )}
+              </div>
             </div>
             <table className="w-full text-left text-[12px]">
               <thead>
-                <tr className="hud-caption">
-                  <th className="pb-1 font-normal">OPERATOR</th>
-                  <th className="pb-1 font-normal">TEAM</th>
-                  <th className="pb-1 text-right font-normal">K</th>
-                  <th className="pb-1 text-right font-normal">D</th>
-                  <th className="pb-1 text-right font-normal">A</th>
-                  <th className="pb-1 text-right font-normal">DMG</th>
-                  <th className="pb-1 text-right font-normal">PING</th>
+                <tr className="hud-caption border-b border-[var(--orunk-border)]">
+                  <th className="pb-1.5 font-semibold">Player</th>
+                  <th className="pb-1.5 font-semibold">Side</th>
+                  <th className="pb-1.5 text-right font-semibold">K</th>
+                  <th className="pb-1.5 text-right font-semibold">D</th>
+                  <th className="pb-1.5 text-right font-semibold">A</th>
+                  <th className="pb-1.5 text-right font-semibold">DMG</th>
+                  <th className="pb-1.5 text-right font-semibold">Ping</th>
                 </tr>
               </thead>
               <tbody className="font-mono-t">
                 {snap.scoreboard.map((r, i) => (
                   <tr
                     key={`${r.name}-${i}`}
-                    className="border-t border-[rgba(255,255,255,0.05)]"
+                    className="border-b border-[rgba(255,255,255,0.04)]"
                     style={{
-                      background: r.isPlayer ? 'rgba(249,115,22,0.10)' : 'transparent',
-                      opacity: r.alive ? 1 : 0.45,
+                      background: r.isPlayer ? 'rgba(245,166,35,0.12)' : 'transparent',
+                      opacity: r.alive ? 1 : 0.46,
                     }}
                   >
                     <td
-                      className="py-1 font-semibold"
-                      style={{ color: r.isPlayer ? 'var(--orunk-accent)' : 'var(--orunk-fg)' }}
+                      className="py-1.5 font-semibold"
+                      style={{ color: r.isPlayer ? 'var(--orunk-accent)' : '#f4f6f8' }}
                     >
                       {r.name}
                     </td>
                     <td
-                      className="py-1 text-[11px]"
-                      style={{ color: r.team === 'CT' ? '#8fc0e8' : '#e8a08f' }}
+                      className="py-1.5 text-[10.5px] font-semibold"
+                      style={{ color: r.team === 'CT' ? '#8fc7f8' : '#f8a596' }}
                     >
                       {r.team}
                     </td>
-                    <td className="py-1 text-right">{r.kills}</td>
-                    <td className="py-1 text-right text-[var(--orunk-muted)]">{r.deaths}</td>
-                    <td className="py-1 text-right text-[var(--orunk-muted)]">{r.assists}</td>
-                    <td className="py-1 text-right text-[var(--orunk-muted)]">{r.damage}</td>
-                    <td className="py-1 text-right text-[var(--orunk-muted)]">{r.ping}</td>
+                    <td className="py-1.5 text-right font-semibold">{r.kills}</td>
+                    <td className="py-1.5 text-right text-[var(--orunk-muted)]">{r.deaths}</td>
+                    <td className="py-1.5 text-right text-[var(--orunk-muted)]">{r.assists}</td>
+                    <td className="py-1.5 text-right text-[var(--orunk-muted)]">{r.damage}</td>
+                    <td className="py-1.5 text-right text-[var(--orunk-muted)]">{r.ping}ms</td>
                   </tr>
                 ))}
               </tbody>
             </table>
-            <div className="mt-3 flex items-center justify-between border-t border-[var(--orunk-border)] pt-2">
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 pt-1">
               <span className="hud-caption">
-                {compact ? 'TAP ANYWHERE TO CLOSE' : 'TAB TO CLOSE · ESC FOR MENU'}
+                {compact ? 'TAP TO CLOSE' : 'TAB TO CLOSE · ESC MENU'}
               </span>
               {!compact && (
-                <span className="hud-caption">1–5 GUNS · 6–8 / G GRENADES · R RELOAD · Q LAST · V SUPP</span>
+                <div className="flex items-center gap-2 text-[9px] text-[var(--orunk-muted)]">
+                  <span><span className="keycap mr-1">1–5</span>GUNS</span>
+                  <span><span className="keycap mr-1">6–8</span>GRENADES</span>
+                  <span><span className="keycap mr-1">V</span>SUPPRESSOR</span>
+                  <span><span className="keycap mr-1">R</span>RELOAD</span>
+                </div>
               )}
             </div>
           </div>

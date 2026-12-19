@@ -305,8 +305,9 @@ export class ViewModel {
 
   /** Hand materials are separate from `mats` so skins never recolour the body. */
   private handMats = {
-    glove: new THREE.MeshStandardMaterial({ color: 0x26211c, roughness: 0.86, metalness: 0.05 }),
-    sleeve: new THREE.MeshStandardMaterial({ color: 0x2d3642, roughness: 0.92, metalness: 0.02 }),
+    glove: new THREE.MeshStandardMaterial({ color: 0x201d1a, roughness: 0.86, metalness: 0.05 }),
+    sleeve: new THREE.MeshStandardMaterial({ color: 0x1e242c, roughness: 0.92, metalness: 0.03 }),
+    strap: new THREE.MeshStandardMaterial({ color: 0x111317, roughness: 0.78, metalness: 0.14 }),
   };
 
   private geometries: THREE.BufferGeometry[] = [];
@@ -476,19 +477,20 @@ export class ViewModel {
        through the bottom of the frame instead of cutting diagonally like rods. */
     const backDir =
       mode === 'support'
-        ? new THREE.Vector3(side * 0.62, -0.58, 0.53).normalize()
-        : new THREE.Vector3(side * 0.48, -0.60, 0.64).normalize();
+        ? new THREE.Vector3(side * 0.22, -0.46, 0.86).normalize()
+        : new THREE.Vector3(side * 0.34, -0.50, 0.80).normalize();
     arm.quaternion.setFromUnitVectors(DOWN, backDir);
-    const armLen = mode === 'support' ? 0.52 : 0.44;
-    arm.add(this.yCyl(0.036, mode === 'support' ? 0.062 : 0.06, armLen, sleeve, -armLen / 2));
-    // Flush tactical glove gauntlet cuff seamlessly joins sleeve into wrist joint
-    arm.add(this.yCyl(0.033, 0.037, 0.058, glove, -0.024));
+    const armLen = mode === 'support' ? 0.44 : 0.40;
+    arm.add(this.yCyl(0.029, mode === 'support' ? 0.044 : 0.046, armLen, sleeve, -armLen / 2));
+    // Flush tactical glove gauntlet cuff + velcro wrist strap cleanly join sleeve into wrist joint
+    arm.add(this.yCyl(0.030, 0.032, 0.054, glove, -0.022));
+    arm.add(this.yCyl(0.033, 0.033, 0.016, this.handMats.strap, -0.046));
     g.add(arm);
 
     /* wrist — its own pivot, palm seated closely so rotation never detaches the glove */
     const wrist = new THREE.Group();
     g.add(wrist);
-    wrist.add(this.ball(0.031, glove, 0, -0.004, 0.004));
+    wrist.add(this.ball(0.029, glove, 0, -0.004, 0.004));
 
     /* two-segment phalanx with a rounded joint at the bend */
     const seg = (a: [number, number, number], b: [number, number, number], r: number): void => {

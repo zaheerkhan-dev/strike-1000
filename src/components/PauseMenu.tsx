@@ -21,24 +21,26 @@ export function PauseMenu({
   onCustomizeControls?: () => void;
   onSelectPreset?: (presetId: string) => void;
   layoutPreset?: string;
-}) {  const [tab, setTab] = useState<'menu' | 'settings'>('menu');
+}) {
+  const [tab, setTab] = useState<'menu' | 'settings'>('menu');
 
   return (
-    <div className="absolute inset-0 z-30 flex items-center justify-center bg-[rgba(6,5,4,0.82)] p-3 backdrop-blur-sm">
-      <div className="panel no-scrollbar max-h-[94vh] w-[min(560px,94vw)] overflow-y-auto">
-        <div className="flex items-center justify-between border-b border-[var(--orunk-border)] px-4 py-3">
+    <div className="absolute inset-0 z-30 flex items-center justify-center bg-[rgba(6,8,12,0.78)] p-3 backdrop-blur-md">
+      <div className="panel no-scrollbar max-h-[94vh] w-[min(560px,95vw)] overflow-y-auto overflow-hidden">
+        <div className="h-[2px] w-full bg-[var(--orunk-accent)]" />
+        <div className="flex items-center justify-between border-b border-[var(--orunk-border)] px-5 py-3.5">
           <div>
             <div className="hud-caption text-[var(--orunk-accent)]">MATCH PAUSED</div>
-            <div className="font-heading text-2xl tracking-[0.14em] text-[var(--orunk-fg)]">
-              $1000$ — TACTICAL MENU
+            <div className="font-heading text-2xl font-bold tracking-[0.12em] text-[#f8fafc]">
+              STRIKE<span className="text-[var(--orunk-accent)]">1000</span>
             </div>
           </div>
-          <div className="flex overflow-hidden rounded-[2px] border border-[var(--orunk-border-strong)]">
+          <div className="flex overflow-hidden rounded-[4px] border border-[var(--orunk-border-strong)] bg-[rgba(0,0,0,0.3)]">
             <button
               type="button"
               data-active={tab === 'menu'}
               onClick={() => setTab('menu')}
-              className="tactical-btn border-0 px-3 py-1.5 text-[10px]"
+              className="tactical-btn rounded-none border-0 px-3.5 py-1.5 text-[10.5px]"
             >
               MENU
             </button>
@@ -46,7 +48,7 @@ export function PauseMenu({
               type="button"
               data-active={tab === 'settings'}
               onClick={() => setTab('settings')}
-              className="tactical-btn border-0 border-l border-[var(--orunk-border)] px-3 py-1.5 text-[10px]"
+              className="tactical-btn rounded-none border-0 border-l border-[rgba(255,255,255,0.08)] px-3.5 py-1.5 text-[10.5px]"
             >
               SETTINGS
             </button>
@@ -54,46 +56,48 @@ export function PauseMenu({
         </div>
 
         {tab === 'menu' ? (
-          <div className="flex flex-col gap-2 p-4">
+          <div className="flex flex-col gap-2.5 p-5">
             <button
               onClick={onResume}
               className="deploy-btn flex items-center justify-center gap-2 py-3 text-[14px]"
             >
-              <Play size={14} /> RESUME MATCH
+              <Play size={14} fill="currentColor" /> RESUME MATCH
             </button>
-            <button
-              onClick={onRestart}
-              className="tactical-btn flex items-center justify-center gap-2 py-2.5 text-[12px]"
-            >
-              <RotateCcw size={13} /> RESTART MATCH
-            </button>
-            <button
-              onClick={() => setTab('settings')}
-              className="tactical-btn flex items-center justify-center gap-2 py-2.5 text-[12px]"
-            >
-              <Settings2 size={13} /> MATCH SETTINGS
-            </button>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                onClick={onRestart}
+                className="tactical-btn flex items-center justify-center gap-2 py-2.5 text-[12px]"
+              >
+                <RotateCcw size={13} /> RESTART
+              </button>
+              <button
+                onClick={() => setTab('settings')}
+                className="tactical-btn flex items-center justify-center gap-2 py-2.5 text-[12px]"
+              >
+                <Settings2 size={13} /> SETTINGS
+              </button>
+            </div>
             {settings.touchControls && onCustomizeControls && (
               <button
                 onClick={onCustomizeControls}
                 data-testid="pause-customize"
                 className="tactical-btn flex items-center justify-center gap-2 py-2.5 text-[12px]"
               >
-                <Move3d size={13} /> CUSTOMIZE CONTROLS
+                <Move3d size={13} /> CUSTOMIZE TOUCH CONTROLS
               </button>
             )}
             <button
               onClick={onQuit}
-              className="tactical-btn flex items-center justify-center gap-2 py-2.5 text-[12px] text-[#e8a08f]"
+              className="tactical-btn flex items-center justify-center gap-2 border-[rgba(240,90,74,0.28)] py-2.5 text-[12px] text-[#f8a596] hover:border-[#f05a4a] hover:bg-[rgba(240,90,74,0.12)]"
             >
               <LogOut size={13} /> EXIT TO LOBBY
             </button>
-            <div className="mt-2 border-t border-[var(--orunk-border)] pt-2 text-center text-[9px] tracking-[0.16em] text-[var(--orunk-muted)]">
-              CHANGING DIFFICULTY, BOT COUNT OR MODE RESTARTS THE MATCH
+            <div className="pt-1 text-center text-[10px] text-[var(--orunk-muted)]">
+              Skins, optics, sensitivity, FOV, and audio update live. Mode/bot changes restart the match.
             </div>
           </div>
         ) : (
-          <div className="max-h-[76vh] overflow-y-auto p-4 no-scrollbar">
+          <div className="no-scrollbar max-h-[76vh] overflow-y-auto p-5">
             <SettingsPanel
               settings={settings}
               onChange={onChange}
@@ -105,7 +109,7 @@ export function PauseMenu({
               onClick={onResume}
               className="deploy-btn mt-4 flex w-full items-center justify-center gap-2 py-2.5 text-[13px]"
             >
-              <Play size={13} /> BACK TO MATCH
+              <Play size={13} fill="currentColor" /> BACK TO MATCH
             </button>
           </div>
         )}

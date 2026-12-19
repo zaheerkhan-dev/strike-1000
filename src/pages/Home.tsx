@@ -366,7 +366,7 @@ function GameScreen({
           <button
             onClick={engage}
             data-testid="engage"
-            className="panel group flex flex-col items-center gap-3 px-8 py-7 transition-colors hover:border-[var(--orunk-accent)]"
+            className="panel group flex flex-col items-center gap-3 border-[rgba(245,166,35,0.28)] px-10 py-8 transition-all hover:scale-[1.02] hover:border-[var(--orunk-accent)]"
           >
             <Crosshair
               size={34}

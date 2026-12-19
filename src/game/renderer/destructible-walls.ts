@@ -16,7 +16,7 @@ import { CEILING_Y } from '../constants';
 import { isReachableFloor } from '../map/map-validate';
 import { raycastSolids } from '../weapons/ballistics';
 import type { AABB, TorchMount, WeaponId } from '../types';
-import type { TextureSet } from './textures';
+import { bindTexture, type TextureSet } from './textures';
 import { WALL_DEBRIS_GLB_BASE64 } from '../assets/wall-debris-glb-data';
 
 const GLTF_LOADER_URL = 'https://esm.sh/three@0.171.0/examples/jsm/loaders/GLTFLoader.js';
@@ -234,6 +234,10 @@ export class DestructibleWallSystem {
       emissive: new THREE.Color(0x0d0a06),
       emissiveIntensity: 0.16,
     });
+    bindTexture(textures, 'stone', this.outerMaterial, 'map');
+    bindTexture(textures, 'stoneNormal', this.outerMaterial, 'normalMap');
+    bindTexture(textures, 'stoneOrm', this.outerMaterial, 'roughnessMap');
+    bindTexture(textures, 'stoneOrm', this.outerMaterial, 'aoMap');
 
     this.innerBrickMaterial = new THREE.MeshStandardMaterial({
       map: textures.brick,
@@ -248,6 +252,10 @@ export class DestructibleWallSystem {
       emissive: new THREE.Color(0x1f0c06),
       emissiveIntensity: 0.30,
     });
+    bindTexture(textures, 'brick', this.innerBrickMaterial, 'map');
+    bindTexture(textures, 'brickNormal', this.innerBrickMaterial, 'normalMap');
+    bindTexture(textures, 'brickOrm', this.innerBrickMaterial, 'roughnessMap');
+    bindTexture(textures, 'brickOrm', this.innerBrickMaterial, 'aoMap');
 
     /* 2. Build Layer 1 (Recessed Bulletproof Red-Brick Core) + Layer 2 (Breakable Sandstone Veneer) */
     const { innerGeo, outerGeo, frontIndexEnd, skirtIndexData, skirtTailCapacity } =

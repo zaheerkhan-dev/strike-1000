@@ -26,15 +26,95 @@ import {
 
 const TAU = Math.PI * 2;
 
-function loadWebpIntoTexture(tex: THREE.Texture, dataUrl: string): void {
+export type PbrTextureKey =
+  | 'stone'
+  | 'stoneNormal'
+  | 'stoneOrm'
+  | 'brick'
+  | 'brickNormal'
+  | 'brickOrm'
+  | 'floor'
+  | 'floorNormal'
+  | 'floorOrm'
+  | 'ceiling'
+  | 'ceilingNormal'
+  | 'ceilingOrm';
+
+type TextureSwapListener = (tex: THREE.Texture) => void;
+
+const swapListeners = new WeakMap<TextureSet, Map<PbrTextureKey, TextureSwapListener[]>>();
+const loadedKeys = new WeakMap<TextureSet, Set<PbrTextureKey>>();
+
+/**
+ * Decode an embedded WebP data URL into a **brand-new `THREE.Texture(img)`**
+ * and swap it onto every bound material. Mutating a `4×4 CanvasTexture`'s
+ * `.image` in place after Frame 1 can fail silently on WebGL2 drivers with
+ * immutable `texStorage2D` allocation, leaving walls/floor/ceiling flat solid.
+ */
+function loadWebpFresh(
+  set: TextureSet,
+  key: PbrTextureKey,
+  dataUrl: string,
+  colorSpace: THREE.ColorSpace,
+  anisotropy: number,
+  channel = 0,
+): void {
   if (typeof Image === 'undefined') return;
   const img = new Image();
-  img.decoding = 'async';
   img.onload = () => {
-    tex.image = img;
-    tex.needsUpdate = true;
+    const oldTex = set[key];
+    const fresh = new THREE.Texture(img);
+    fresh.wrapS = THREE.RepeatWrapping;
+    fresh.wrapT = THREE.RepeatWrapping;
+    fresh.repeat.copy(oldTex.repeat);
+    fresh.colorSpace = colorSpace;
+    fresh.anisotropy = Math.max(1, oldTex.anisotropy || anisotropy);
+    fresh.channel = channel;
+    fresh.needsUpdate = true;
+
+    set[key] = fresh;
+    loadedKeys.get(set)?.add(key);
+
+    const list = swapListeners.get(set)?.get(key);
+    if (list) {
+      for (let i = 0; i < list.length; i++) list[i](fresh);
+    }
+    oldTex.dispose();
+  };
+  img.onerror = (err) => {
+    console.warn(`[textures] failed to decode ${key}`, err);
   };
   img.src = dataUrl;
+}
+
+/**
+ * Bind a PBR texture slot to a material property so that once the WebP finishes
+ * decoding into a fresh `THREE.Texture`, the material swaps cleanly onto the
+ * real GPU texture object (never stuck on the 4×4 placeholder).
+ */
+export function bindTexture<M extends THREE.Material>(
+  set: TextureSet,
+  key: PbrTextureKey,
+  material: M,
+  prop: 'map' | 'normalMap' | 'roughnessMap' | 'aoMap',
+): void {
+  const mat = material as unknown as Record<string, THREE.Texture | null> & THREE.Material;
+  mat[prop] = set[key];
+  if (loadedKeys.get(set)?.has(key)) return;
+  let map = swapListeners.get(set);
+  if (!map) {
+    map = new Map();
+    swapListeners.set(set, map);
+  }
+  let list = map.get(key);
+  if (!list) {
+    list = [];
+    map.set(key, list);
+  }
+  list.push((fresh) => {
+    mat[prop] = fresh;
+    mat.needsUpdate = true;
+  });
 }
 
 function canvas(size: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
@@ -65,81 +145,61 @@ function solidCanvasTexture(
 
 /* ------------------------------------------------------------ sandstone */
 export function stoneTexture(anisotropy = 4): THREE.CanvasTexture {
-  const t = solidCanvasTexture(152, 134, 108, THREE.SRGBColorSpace, anisotropy);
-  loadWebpIntoTexture(t, WALL_SANDSTONE_ALBEDO_URL);
-  return t;
+  return solidCanvasTexture(152, 134, 108, THREE.SRGBColorSpace, anisotropy);
 }
 
 export function stoneNormalTexture(anisotropy = 4): THREE.Texture {
-  const t = solidCanvasTexture(128, 128, 255, THREE.NoColorSpace, anisotropy);
-  loadWebpIntoTexture(t, WALL_SANDSTONE_NORMAL_URL);
-  return t;
+  return solidCanvasTexture(128, 128, 255, THREE.NoColorSpace, anisotropy);
 }
 
 export function stoneOrmTexture(anisotropy = 4): THREE.Texture {
   const t = solidCanvasTexture(255, 235, 0, THREE.NoColorSpace, anisotropy);
   t.channel = 0;
-  loadWebpIntoTexture(t, WALL_SANDSTONE_ORM_URL);
   return t;
 }
 
 /* ----------------------------------------------------------------- brick */
 export function brickTexture(anisotropy = 4): THREE.CanvasTexture {
-  const t = solidCanvasTexture(114, 50, 36, THREE.SRGBColorSpace, anisotropy);
-  loadWebpIntoTexture(t, WALL_BRICK_ALBEDO_URL);
-  return t;
+  return solidCanvasTexture(114, 50, 36, THREE.SRGBColorSpace, anisotropy);
 }
 
 export function brickNormalTexture(anisotropy = 4): THREE.Texture {
-  const t = solidCanvasTexture(128, 128, 255, THREE.NoColorSpace, anisotropy);
-  loadWebpIntoTexture(t, WALL_BRICK_NORMAL_URL);
-  return t;
+  return solidCanvasTexture(128, 128, 255, THREE.NoColorSpace, anisotropy);
 }
 
 export function brickOrmTexture(anisotropy = 4): THREE.Texture {
   const t = solidCanvasTexture(255, 238, 0, THREE.NoColorSpace, anisotropy);
   t.channel = 0;
-  loadWebpIntoTexture(t, WALL_BRICK_ORM_URL);
   return t;
 }
 
 /* ----------------------------------------------------------------- floor */
 export function floorTexture(anisotropy = 4): THREE.CanvasTexture {
-  const t = solidCanvasTexture(116, 98, 72, THREE.SRGBColorSpace, anisotropy);
-  loadWebpIntoTexture(t, ARENA_FLOOR_ALBEDO_URL);
-  return t;
+  return solidCanvasTexture(116, 98, 72, THREE.SRGBColorSpace, anisotropy);
 }
 
 export function floorNormalTexture(anisotropy = 4): THREE.Texture {
-  const t = solidCanvasTexture(128, 128, 255, THREE.NoColorSpace, anisotropy);
-  loadWebpIntoTexture(t, ARENA_FLOOR_NORMAL_URL);
-  return t;
+  return solidCanvasTexture(128, 128, 255, THREE.NoColorSpace, anisotropy);
 }
 
 export function floorOrmTexture(anisotropy = 4): THREE.Texture {
   const t = solidCanvasTexture(255, 240, 0, THREE.NoColorSpace, anisotropy);
   t.channel = 0;
-  loadWebpIntoTexture(t, ARENA_FLOOR_ORM_URL);
   return t;
 }
 
 /* --------------------------------------------------------------- ceiling */
 export function ceilingTexture(anisotropy = 4): THREE.CanvasTexture {
-  const t = solidCanvasTexture(112, 98, 76, THREE.SRGBColorSpace, anisotropy);
-  loadWebpIntoTexture(t, ARENA_CEILING_ALBEDO_URL);
-  return t;
+  return solidCanvasTexture(112, 98, 76, THREE.SRGBColorSpace, anisotropy);
 }
 
 export function ceilingNormalTexture(anisotropy = 4): THREE.Texture {
-  const t = solidCanvasTexture(128, 128, 255, THREE.NoColorSpace, anisotropy);
-  loadWebpIntoTexture(t, ARENA_CEILING_NORMAL_URL);
-  return t;
+  return solidCanvasTexture(128, 128, 255, THREE.NoColorSpace, anisotropy);
 }
 
 export function ceilingOrmTexture(anisotropy = 4): THREE.Texture {
   const t = solidCanvasTexture(255, 242, 0, THREE.NoColorSpace, anisotropy);
   t.channel = 0;
-  loadWebpIntoTexture(t, ARENA_CEILING_ORM_URL);
   return t;
 }
 
@@ -239,24 +299,46 @@ export interface TextureSet {
 }
 
 export function buildTextures(anisotropy = 4): TextureSet {
-  return {
-    stone: stoneTexture(anisotropy),
-    stoneNormal: stoneNormalTexture(anisotropy),
-    stoneOrm: stoneOrmTexture(anisotropy),
-    brick: brickTexture(anisotropy),
-    brickNormal: brickNormalTexture(anisotropy),
-    brickOrm: brickOrmTexture(anisotropy),
-    floor: floorTexture(anisotropy),
-    floorNormal: floorNormalTexture(anisotropy),
-    floorOrm: floorOrmTexture(anisotropy),
-    ceiling: ceilingTexture(anisotropy),
-    ceilingNormal: ceilingNormalTexture(anisotropy),
-    ceilingOrm: ceilingOrmTexture(anisotropy),
+  const set: TextureSet = {
+    stone: solidCanvasTexture(152, 134, 108, THREE.SRGBColorSpace, anisotropy),
+    stoneNormal: solidCanvasTexture(128, 128, 255, THREE.NoColorSpace, anisotropy),
+    stoneOrm: solidCanvasTexture(255, 235, 0, THREE.NoColorSpace, anisotropy),
+    brick: solidCanvasTexture(114, 50, 36, THREE.SRGBColorSpace, anisotropy),
+    brickNormal: solidCanvasTexture(128, 128, 255, THREE.NoColorSpace, anisotropy),
+    brickOrm: solidCanvasTexture(255, 238, 0, THREE.NoColorSpace, anisotropy),
+    floor: solidCanvasTexture(116, 98, 72, THREE.SRGBColorSpace, anisotropy),
+    floorNormal: solidCanvasTexture(128, 128, 255, THREE.NoColorSpace, anisotropy),
+    floorOrm: solidCanvasTexture(255, 240, 0, THREE.NoColorSpace, anisotropy),
+    ceiling: solidCanvasTexture(112, 98, 76, THREE.SRGBColorSpace, anisotropy),
+    ceilingNormal: solidCanvasTexture(128, 128, 255, THREE.NoColorSpace, anisotropy),
+    ceilingOrm: solidCanvasTexture(255, 242, 0, THREE.NoColorSpace, anisotropy),
     flame: flameTexture(),
     glow: glowTexture(),
     hole: bulletHoleTexture(),
     muzzle: muzzleTexture(),
   };
+  set.stoneOrm.channel = 0;
+  set.brickOrm.channel = 0;
+  set.floorOrm.channel = 0;
+  set.ceilingOrm.channel = 0;
+
+  loadedKeys.set(set, new Set());
+  swapListeners.set(set, new Map());
+
+  loadWebpFresh(set, 'stone', WALL_SANDSTONE_ALBEDO_URL, THREE.SRGBColorSpace, anisotropy);
+  loadWebpFresh(set, 'stoneNormal', WALL_SANDSTONE_NORMAL_URL, THREE.NoColorSpace, anisotropy);
+  loadWebpFresh(set, 'stoneOrm', WALL_SANDSTONE_ORM_URL, THREE.NoColorSpace, anisotropy, 0);
+  loadWebpFresh(set, 'brick', WALL_BRICK_ALBEDO_URL, THREE.SRGBColorSpace, anisotropy);
+  loadWebpFresh(set, 'brickNormal', WALL_BRICK_NORMAL_URL, THREE.NoColorSpace, anisotropy);
+  loadWebpFresh(set, 'brickOrm', WALL_BRICK_ORM_URL, THREE.NoColorSpace, anisotropy, 0);
+  loadWebpFresh(set, 'floor', ARENA_FLOOR_ALBEDO_URL, THREE.SRGBColorSpace, anisotropy);
+  loadWebpFresh(set, 'floorNormal', ARENA_FLOOR_NORMAL_URL, THREE.NoColorSpace, anisotropy);
+  loadWebpFresh(set, 'floorOrm', ARENA_FLOOR_ORM_URL, THREE.NoColorSpace, anisotropy, 0);
+  loadWebpFresh(set, 'ceiling', ARENA_CEILING_ALBEDO_URL, THREE.SRGBColorSpace, anisotropy);
+  loadWebpFresh(set, 'ceilingNormal', ARENA_CEILING_NORMAL_URL, THREE.NoColorSpace, anisotropy);
+  loadWebpFresh(set, 'ceilingOrm', ARENA_CEILING_ORM_URL, THREE.NoColorSpace, anisotropy, 0);
+
+  return set;
 }
 
 /** Update anisotropic filtering across all arena PBR maps when graphics preset changes. */
@@ -285,5 +367,6 @@ export function applyTextureAnisotropy(t: TextureSet, anisotropy: number): void 
 }
 
 export function disposeTextures(t: TextureSet): void {
+  swapListeners.get(t)?.clear();
   Object.values(t).forEach((tex) => tex.dispose());
 }
