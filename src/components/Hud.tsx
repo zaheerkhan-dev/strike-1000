@@ -451,10 +451,21 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
       )}
 
       {/* --------------------------------------------------------- crosshair */}
+      {/* Fade out hip-fire crosshair smoothly during ADS on 3D-sight rifles (AK-47 / M4A1)
+          so the player aims cleanly through the 3D red-dot / iron sights without double-reticle clutter. */}
       {!sniperScoped && snap.alive && (
         <div
-          className="absolute left-1/2 top-1/2 h-0 w-0"
-          style={snap.muzzleBlocked ? { opacity: 0.3 } : undefined}
+          className="absolute left-1/2 top-1/2 h-0 w-0 transition-opacity duration-75"
+          style={{
+            opacity:
+              rifleAds && (snap.weapon === 1 || snap.weapon === 2)
+                ? 0
+                : snap.muzzleBlocked
+                  ? 0.3
+                  : rifleAds
+                    ? 0.35
+                    : 1,
+          }}
         >
           <div className="crosshair-line" style={{ width: 2, height: 9, left: -1, top: -gap - 9 }} />
           <div className="crosshair-line" style={{ width: 2, height: 9, left: -1, top: gap }} />

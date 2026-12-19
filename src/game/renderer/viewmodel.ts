@@ -99,9 +99,130 @@ const WALL_NEAR = 0.5;
 /** Gap kept between the muzzle and the wall (m). */
 const WALL_MARGIN = 0.06;
 
+/**
+ * Per-weapon procedural viewmodel recoil profile separating hip-fire kick from
+ * cheek-welded ADS recoil.
+ *
+ * Industry FPS practice (CoD / Battlefield / Apex):
+ *   - Camera recoil handles real aim climb (what the player pulls down against).
+ *   - In ADS, visual model recoil pivots around the active sightline and puts
+ *     most of its impulse into axial Z shoulder kickback + tiny micro-roll,
+ *     strictly capping pitch so the front barrel never whips across the optic.
+ */
+interface VmRecoilProfile {
+  hipZVel: number;
+  hipZMax: number;
+  hipPitchVel: number;
+  hipPitchMax: number;
+  hipYawVel: number;
+  hipYawMax: number;
+  adsZVel: number;
+  adsZMax: number;
+  adsPitchVel: number;
+  adsPitchMax: number;
+  adsYawVel: number;
+  adsYawMax: number;
+  adsRollVel: number;
+  adsRollMax: number;
+}
+
+const VM_RECOIL_PROFILES: Record<WeaponId, VmRecoilProfile> = {
+  1: {
+    /* AK-47: authoritative ~1.6cm axial shoulder punch, tight <=0.72 deg ADS barrel stability */
+    hipZVel: 1.65,
+    hipZMax: 0.048,
+    hipPitchVel: 2.9,
+    hipPitchMax: 0.085,
+    hipYawVel: 0.72,
+    hipYawMax: 0.022,
+    adsZVel: 1.06,
+    adsZMax: 0.022,
+    adsPitchVel: 0.65,
+    adsPitchMax: 0.0125,
+    adsYawVel: 0.22,
+    adsYawMax: 0.0045,
+    adsRollVel: 0.69,
+    adsRollMax: 0.014,
+  },
+  2: {
+    /* M4A1: crisp ~1.3cm 5.56 inline buffer recoil, rock-steady <=0.54 deg red-dot sight picture */
+    hipZVel: 1.38,
+    hipZMax: 0.042,
+    hipPitchVel: 2.3,
+    hipPitchMax: 0.07,
+    hipYawVel: 0.56,
+    hipYawMax: 0.018,
+    adsZVel: 0.86,
+    adsZMax: 0.018,
+    adsPitchVel: 0.48,
+    adsPitchMax: 0.0095,
+    adsYawVel: 0.16,
+    adsYawMax: 0.0035,
+    adsRollVel: 0.52,
+    adsRollMax: 0.011,
+  },
+  3: {
+    /* MP5-Navy: light 9mm roller-delayed chatter */
+    hipZVel: 0.98,
+    hipZMax: 0.032,
+    hipPitchVel: 1.6,
+    hipPitchMax: 0.05,
+    hipYawVel: 0.44,
+    hipYawMax: 0.014,
+    adsZVel: 0.64,
+    adsZMax: 0.013,
+    adsPitchVel: 0.36,
+    adsPitchMax: 0.007,
+    adsYawVel: 0.13,
+    adsYawMax: 0.0028,
+    adsRollVel: 0.38,
+    adsRollMax: 0.0085,
+  },
+  4: {
+    /* Desert Eagle .50: heavy semi-auto recoil, still controlled in ADS */
+    hipZVel: 2.25,
+    hipZMax: 0.062,
+    hipPitchVel: 4.9,
+    hipPitchMax: 0.14,
+    hipYawVel: 0.82,
+    hipYawMax: 0.025,
+    adsZVel: 1.32,
+    adsZMax: 0.026,
+    adsPitchVel: 1.18,
+    adsPitchMax: 0.022,
+    adsYawVel: 0.26,
+    adsYawMax: 0.0055,
+    adsRollVel: 0.78,
+    adsRollMax: 0.017,
+  },
+  5: {
+    /* AWP: magnum bolt-action impulse (2D scope overlay hides VM while scoped) */
+    hipZVel: 2.85,
+    hipZMax: 0.078,
+    hipPitchVel: 5.8,
+    hipPitchMax: 0.16,
+    hipYawVel: 0.92,
+    hipYawMax: 0.028,
+    adsZVel: 1.5,
+    adsZMax: 0.03,
+    adsPitchVel: 1.35,
+    adsPitchMax: 0.025,
+    adsYawVel: 0.28,
+    adsYawMax: 0.006,
+    adsRollVel: 0.85,
+    adsRollMax: 0.018,
+  },
+};
+
+const VM_FOV_HIP = 58;
+const VM_FOV_ADS_OPTIC = 44;
+const VM_FOV_ADS_IRON = 46;
+const VM_FOV_ADS_PROC = 48;
+const ZERO_VEC = new THREE.Vector3(0, 0, 0);
+
 export class ViewModel {
   readonly scene = new THREE.Scene();
-  readonly camera = new THREE.PerspectiveCamera(58, 1, 0.01, 6);
+  readonly camera = new THREE.PerspectiveCamera(VM_FOV_HIP, 1, 0.01, 6);
 
   private builds = new Map<WeaponId, Build>();
   private current: Build | null = null;
@@ -110,9 +231,16 @@ export class ViewModel {
   private flash: THREE.Mesh;
   private flashLife = 0;
   private bobT = 0;
+  private breathT = 0;
+  /* 2nd-order Hooke's Law spring-damper recoil states (displacement + velocity) */
   private recoilZ = 0;
+  private recoilZVel = 0;
   private recoilPitch = 0;
+  private recoilPitchVel = 0;
   private recoilYaw = 0;
+  private recoilYawVel = 0;
+  private recoilRoll = 0;
+  private recoilRollVel = 0;
   private reloadT = 0;
   private reloadDur = 0;
   private drawT = 1;
@@ -122,11 +250,13 @@ export class ViewModel {
   private swayX = 0;
   private swayY = 0;
   private adsBlend = 0;
+  private currentVmFov = VM_FOV_HIP;
   private landDip = 0;
   /** Wall clearance, solved per frame: muzzle-up tilt about the stock (rad). */
   private wallTuck = 0;
-  /* scratch for the stock-pivot solve (zero allocation per frame) */
+  /* scratch for the sight-pivot & stock-pivot solves (zero allocation per frame) */
   private vmPos = new THREE.Vector3();
+  private vmRecoilPivot = new THREE.Vector3();
   private vmAnchor = new THREE.Vector3();
   private vmTmp = new THREE.Vector3();
   private vmEuler = new THREE.Euler();
@@ -787,8 +917,13 @@ export class ViewModel {
     this.drawDur = WEAPONS[id].drawTime;
     this.reloadT = 0;
     this.recoilZ = 0;
+    this.recoilZVel = 0;
     this.recoilPitch = 0;
+    this.recoilPitchVel = 0;
     this.recoilYaw = 0;
+    this.recoilYawVel = 0;
+    this.recoilRoll = 0;
+    this.recoilRollVel = 0;
   }
 
   setSilenced(silenced: boolean): void {
@@ -801,16 +936,125 @@ export class ViewModel {
     }
   }
 
-  trigger(): void {
-    const spec = WEAPONS[this.weaponId];
-    const kick = spec.id === 5 ? 1.5 : spec.id === 4 ? 1.1 : spec.id === 3 ? 0.5 : 0.7;
-    this.recoilZ += 0.055 * kick;
-    this.recoilPitch += 0.11 * kick;
-    this.recoilYaw += (Math.random() - 0.5) * 0.03 * kick;
-    this.flashLife = 0.045;
+  trigger(ads = false, suppressed = false): void {
+    const prof = VM_RECOIL_PROFILES[this.weaponId];
+    const adsMix = ads ? Math.max(0.7, this.adsBlend) : this.adsBlend;
+    const supMult = suppressed ? 0.82 : 1.0;
+
+    /* Inject velocity impulses into the 2nd-order spring-damper rather than stacking
+       unbounded displacements — hip-fire gets lively muzzle lift, while ADS converts
+       shot energy into crisp axial shoulder kickback + tiny mechanical roll. */
+    const zVel = (prof.hipZVel + (prof.adsZVel - prof.hipZVel) * adsMix) * supMult;
+    const pVel = (prof.hipPitchVel + (prof.adsPitchVel - prof.hipPitchVel) * adsMix) * supMult;
+    const yVel = (prof.hipYawVel + (prof.adsYawVel - prof.hipYawVel) * adsMix) * supMult;
+    const rVel = prof.adsRollVel * (0.4 + 0.6 * adsMix) * supMult;
+
+    this.recoilZVel += zVel * (0.92 + Math.random() * 0.16);
+    this.recoilPitchVel += pVel * (0.9 + Math.random() * 0.2);
+    this.recoilYawVel += (Math.random() - 0.5) * 2 * yVel;
+    this.recoilRollVel += (Math.random() - 0.5) * 2 * rVel;
+
+    /* Scale muzzle flash cleanly for ADS sight clarity & M4A1 suppressor flash hiding */
+    const fm = this.flash.material as THREE.MeshBasicMaterial;
+    if (suppressed) {
+      this.flashLife = 0.024;
+      fm.opacity = 0.22;
+      const s = (adsMix > 0.4 ? 0.16 : 0.22) + Math.random() * 0.08;
+      this.flash.scale.set(s, s, s);
+    } else if (adsMix > 0.4) {
+      this.flashLife = 0.032;
+      fm.opacity = 0.42;
+      const s = 0.34 + Math.random() * 0.14;
+      this.flash.scale.set(s, s, s);
+    } else {
+      this.flashLife = 0.045;
+      fm.opacity = 0.92;
+      const s = 0.72 + Math.random() * 0.44;
+      this.flash.scale.set(s, s, s);
+    }
     this.flash.visible = true;
-    const s = 0.75 + Math.random() * 0.5;
-    this.flash.scale.set(s, s, s);
+  }
+
+  /**
+   * Closed-form analytical under-damped harmonic oscillator across all 4 recoil axes.
+   * 100% frame-rate independent (identical peak kickback at 30 / 60 / 144 / 240 fps)
+   * with tight per-axis displacement clamps that smoothly tighten when entering ADS.
+   */
+  private stepRecoilSprings(dt: number, prof: VmRecoilProfile): void {
+    if (dt <= 0) return;
+    const t = this.adsBlend;
+    const omega = 22 + 6 * t;
+    const zeta = 0.72 + 0.08 * t;
+    const wd = omega * Math.sqrt(1 - zeta * zeta);
+    const decay = Math.exp(-zeta * omega * dt);
+    const cosT = Math.cos(wd * dt);
+    const sinT = Math.sin(wd * dt);
+    const zwOverWd = (zeta * omega) / wd;
+    const invWd = 1 / wd;
+    const w2OverWd = (omega * omega) / wd;
+
+    const zMax = prof.hipZMax + (prof.adsZMax - prof.hipZMax) * t;
+    const pMax = prof.hipPitchMax + (prof.adsPitchMax - prof.hipPitchMax) * t;
+    const yMax = prof.hipYawMax + (prof.adsYawMax - prof.hipYawMax) * t;
+    const rMax = prof.adsRollMax * (0.45 + 0.55 * t);
+
+    let x = this.recoilZ;
+    let v = this.recoilZVel;
+    this.recoilZ = decay * (x * (cosT + zwOverWd * sinT) + v * invWd * sinT);
+    this.recoilZVel = decay * (v * (cosT - zwOverWd * sinT) - x * w2OverWd * sinT);
+    if (this.recoilZ > zMax) {
+      this.recoilZ = zMax;
+      if (this.recoilZVel > 0) this.recoilZVel = 0;
+    } else if (this.recoilZ < -zMax * 0.25) {
+      this.recoilZ = -zMax * 0.25;
+      if (this.recoilZVel < 0) this.recoilZVel = 0;
+    }
+
+    x = this.recoilPitch;
+    v = this.recoilPitchVel;
+    this.recoilPitch = decay * (x * (cosT + zwOverWd * sinT) + v * invWd * sinT);
+    this.recoilPitchVel = decay * (v * (cosT - zwOverWd * sinT) - x * w2OverWd * sinT);
+    if (this.recoilPitch > pMax) {
+      this.recoilPitch = pMax;
+      if (this.recoilPitchVel > 0) this.recoilPitchVel = 0;
+    } else if (this.recoilPitch < -pMax * 0.3) {
+      this.recoilPitch = -pMax * 0.3;
+      if (this.recoilPitchVel < 0) this.recoilPitchVel = 0;
+    }
+
+    x = this.recoilYaw;
+    v = this.recoilYawVel;
+    this.recoilYaw = decay * (x * (cosT + zwOverWd * sinT) + v * invWd * sinT);
+    this.recoilYawVel = decay * (v * (cosT - zwOverWd * sinT) - x * w2OverWd * sinT);
+    if (this.recoilYaw > yMax) {
+      this.recoilYaw = yMax;
+      if (this.recoilYawVel > 0) this.recoilYawVel = 0;
+    } else if (this.recoilYaw < -yMax) {
+      this.recoilYaw = -yMax;
+      if (this.recoilYawVel < 0) this.recoilYawVel = 0;
+    }
+
+    x = this.recoilRoll;
+    v = this.recoilRollVel;
+    this.recoilRoll = decay * (x * (cosT + zwOverWd * sinT) + v * invWd * sinT);
+    this.recoilRollVel = decay * (v * (cosT - zwOverWd * sinT) - x * w2OverWd * sinT);
+    if (this.recoilRoll > rMax) {
+      this.recoilRoll = rMax;
+      if (this.recoilRollVel > 0) this.recoilRollVel = 0;
+    } else if (this.recoilRoll < -rMax) {
+      this.recoilRoll = -rMax;
+      if (this.recoilRollVel < 0) this.recoilRollVel = 0;
+    }
+  }
+
+  /** Smoothly narrow viewmodel FOV in ADS to eliminate wide-angle distortion & barrel whip. */
+  private syncViewmodelFov(dt: number, targetFov: number): void {
+    const rate = dt > 0 ? 1 - Math.exp(-18 * dt) : 0;
+    this.currentVmFov += (targetFov - this.currentVmFov) * rate;
+    if (Math.abs(this.currentVmFov - this.camera.fov) > 0.02) {
+      this.camera.fov = this.currentVmFov;
+      this.camera.updateProjectionMatrix();
+    }
   }
 
   startReload(duration: number): void {
@@ -997,7 +1241,18 @@ export class ViewModel {
     /* ADS stance (authored rifles align active optic or iron-sight straight onto screen center) */
     const wantAds = s.scoped && spec.id !== 5 && this.reloadT === 0 && this.drawT > 0.75;
     this.adsBlend += ((wantAds ? 1 : 0) - this.adsBlend) * (1 - Math.exp(-16 * dt));
-    const adsDamp = 1 - 0.65 * this.adsBlend;
+    /* Cut translational bob/sway by 90% in ADS so the 3D sight never lies about bullet center. */
+    const adsTransDamp = 1 - 0.9 * this.adsBlend;
+    const adsRotDamp = 1 - 0.78 * this.adsBlend;
+
+    /* Smoothly tighten viewmodel FOV in ADS (58 deg -> 44/46 deg) so optics frame cleanly
+       without wide-angle stock distortion or exaggerated front-barrel motion. */
+    const adsVmFov = rig
+      ? rig.opticVisible
+        ? VM_FOV_ADS_OPTIC
+        : VM_FOV_ADS_IRON
+      : VM_FOV_ADS_PROC;
+    this.syncViewmodelFov(dt, VM_FOV_HIP + (adsVmFov - VM_FOV_HIP) * this.adsBlend);
 
     /* Glowing 2 MOA red-dot reticle intensifies cleanly when aiming down sights */
     if (rig?.opticReticle) {
@@ -1005,11 +1260,13 @@ export class ViewModel {
       sm.opacity = 0.55 + 0.45 * this.adsBlend;
     }
 
-    /* bob */
-    const moveAmt = Math.min(1, s.speed / 4.2) * adsDamp;
+    /* bob + subtle organic ADS breathing micro-motion */
+    const moveAmt = Math.min(1, s.speed / 4.2) * adsTransDamp;
     this.bobT += dt * (5.2 + s.speed * 1.35);
+    this.breathT += dt * 1.75;
+    const breathY = Math.sin(this.breathT) * 0.00055 * this.adsBlend;
     const bobX = Math.sin(this.bobT) * 0.014 * moveAmt;
-    const bobY = Math.abs(Math.cos(this.bobT)) * 0.012 * moveAmt;
+    const bobY = Math.abs(Math.cos(this.bobT)) * 0.012 * moveAmt + breathY;
 
     /* sway + landing dip recovery */
     this.swayX += (s.swayX - this.swayX) * (1 - Math.exp(-9 * dt));
@@ -1018,21 +1275,21 @@ export class ViewModel {
     this.swayAccY *= Math.exp(-12 * dt);
     this.landDip *= Math.exp(-11 * dt);
 
-    /* recoil spring */
-    const k = 1 - Math.exp(-14 * dt);
-    this.recoilZ += (0 - this.recoilZ) * k;
-    this.recoilPitch += (0 - this.recoilPitch) * k;
-    this.recoilYaw += (0 - this.recoilYaw) * k;
+    /* 2nd-order Hooke's Law spring-damper recoil (separate hip-fire vs cheek-weld ADS profiles) */
+    this.stepRecoilSprings(dt, VM_RECOIL_PROFILES[this.weaponId]);
 
-    const crouchDrop = s.crouching ? 0.012 : 0;
+    /* Never drop the weapon off the eye-line when crouching in ADS */
+    const crouchDrop = s.crouching ? 0.012 * (1 - this.adsBlend) : 0;
+    const dipAmt = this.landDip * (1 - 0.72 * this.adsBlend);
     let adsX = -b.base.x * 0.52 * this.adsBlend;
     let adsY = 0.032 * this.adsBlend;
-    let adsZ = 0.045 * this.adsBlend;
+    let adsZ = 0.042 * this.adsBlend;
+    let activeSight: THREE.Vector3 | null = null;
     if (rig) {
-      const sight = rig.opticVisible ? rig.opticSightLocal : rig.ironSightLocal;
-      adsX = -(b.base.x + sight.x) * this.adsBlend;
-      adsY = -(b.base.y + sight.y) * this.adsBlend;
-      adsZ = (rig.opticVisible ? 0.145 : 0.068) * this.adsBlend;
+      activeSight = rig.opticVisible ? rig.opticSightLocal : rig.ironSightLocal;
+      adsX = -(b.base.x + activeSight.x) * this.adsBlend;
+      adsY = -(b.base.y + activeSight.y) * this.adsBlend;
+      adsZ = (rig.opticVisible ? 0.095 : 0.055) * this.adsBlend;
     }
 
     /* keep the muzzle out of any wall the camera is pressed against (ADS pushes
@@ -1040,21 +1297,32 @@ export class ViewModel {
     this.solveWallTuck(dt, s.wallDist, b.base.z + adsZ, b.tip);
 
     this.vmPos.set(
-      b.base.x + adsX + reloadX + bobX + (this.swayX + this.swayAccX) * adsDamp,
-      b.base.y + adsY + bobY + (this.swayY + this.swayAccY) * adsDamp - drawDrop - reloadDrop + seatKickY - crouchDrop - this.landDip,
-      b.base.z + adsZ + this.recoilZ * (1 - 0.35 * this.adsBlend),
+      b.base.x + adsX + reloadX + bobX + (this.swayX + this.swayAccX) * adsTransDamp,
+      b.base.y + adsY + bobY + (this.swayY + this.swayAccY) * adsTransDamp - drawDrop - reloadDrop + seatKickY - crouchDrop - dipAmt,
+      b.base.z + adsZ + this.recoilZ,
     );
-    const rx = this.recoilPitch * (1 - 0.3 * this.adsBlend) + reloadPitch - this.landDip * 0.6;
-    const ry = this.recoilYaw * (1 - 0.3 * this.adsBlend) + this.swayX * 0.6 * adsDamp;
-    const rz = reloadRoll;
+    const swayRoll = Math.max(-0.025, Math.min(0.025, -(this.swayX + this.swayAccX) * 1.4)) * this.adsBlend;
+    const rx = this.recoilPitch + reloadPitch - dipAmt * 0.45;
+    const ry = this.recoilYaw + this.swayX * 0.55 * adsRotDamp;
+    const rz = reloadRoll + this.recoilRoll + swayRoll;
+
+    /* Sight-anchored recoil pivot in ADS:
+       Rotate the rifle around the active sightline point (`activeSight`) as `adsBlend -> 1`
+       so pitch/yaw/roll micro-kicks leave the red dot / iron sight dead-steady on target,
+       preventing the front barrel from whipping across the optic during full-auto fire. */
+    this.vmEuler.set(rx, ry, rz);
+    this.vmQuat.setFromEuler(this.vmEuler);
+    if (activeSight && this.adsBlend > 0.001) {
+      this.vmRecoilPivot.lerpVectors(ZERO_VEC, activeSight, this.adsBlend);
+      this.vmTmp.copy(this.vmRecoilPivot).applyQuaternion(this.vmQuat);
+      this.vmPos.add(this.vmRecoilPivot).sub(this.vmTmp);
+    }
 
     /* Wall pose rotates about the stock anchor: pin that point where the normal
        pose would put it, then pitch the whole rifle around it. Aiming down the
        sights pulls the rifle to screen centre, where a full lift would swing the
        rear sight off the crosshair — damp it while scoped. */
     const wallPitch = this.wallTuck * (1 - 0.6 * this.adsBlend);
-    this.vmEuler.set(rx, ry, rz);
-    this.vmQuat.setFromEuler(this.vmEuler);
     this.vmAnchor.copy(b.pivot).applyQuaternion(this.vmQuat).add(this.vmPos);
 
     this.vmEuler.set(rx + wallPitch, ry, rz - wallPitch * 0.12);
@@ -1081,7 +1349,7 @@ export class ViewModel {
 
       const rw = this.hands.right.wrist;
       const lw = this.hands.left.wrist;
-      rw.rotation.x = -reloadArc * 0.32 + this.recoilPitch * 0.85;
+      rw.rotation.x = -reloadArc * 0.32 + this.recoilPitch * (0.85 - 0.45 * this.adsBlend);
       rw.rotation.z = this.recoilYaw * 1.4;
       lw.rotation.x = -reloadArc * 0.72;
       lw.rotation.z = reloadArc * 0.28;
@@ -1104,6 +1372,8 @@ export class ViewModel {
   private updateGrenadeView(dt: number, s: VmState): void {
     const kind = this.grenadeMode;
     if (!kind) return;
+    this.adsBlend = 0;
+    this.syncViewmodelFov(dt, VM_FOV_HIP);
     const rig = this.ensureGrenadeRig(kind);
     this.solveWallTuck(dt, s.wallDist, this.grenadeBase.z, GRENADE_TIP);
 

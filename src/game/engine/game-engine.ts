@@ -1429,12 +1429,14 @@ export class GameEngine {
     const hy = oy + dy * bestT;
     const hz = oz + dz * bestT;
 
-    // muzzle origin offset for the tracer
+    // muzzle origin offset for the tracer (centered under sightline when ADS)
     const rightX = Math.cos(this.baseYaw);
     const rightZ = -Math.sin(this.baseYaw);
-    const mx = ox + dx * 0.5 + rightX * 0.14;
-    const my = oy + dy * 0.5 - 0.12;
-    const mz = oz + dz * 0.5 + rightZ * 0.14;
+    const tracerRight = this.scoped > 0 ? 0.0 : 0.14;
+    const tracerDown = this.scoped > 0 ? 0.055 : 0.12;
+    const mx = ox + dx * 0.5 + rightX * tracerRight;
+    const my = oy + dy * 0.5 - tracerDown;
+    const mz = oz + dz * 0.5 + rightZ * tracerRight;
     this.effects.spawnTracer(mx, my, mz, hx, hy, hz, spec.tracerColor);
 
     /* Brass out of the ejection port, right of the bore. Suppressed weapons
@@ -1601,7 +1603,7 @@ export class GameEngine {
     this.shotIndex++;
     this.lastShotAt = this.time;
 
-    this.viewmodel.trigger();
+    this.viewmodel.trigger(this.scoped > 0, isSuppressed);
     // Suppressed M4A1 cuts enemy gunfire hearing radius by ~62%.
     this.bots.alertBots(ox, oz, this.world, 'CT', isSuppressed ? 0.38 : 1.0);
 
@@ -2303,6 +2305,10 @@ export class GameEngine {
         this.reserve -= take;
         this.reloadTimer = 0;
         this.shotIndex = 0;
+        /* Seamlessly raise back into ADS if right-click is still held after reload. */
+        if (this.zoomHeld && !this.touchMode && this.alive && !this.activeGrenade && this.weaponId !== 5) {
+          this.scoped = 1;
+        }
       }
     }
 
