@@ -1454,6 +1454,10 @@ export interface BotPose {
   deathFromZ?: number;
   /** Headshot kill collapses faster with sharp skull knockback. */
   deathHeadshot?: boolean;
+  /** HE blast launch impulse (m/s). Non-zero only when a frag killed this bot. */
+  deathKickX?: number;
+  deathKickY?: number;
+  deathKickZ?: number;
   firing: number; // 0..1 muzzle flash timer
   /** True horizontal speed in m/s. */
   speed?: number;
@@ -1742,6 +1746,32 @@ export class BotModel {
     out.x = tmpV1.x;
     out.y = tmpV1.y;
     out.z = tmpV1.z;
+    return true;
+  }
+
+  /**
+   * Shove a fallen body with an explosion. Returns true when the blast actually
+   * reached the corpse. Living bots return false — their motion is the AI
+   * controller's job, not the ragdoll's.
+   */
+  blastKick(cx: number, cy: number, cz: number, radius: number, power: number): boolean {
+    if (!this.rag.ready) return false;
+    if (this.rag.blast(cx, cy, cz, radius, power) <= 0) return false;
+
+    /* A rifle that already slipped out of the hand rides the same shockwave. */
+    if (!this.gunAttached && !this.gunSettled) {
+      const gx = this.group.position.x + this.gunPos.x - cx;
+      const gz = this.group.position.z + this.gunPos.z - cz;
+      const d = Math.hypot(gx, gz);
+      if (d < radius) {
+        const f = (1 - d / radius) * power * 0.55;
+        const inv = d > 1e-3 ? 1 / d : 0;
+        this.gunVel.x += gx * inv * f;
+        this.gunVel.z += gz * inv * f;
+        this.gunVel.y += f * 0.5;
+        this.gunSettled = false;
+      }
+    }
     return true;
   }
 
@@ -2319,6 +2349,29 @@ export class BotModel {
     this.rag.kick(RG_HAND_L, sx * topple * 0.55 - initRightX * (armOutL * 1.15), armUpL, sz * topple * 0.55 - initRightZ * (armOutL * 1.15));
     this.rag.kick(RG_ELBOW_R, sx * topple * 0.65 + initRightX * armOutR, armUpR * 0.75, sz * topple * 0.65 + initRightZ * armOutR);
     this.rag.kick(RG_HAND_R, sx * topple * 0.55 + initRightX * (armOutR * 1.15), armUpR, sz * topple * 0.55 + initRightZ * (armOutR * 1.15));
+
+    /* ---- HE blast launch ----------------------------------------------
+       A frag kill is not a topple. `deathKick*` is the impulse the engine
+       derived from the grenade's damage falloff, so a point-blank blast picks
+       the body up and throws it along the shockwave while a fringe blast only
+       staggers. Adding it on top of the topple keeps the limb splay natural. */
+    const kx = p.deathKickX ?? 0;
+    const ky = p.deathKickY ?? 0;
+    const kz = p.deathKickZ ?? 0;
+    if (kx * kx + ky * ky + kz * kz > 0.04) {
+      this.rag.kickAll(kx, ky, kz);
+      // Lead the head/shoulders ahead of the pelvis so the body rotates in
+      // flight (a uniform push would translate it like a plank).
+      const lead = 0.17;
+      this.rag.kick(RG_HEAD, kx * lead * 1.2, ky * 0.08, kz * lead * 1.2);
+      this.rag.kick(RG_SHOULDER_L, kx * lead, 0, kz * lead);
+      this.rag.kick(RG_SHOULDER_R, kx * lead, 0, kz * lead);
+      this.rag.kick(RG_FOOT_L, -kx * lead * 0.7, 0, -kz * lead * 0.7);
+      this.rag.kick(RG_FOOT_R, -kx * lead * 0.7, 0, -kz * lead * 0.7);
+      // The solver force-freezes at MAX_SIM_AGE; a body still airborne at 1.95 s
+      // must not be cut out of the sky.
+      this.rag.wake(2.6);
+    }
 
     // Filter nearby arena solids once per death
     this.deathSolids.length = 0;

@@ -249,9 +249,10 @@ export class EffectsPool {
     nx: number,
     ny: number,
     nz: number,
-    kind: 'stone' | 'brick' | 'flesh' | 'headshot',
+    kind: 'stone' | 'brick' | 'flesh' | 'headshot' | 'metal',
   ): void {
-    const count = kind === 'headshot' ? 12 : kind === 'flesh' ? 8 : kind === 'brick' ? 9 : 7;
+    const count =
+      kind === 'headshot' ? 12 : kind === 'flesh' ? 8 : kind === 'brick' ? 9 : kind === 'metal' ? 10 : 7;
     for (let k = 0; k < count; k++) {
       const idx = this.sparkCursor;
       this.sparkCursor = (this.sparkCursor + 1) % MAX_SPARKS;
@@ -285,6 +286,11 @@ export class EffectsPool {
         this.sparkCol[i3] = 1.0;
         this.sparkCol[i3 + 1] = 0.42 + Math.random() * 0.25;
         this.sparkCol[i3 + 2] = 0.2;
+      } else if (kind === 'metal') {
+        // Cool white-hot steel sparks off a rifle receiver
+        this.sparkCol[i3] = 0.88 + Math.random() * 0.12;
+        this.sparkCol[i3 + 1] = 0.94;
+        this.sparkCol[i3 + 2] = 1.0;
       } else {
         this.sparkCol[i3] = 1.0;
         this.sparkCol[i3 + 1] = 0.78;

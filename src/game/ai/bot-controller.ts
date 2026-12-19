@@ -15,7 +15,7 @@ import {
   CEILING_Y,
   PLAYER_RADIUS,
 } from '../constants';
-import { WAYPOINTS } from '../map/map-1000';
+import { BOUNDS_CLAMP, WAYPOINTS } from '../map/map-1000';
 import type { AABB, BotDifficulty, BotState, MatchMode, Team, WeaponId } from '../types';
 import {
   NO_HIT,
@@ -46,7 +46,7 @@ const hitRadiusFor = (discipline: number): number => 0.3 + (1 - discipline) * 1.
 const GATE_HYSTERESIS = 1.35;
 
 /** Metres of personal space a body tries to keep from its neighbours. */
-const AVOID_RANGE = 1.7;
+const AVOID_RANGE = 1.45;
 /** How hard another body bends the desired heading. */
 const AVOID_BEND = 1.15;
 /** Below this range to its own waypoint a bot commits to a direct approach. */
@@ -55,9 +55,7 @@ const AVOID_MIN_RANGE = 1.2;
 const STUCK_WINDOW = 0.75;
 /** Metres of travel below which a travelling body counts as wedged. */
 const STUCK_TRAVEL = 0.3;
-/** Arena clamp, kept in one place so separation cannot push a body outside. */
-const ARENA_X = 17.4;
-const ARENA_Z = 17.6;
+/** Arena clamp — one source (`BOUNDS_CLAMP`), shared with player physics. */
 
 export interface BotParams {
   /** seconds between first sighting and the first shot */
@@ -95,7 +93,7 @@ export const DIFFICULTY: Record<BotDifficulty, BotParams> = {
     crouchHp: 0,
     burst: 3,
     viewFov: 95,
-    hearing: 12,
+    hearing: 14,
     hearingErr: 0.34,
     recoilComp: 0.25,
     discipline: 0.12,
@@ -110,7 +108,7 @@ export const DIFFICULTY: Record<BotDifficulty, BotParams> = {
     crouchHp: 45,
     burst: 5,
     viewFov: 105,
-    hearing: 18,
+    hearing: 21,
     hearingErr: 0.24,
     recoilComp: 0.5,
     discipline: 0.4,
@@ -125,7 +123,7 @@ export const DIFFICULTY: Record<BotDifficulty, BotParams> = {
     crouchHp: 55,
     burst: 7,
     viewFov: 115,
-    hearing: 24,
+    hearing: 28,
     hearingErr: 0.16,
     recoilComp: 0.7,
     discipline: 0.66,
@@ -140,7 +138,7 @@ export const DIFFICULTY: Record<BotDifficulty, BotParams> = {
     crouchHp: 65,
     burst: 9,
     viewFov: 125,
-    hearing: 30,
+    hearing: 35,
     hearingErr: 0.1,
     recoilComp: 0.85,
     discipline: 0.86,
@@ -148,8 +146,16 @@ export const DIFFICULTY: Record<BotDifficulty, BotParams> = {
   },
 };
 
-const CT_NAMES = ['Sable', 'Viper', 'Kilo', 'Rook', 'Talon', 'Ironside', 'Cobalt', 'Havoc'];
-const T_NAMES = ['Kestrel', 'Ravine', 'Nomad', 'Dagger', 'Ember', 'Husk', 'Marrow', 'Scorch'];
+/* 12 callsigns per side: a full 19-bot lobby (10 CT / 9 T) must never repeat a
+   name, because the killfeed and both scoreboards identify operators by name. */
+const CT_NAMES = [
+  'Sable', 'Viper', 'Kilo', 'Rook', 'Talon', 'Ironside', 'Cobalt', 'Havoc',
+  'Bishop', 'Mako', 'Onyx', 'Ranger',
+];
+const T_NAMES = [
+  'Kestrel', 'Ravine', 'Nomad', 'Dagger', 'Ember', 'Husk', 'Marrow', 'Scorch',
+  'Vandal', 'Cinder', 'Rogue', 'Slate',
+];
 
 export interface Bot {
   id: number;
@@ -219,6 +225,13 @@ export interface Bot {
    */
   deathFromX: number;
   deathFromZ: number;
+  /**
+   * HE launch impulse (m/s) — set when a frag kills this bot, read once by the
+   * renderer when it seeds the ragdoll. Zero for every other cause of death.
+   */
+  deathKickX: number;
+  deathKickY: number;
+  deathKickZ: number;
   strafeDir: number;
   strafeT: number;
   crouchWanted: boolean;
@@ -447,6 +460,9 @@ export function createBot(
     headshotDeath: false,
     deathFromX: x,
     deathFromZ: z - 1,
+    deathKickX: 0,
+    deathKickY: 0,
+    deathKickZ: 0,
     strafeDir: Math.random() < 0.5 ? -1 : 1,
     strafeT: 0.6 + Math.random() * 0.8,
     crouchWanted: false,
@@ -974,8 +990,8 @@ export class BotController {
         const a = bots[i];
         if (!a.alive) continue;
         resolveCircle(a.pos, a.vel, BOT_RADIUS, a.height, this.solidsRef);
-        a.pos.x = Math.max(-ARENA_X, Math.min(ARENA_X, a.pos.x));
-        a.pos.z = Math.max(-ARENA_Z, Math.min(ARENA_Z, a.pos.z));
+        a.pos.x = Math.max(-BOUNDS_CLAMP.x, Math.min(BOUNDS_CLAMP.x, a.pos.x));
+        a.pos.z = Math.max(-BOUNDS_CLAMP.z, Math.min(BOUNDS_CLAMP.z, a.pos.z));
       }
     }
   }
@@ -1054,8 +1070,8 @@ export class BotController {
           );
           void specBlind;
         }
-        bot.pos.x = Math.max(-ARENA_X, Math.min(ARENA_X, bot.pos.x));
-        bot.pos.z = Math.max(-ARENA_Z, Math.min(ARENA_Z, bot.pos.z));
+        bot.pos.x = Math.max(-BOUNDS_CLAMP.x, Math.min(BOUNDS_CLAMP.x, bot.pos.x));
+        bot.pos.z = Math.max(-BOUNDS_CLAMP.z, Math.min(BOUNDS_CLAMP.z, bot.pos.z));
         bot.pos.y = Math.max(0, Math.min(CEILING_Y - bot.height, bot.pos.y));
         continue;
       }
@@ -1545,8 +1561,8 @@ export class BotController {
       }
 
       /* keep inside the arena */
-      bot.pos.x = Math.max(-ARENA_X, Math.min(ARENA_X, bot.pos.x));
-      bot.pos.z = Math.max(-ARENA_Z, Math.min(ARENA_Z, bot.pos.z));
+      bot.pos.x = Math.max(-BOUNDS_CLAMP.x, Math.min(BOUNDS_CLAMP.x, bot.pos.x));
+      bot.pos.z = Math.max(-BOUNDS_CLAMP.z, Math.min(BOUNDS_CLAMP.z, bot.pos.z));
       bot.pos.y = Math.max(0, Math.min(CEILING_Y - bot.height, bot.pos.y));
     }
 

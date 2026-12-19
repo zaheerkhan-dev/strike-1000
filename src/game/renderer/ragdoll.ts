@@ -168,6 +168,9 @@ export class Ragdoll {
   private accum = 0;
   private still = 0;
   private age = 0;
+  /** Age at which the solver force-freezes. Extended by `wake()` so a body
+   *  that gets hit by a late blast still has time to play out the new motion. */
+  private maxAge = MAX_SIM_AGE;
   settled = false;
   ready = false;
 
@@ -261,6 +264,7 @@ export class Ragdoll {
     this.accum = 0;
     this.still = 0;
     this.age = 0;
+    this.maxAge = MAX_SIM_AGE;
     this.settled = false;
     this.ready = true;
   }
@@ -279,6 +283,54 @@ export class Ragdoll {
       this.oy[i] -= vy * STEP;
       this.oz[i] -= vz * STEP;
     }
+  }
+
+  /**
+   * Re-arm a body that has already settled. A second explosion must be able to
+   * throw a corpse that has been lying still for ten seconds, and `advance()`
+   * early-outs on `settled` — so the impulse has to un-freeze the solver and
+   * buy it enough remaining age to play the new motion out.
+   */
+  wake(extra = 2.0): void {
+    if (!this.ready) return;
+    this.settled = false;
+    this.still = 0;
+    this.maxAge = Math.max(this.maxAge, this.age + extra);
+  }
+
+  /**
+   * Radial shockwave (HE frag). Every particle inside `radius` is pushed away
+   * from the blast centre with a squared falloff, plus a floor on the upward
+   * component: a grenade at your feet lifts the body off the ground instead of
+   * driving it down through the floor. The gradient across the body (near side
+   * faster than far side) is what makes it tumble rather than slide like a
+   * plank. Returns the number of particles touched.
+   */
+  blast(cx: number, cy: number, cz: number, radius: number, power: number): number {
+    if (!this.ready || radius <= 0 || power <= 0) return 0;
+    const r2 = radius * radius;
+    let touched = 0;
+    for (let i = 0; i < RG_COUNT; i++) {
+      const dx = this.x[i] - cx;
+      const dy = this.y[i] - cy;
+      const dz = this.z[i] - cz;
+      const d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 >= r2) continue;
+      const d = Math.sqrt(d2);
+      const fall = 1 - d / radius;
+      const inv = d > 1e-3 ? 1 / d : 0;
+      const nx = dx * inv;
+      const ny = Math.max(0.32, dy * inv);
+      const nz = dz * inv;
+      const l = Math.hypot(nx, ny, nz) || 1;
+      const k = (power * fall * fall) / l;
+      this.ox[i] -= nx * k * STEP;
+      this.oy[i] -= ny * k * STEP;
+      this.oz[i] -= nz * k * STEP;
+      touched++;
+    }
+    if (touched > 0) this.wake(2.4);
+    return touched;
   }
 
   /** Read approximate world velocity (m/s) of a particle — used by dropped rifle release. */
@@ -385,7 +437,7 @@ export class Ragdoll {
     } else {
       this.still = 0;
     }
-    if (this.age >= MAX_SIM_AGE) {
+    if (this.age >= this.maxAge) {
       this.freeze();
     }
   }
@@ -549,8 +601,14 @@ export class Ragdoll {
           this.ox[i] = this.x[i];
           this.oz[i] = this.z[i];
         } else {
-          this.ox[i] = this.x[i] - vx * floorSlide;
-          this.oz[i] = this.z[i] - vz * floorSlide;
+          /* Friction is per-substep (120 Hz), so the flat 0.89 that lets limbs
+             unfold also killed an 11 m/s slide in a tenth of a second. Blend
+             toward a low-drag skid while the particle is actually travelling,
+             so a body thrown by a frag slides across the floor and stops. */
+          const fast = Math.max(0, Math.min(1, (hSpd - 0.02) / 0.05));
+          const slide = floorSlide + (0.985 - floorSlide) * fast;
+          this.ox[i] = this.x[i] - vx * slide;
+          this.oz[i] = this.z[i] - vz * slide;
         }
       }
 

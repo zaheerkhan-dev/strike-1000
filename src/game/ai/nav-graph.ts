@@ -7,8 +7,9 @@
  * straight walk from the caller's position so bots next to a brick barrier or
  * pillar never pick a node on the opposite side of the wall.
  */
-import { BOT_EYE_CROUCH, BOT_RADIUS } from '../constants';
+import { BOT_EYE, BOT_EYE_CROUCH, BOT_RADIUS } from '../constants';
 import { SOLIDS, WAYPOINTS } from '../map/map-1000';
+import { segmentBlocked, segmentHitsBox } from '../map/map-geometry';
 import type { Waypoint } from '../types';
 
 const N = WAYPOINTS.length;
@@ -61,70 +62,17 @@ const dist = (a: Waypoint, b: Waypoint): number => Math.hypot(a.x - b.x, a.z - b
 /* ------------------------------------------------------- edge validation */
 
 /**
- * Clearance an edge needs from geometry to count as walkable.
+ * Clearance an edge needs from geometry to count as walkable: 0.85 × bot
+ * radius. Tight enough to thread a 1.6 m cover gap, wide enough that a bot
+ * never clips a corner while following the line.
  */
-const EDGE_CLEARANCE = BOT_RADIUS * 0.65;
+const EDGE_CLEARANCE = BOT_RADIUS * 0.85;
 
 /**
  * Ignore a short cap on each end before testing so nodes placed cleanly near
  * cover are still reachable without rejecting grazing approach lines.
  */
 const EDGE_ENDPOINT_TRIM = 0.28;
-
-/** Solids shorter than this are curbs; a walking body is not blocked by them. */
-const BLOCKING_HEIGHT = 0.5;
-
-/**
- * 2D Liang–Barsky segment/AABB overlap. Returns true when the segment enters
- * the box.
- */
-function segmentHitsBox(
-  x1: number,
-  z1: number,
-  x2: number,
-  z2: number,
-  minX: number,
-  maxX: number,
-  minZ: number,
-  maxZ: number,
-): boolean {
-  const dx = x2 - x1;
-  const dz = z2 - z1;
-  let t0 = 0;
-  let t1 = 1;
-
-  if (Math.abs(dx) < 1e-9) {
-    if (x1 < minX || x1 > maxX) return false;
-  } else {
-    let a = (minX - x1) / dx;
-    let b = (maxX - x1) / dx;
-    if (a > b) {
-      const t = a;
-      a = b;
-      b = t;
-    }
-    if (a > t0) t0 = a;
-    if (b < t1) t1 = b;
-    if (t0 > t1) return false;
-  }
-
-  if (Math.abs(dz) < 1e-9) {
-    if (z1 < minZ || z1 > maxZ) return false;
-  } else {
-    let a = (minZ - z1) / dz;
-    let b = (maxZ - z1) / dz;
-    if (a > b) {
-      const t = a;
-      a = b;
-      b = t;
-    }
-    if (a > t0) t0 = a;
-    if (b < t1) t1 = b;
-    if (t0 > t1) return false;
-  }
-
-  return true;
-}
 
 /** True when walking the straight line between two points would cross a solid. */
 export function edgeBlocked(
@@ -134,38 +82,7 @@ export function edgeBlocked(
   bz: number,
   clearance = EDGE_CLEARANCE,
 ): boolean {
-  const dx = bx - ax;
-  const dz = bz - az;
-  const len = Math.hypot(dx, dz);
-  if (len < 1e-6) return false;
-
-  const trim = Math.min(EDGE_ENDPOINT_TRIM, len * 0.45);
-  const ux = dx / len;
-  const uz = dz / len;
-  const x1 = ax + ux * trim;
-  const z1 = az + uz * trim;
-  const x2 = bx - ux * trim;
-  const z2 = bz - uz * trim;
-
-  for (let i = 0; i < SOLIDS.length; i++) {
-    const s = SOLIDS[i];
-    if (s.maxY - s.minY <= BLOCKING_HEIGHT) continue;
-    if (
-      segmentHitsBox(
-        x1,
-        z1,
-        x2,
-        z2,
-        s.minX - clearance,
-        s.maxX + clearance,
-        s.minZ - clearance,
-        s.maxZ + clearance,
-      )
-    ) {
-      return true;
-    }
-  }
-  return false;
+  return segmentBlocked(SOLIDS, ax, az, bx, bz, clearance, EDGE_ENDPOINT_TRIM);
 }
 
 /** True when a straight walk between two points is unobstructed. */
@@ -173,11 +90,15 @@ export function lineWalkable(ax: number, az: number, bx: number, bz: number): bo
   return !edgeBlocked(ax, az, bx, bz, BOT_RADIUS * 0.6);
 }
 
-/** True when a solid of at least crouch eye height stands between (ax, az) and (bx, bz). */
+/**
+ * True when a *low* solid — brick cover, never a full-height pillar — stands
+ * between (ax, az) and (bx, bz) at crouch eye height. Full-height solids are
+ * blockers, not cover: a bot that hugs one is simply exposed from the side.
+ */
 export function isShieldedAtCrouch(ax: number, az: number, bx: number, bz: number): boolean {
   for (let i = 0; i < SOLIDS.length; i++) {
     const s = SOLIDS[i];
-    if (s.maxY < BOT_EYE_CROUCH) continue;
+    if (s.maxY < BOT_EYE_CROUCH || s.maxY >= BOT_EYE) continue;
     if (segmentHitsBox(ax, az, bx, bz, s.minX, s.maxX, s.minZ, s.maxZ)) {
       return true;
     }
@@ -211,8 +132,8 @@ export function nearestNode(x: number, z: number): number {
 
 /**
  * Choose the best tactical cover node relative to the bot's position and a
- * threat position. Strongly prefers nodes shielded at crouch height by a solid
- * (typically a 1.20 m brick wall) and close enough to reach quickly.
+ * threat position. Strongly prefers nodes shielded at crouch height by low
+ * brick cover and close enough to reach quickly.
  */
 export function bestCoverNode(
   x: number,
@@ -232,7 +153,7 @@ export function bestCoverNode(
       const shielded = isShieldedAtCrouch(wp.x, wp.z, threatX, threatZ);
       const dThreat = Math.hypot(wp.x - threatX, wp.z - threatZ);
       if (shielded) score -= 9.5;
-      if (dThreat < 3.5) score += 6.0;
+      if (dThreat < 4.2) score += 6.0;
     }
     if (score < bestScore) {
       bestScore = score;
@@ -293,12 +214,22 @@ export function findPath(start: number, goal: number, out: number[]): boolean {
   return false;
 }
 
+/* Scratch for the filtered pick — zero allocation after warm-up. */
+const pickScratch = new Int32Array(N);
+
+/**
+ * Uniformly random node. With a filter this collects the matching set first
+ * instead of rejection-sampling, so a narrow filter (cover / alcove nodes)
+ * still resolves in one pass on a 75-node graph.
+ */
 export function randomNode(filter?: (w: Waypoint) => boolean): number {
-  for (let attempt = 0; attempt < 40; attempt++) {
-    const i = Math.floor(Math.random() * N);
-    if (!filter || filter(WAYPOINTS[i])) return i;
+  if (!filter) return Math.floor(Math.random() * N);
+  let n = 0;
+  for (let i = 0; i < N; i++) {
+    if (filter(WAYPOINTS[i])) pickScratch[n++] = i;
   }
-  return Math.floor(Math.random() * N);
+  if (n === 0) return Math.floor(Math.random() * N);
+  return pickScratch[Math.floor(Math.random() * n)];
 }
 
 /* scratch for the connectivity guard */

@@ -10,6 +10,8 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
+import { MAX_COMBATANTS } from '../game/constants';
+import { ARENA, BRICK_SOLIDS, MAP_META, TORCHES } from '../game/map/map-1000';
 import type { BotDifficulty, MatchMode, MatchSettings, WeaponId } from '../game/types';
 import { WEAPONS } from '../game/weapons/weapon-specs';
 import { SKINS, SKIN_ORDER } from '../game/renderer/skins';
@@ -168,11 +170,11 @@ export function SettingsPanel({
             ]}
           />
         </Row>
-        <Row label="Bot Count" hint="1 – 12 combatants split across teams">
+        <Row label="Bot Count" hint="1 – 19 bots · 20 combatants total">
           <Stepper
             value={settings.botCount}
             min={1}
-            max={12}
+            max={MAX_COMBATANTS - 1}
             onChange={(v) => set('botCount', v)}
           />
         </Row>
@@ -392,7 +394,7 @@ export function SettingsPanel({
 /* ---------------------------------------------------------------- lobby */
 const CONTROLS: [string, string][] = [
   ['WASD', 'Move · counter-strafe to stop'],
-  ['CTRL / C', 'Crouch below 1.20 m brick'],
+  ['CTRL / C', `Crouch below ${MAP_META.brickHeight.toFixed(2)} m brick`],
   ['SPACE', 'Jump (hard ceiling clamp)'],
   ['SHIFT', 'Walk — silent, tighter'],
   ['LMB / RMB', 'Fire / precision zoom'],
@@ -408,7 +410,7 @@ const TOUCH_CONTROLS: [string, string][] = [
   ['DRAG', 'Aim / look around'],
   ['FIRE', 'Hold for auto · tap for semi'],
   ['ZOOM', 'Tap to scope (AWP cycles 4× → 9×)'],
-  ['CROUCH', 'Toggle — duck below 1.20 m brick'],
+  ['CROUCH', `Toggle — duck below ${MAP_META.brickHeight.toFixed(2)} m brick`],
   ['JUMP', 'Ceiling-clamped hop'],
   ['RELOAD', 'Magazine change'],
   ['1–5 SLOTS', 'Weapon select'],
@@ -445,16 +447,18 @@ export function Lobby({
               STRIKE<span className="text-[var(--orunk-accent)]">1000</span>
             </h1>
             <p className="mt-1 max-w-xl text-[12px] leading-relaxed text-[var(--orunk-muted)]">
-              Subterranean combat arena <span className="text-[var(--orunk-fg)]">fy_$1000$</span> —
-              36 m cruciform vault, 3.2 m stone slab ceiling, 4 massive ashlar pillars, six torch-lit
-              corridors and 1.20 m red-brick crouch cover.
+              Subterranean combat arena <span className="text-[var(--orunk-fg)]">fy_$1000$</span> —{' '}
+              {MAP_META.width.toFixed(1)} × {MAP_META.depth.toFixed(1)} m cruciform vault,{' '}
+              {MAP_META.ceiling.toFixed(2)} m stone slab ceiling, 4 core pillars + 2 flank piers,{' '}
+              {TORCHES.length} torch-lit corridors and {MAP_META.brickHeight.toFixed(2)} m red-brick
+              crouch cover.
             </p>
           </div>
           <div className="flex flex-col items-start gap-2 sm:items-end">
             <div className="flex flex-wrap gap-2">
               {[
-                { icon: <MapIcon size={12} />, text: 'BP-01' },
-                { icon: <Flame size={12} />, text: '16 TORCHES' },
+                { icon: <MapIcon size={12} />, text: MAP_META.sheet },
+                { icon: <Flame size={12} />, text: `${TORCHES.length} TORCHES` },
                 { icon: <Gauge size={12} />, text: '60 Hz FIXED' },
                 { icon: <Crosshair size={12} />, text: '5 WEAPONS' },
               ].map((c) => (
@@ -490,10 +494,10 @@ export function Lobby({
               </div>
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                 {[
-                  ['FOOTPRINT', '36 × 36.4 m'],
-                  ['CEILING', '3.20 m'],
+                  ['FOOTPRINT', `${MAP_META.width.toFixed(1)} × ${MAP_META.depth.toFixed(1)} m`],
+                  ['CEILING', `${MAP_META.ceiling.toFixed(2)} m`],
                   ['PILLARS', '4 + 2 flank'],
-                  ['BRICK COVER', '4 × 1.20 m'],
+                  ['BRICK COVER', `${BRICK_SOLIDS.length} × ${MAP_META.brickHeight.toFixed(2)} m`],
                 ].map(([k, v]) => (
                   <div key={k} className="border border-[var(--orunk-border)] bg-[rgba(0,0,0,0.25)] p-2">
                     <div className="hud-caption">{k}</div>
@@ -502,11 +506,13 @@ export function Lobby({
                 ))}
               </div>
               <p className="mt-3 text-[11px] leading-relaxed text-[var(--orunk-muted)]">
-                CT spawns north, T spawns south, both behind recessed bays with floor weapon rows.
-                The central 2×2 ashlar block forms a 2.4 m cross-corridor; flank pillars guard the
-                west and east sniper alcoves holding the AWP spawns. Crouch behind brick to break
-                line of sight — standing eye height 1.68 m clears the 1.20 m wall, crouching at 1.04 m
-                does not.
+                CT spawns north, T spawns south, {MAX_COMBATANTS} slots per side. The central 2×2
+                ashlar block frames a{' '}
+                {((ARENA.coreHalf - ARENA.corePillar) * 2).toFixed(1)} m cross-corridor; flank piers
+                guard the west and east sniper alcoves holding the AWP spawns, and every cross-pass
+                wing carries a six-weapon armoury rack. Crouch behind brick to break line of sight —
+                standing eye height 1.68 m clears the {MAP_META.brickHeight.toFixed(2)} m wall,
+                crouching at 1.04 m does not.
               </p>
             </div>
 
@@ -590,7 +596,8 @@ export function Lobby({
 
         <div className="mt-6 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--orunk-border)] pt-3">
           <span className="hud-caption">
-            SHEET BP-01 · 36.0 × 36.4 m · CEILING 3.20 m SECTION A-A
+            SHEET {MAP_META.sheet} · {MAP_META.width.toFixed(1)} × {MAP_META.depth.toFixed(1)} m ·
+            CEILING {MAP_META.ceiling.toFixed(2)} m SECTION A-A
           </span>
           <span className="hud-caption">
             PROCEDURAL GEOMETRY · PROCEDURAL TEXTURES · PROCEDURAL AUDIO

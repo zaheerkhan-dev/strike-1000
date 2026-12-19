@@ -5,6 +5,7 @@ import type { GrenadeKind, HudSnapshot } from '../game/types';
 import { Radar } from './Radar';
 import { WEAPONS } from '../game/weapons/weapon-specs';
 import { TOUCH_TAP_SLOP } from '../game/constants';
+import { MAP_META } from '../game/map/map-1000';
 
 const WEAPON_KEYS = [1, 2, 3, 4, 5] as const;
 
@@ -120,7 +121,9 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
     >
       {!compact && (
         <div className="mb-1 flex items-center justify-between px-0.5">
-          <span className="hud-caption">BP-01 / $1000$</span>
+          <span className="hud-caption">
+            {MAP_META.sheet} / {MAP_META.name}
+          </span>
           <span className="hud-caption text-[var(--orunk-accent)]">LIVE</span>
         </div>
       )}
@@ -132,7 +135,7 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
       </div>
       {compact && (
         <div className="mt-1 flex items-center justify-between px-0.5">
-          <span className="hud-caption text-[8px]">BP-01</span>
+          <span className="hud-caption text-[8px]">{MAP_META.sheet}</span>
           <span className="hud-caption text-[8px] text-[var(--orunk-accent)]">K/D</span>
         </div>
       )}
@@ -449,7 +452,10 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
 
       {/* --------------------------------------------------------- crosshair */}
       {!sniperScoped && snap.alive && (
-        <div className="absolute left-1/2 top-1/2 h-0 w-0">
+        <div
+          className="absolute left-1/2 top-1/2 h-0 w-0"
+          style={snap.muzzleBlocked ? { opacity: 0.3 } : undefined}
+        >
           <div className="crosshair-line" style={{ width: 2, height: 9, left: -1, top: -gap - 9 }} />
           <div className="crosshair-line" style={{ width: 2, height: 9, left: -1, top: gap }} />
           <div className="crosshair-line" style={{ width: 9, height: 2, top: -1, left: -gap - 9 }} />
@@ -458,6 +464,13 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
             className="absolute rounded-full bg-[rgba(255,244,226,0.85)]"
             style={{ width: 2, height: 2, left: -1, top: -1 }}
           />
+        </div>
+      )}
+
+      {/* barrel buried in a wall — weapon lowered, trigger dead */}
+      {snap.muzzleBlocked && snap.alive && (
+        <div className="absolute left-1/2 top-[calc(50%+30px)] -translate-x-1/2 whitespace-nowrap">
+          <span className="hud-caption text-[var(--orunk-accent)]">MUZZLE BLOCKED</span>
         </div>
       )}
 
@@ -645,7 +658,7 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
           >
             <div className="mb-3 flex items-center justify-between border-b border-[var(--orunk-border)] pb-2">
               <span className="font-heading text-base tracking-[0.2em] text-[var(--orunk-fg)] sm:text-lg">
-                $1000$ — SCOREBOARD
+                {MAP_META.name} — SCOREBOARD
               </span>
               <span className="hud-caption">
                 {isFfa
@@ -666,9 +679,9 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
                 </tr>
               </thead>
               <tbody className="font-mono-t">
-                {snap.scoreboard.map((r) => (
+                {snap.scoreboard.map((r, i) => (
                   <tr
-                    key={r.name}
+                    key={`${r.name}-${i}`}
                     className="border-t border-[rgba(255,255,255,0.05)]"
                     style={{
                       background: r.isPlayer ? 'rgba(249,115,22,0.10)' : 'transparent',

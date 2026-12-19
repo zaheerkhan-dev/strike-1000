@@ -10,6 +10,7 @@ import {
   AIM_STRENGTH_MEDIUM,
   BASE_FOV,
   CEILING_Y,
+  EYE_STAND,
   FIXED_DT,
   FLASH_BOT_MAX_DURATION,
   FLASH_FULL_DURATION,
@@ -19,20 +20,25 @@ import {
   GRENADE_START_COUNT,
   GRENADE_THROW_SPEED_OVER,
   GRENADE_THROW_SPEED_UNDER,
+  H_STAND,
   HE_BLAST_RADIUS,
   HE_BRAZIER_BLAST_RADIUS,
   HE_INNER_RADIUS,
   HE_MAX_DAMAGE,
+  HE_PICKUP_BLAST_RADIUS,
   HE_WALL_BLAST_RADIUS,
   LOOK_UNIT,
+  MAX_COMBATANTS,
   MAX_DT,
   MAX_STEPS,
   PITCH_LIMIT,
   RESPAWN_TIME,
   SPRINT_AID_MULT,
   TOUCH_ACCEL_REF,
+  WEAPON_PICKUP_RADIUS,
 } from '../constants';
 import { SOLIDS, STONE_SOLIDS, BRICK_SOLIDS, CT_SPAWNS, T_SPAWNS, PICKUPS } from '../map/map-1000';
+import { assertMapValid } from '../map/map-validate';
 import type {
   DamageArc,
   GrenadeInventory,
@@ -97,6 +103,15 @@ const ROUND_BREAK = 3.2;
 const ASSIST_WINDOW = 5;
 /** Damage-credit key for the local player; bots are keyed by their own id. */
 const PLAYER_REF = -1;
+/** A wall closer than this along the aim line buries the barrel: the weapon is
+ *  lowered and the trigger is dead until you back off or turn away. */
+const MUZZLE_BLOCK_DIST = 0.5;
+/** Probe points across the first-person weapon's front face (right, up), metres. */
+const WALL_PROBE_X = [0.0, 0.12, 0.24, 0.12];
+const WALL_PROBE_Y = [0.0, -0.06, -0.14, -0.24];
+/** How far ahead the wall probe looks — past the rifle's 1.3 m reach plus the
+ *  viewmodel's lead-in band, so the gun starts lifting before the tip is buried. */
+const WALL_PROBE_RANGE = 2.6;
 
 export interface EngineOptions {
   canvas: HTMLCanvasElement;
@@ -128,9 +143,9 @@ export class GameEngine {
   private onMatchOver: (winner: string) => void;
 
   /* player */
-  private body: PlayerBody = createBody(0, -16.2);
+  private body: PlayerBody = createBody(CT_SPAWNS[0].x, CT_SPAWNS[0].z);
   private prevPos = { x: 0, y: 0, z: 0 };
-  private prevEye = 1.68;
+  private prevEye = EYE_STAND;
   private baseYaw = Math.PI;
   private basePitch = 0;
   private recoilPitch = 0;
@@ -253,6 +268,11 @@ export class GameEngine {
   private round = 1;
   private roundTime = ROUND_SECONDS;
   private roundState: 'LIVE' | 'ROUND_OVER' | 'MATCH_OVER' = 'LIVE';
+  /** True only while a round is actually being played — combat, scoring and
+   *  physics props all freeze once the round is decided. */
+  private get combatLive(): boolean {
+    return this.roundState === 'LIVE';
+  }
   private roundOverT = 0;
   private roundBanner = '';
   private matchOver = false;
@@ -306,6 +326,7 @@ export class GameEngine {
     swayY: 0,
     scoped: false,
     reloading: false,
+    wallDist: 99,
   };
   private botPoseScratch: BotPose = {
     x: 0,
@@ -329,6 +350,9 @@ export class GameEngine {
     deathFromX: 0,
     deathFromZ: 0,
     deathHeadshot: false,
+    deathKickX: 0,
+    deathKickY: 0,
+    deathKickZ: 0,
     firing: 0,
     skipDetail: false,
   };
@@ -349,6 +373,8 @@ export class GameEngine {
   constructor(opts: EngineOptions) {
     this.canvas = opts.canvas;
     this.settings = opts.settings;
+    // Fail loudly on a broken floorplan instead of shipping an unplayable arena.
+    assertMapValid();
     this.onPause = opts.onPause;
     this.onMatchOver = opts.onMatchOver;
     this.touchMode = opts.settings.touchControls;
@@ -382,7 +408,7 @@ export class GameEngine {
     this.camera.rotation.order = 'YXZ';
     this.scene.background = new THREE.Color(0x1a1410);
     // Thin warm haze only — 0.018 swallowed the far half of the arena.
-    this.scene.fog = new THREE.FogExp2(0x2c2118, 0.0062);
+    this.scene.fog = new THREE.FogExp2(0x2c2118, 0.0052);
 
     this.textures = buildTextures(aniso);
     this.envMap = buildArenaEnvMap(this.renderer, 'arena');
@@ -432,8 +458,8 @@ export class GameEngine {
     this.world = {
       solids: SOLIDS,
       playerPos: this.body.pos,
-      playerHeight: 1.75,
-      playerEye: 1.68,
+      playerHeight: H_STAND,
+      playerEye: EYE_STAND,
       playerAlive: true,
       playerTeam: 'CT',
       playerCrouch: false,
@@ -524,8 +550,8 @@ export class GameEngine {
         if ((ffa || b.team !== team) && d < minEnemy) minEnemy = d;
       }
 
-      // Strongly penalize occupied slots (< 1.4 m), otherwise maximize enemy separation.
-      const crowdPenalty = minAny < 1.4 ? -100 : minAny < 2.4 ? -8 : 0;
+      // Strongly penalize occupied slots (< 1.6 m), otherwise maximize enemy separation.
+      const crowdPenalty = minAny < 1.6 ? -100 : minAny < 2.8 ? -8 : 0;
       const score = minEnemy + crowdPenalty + Math.random() * 1.8;
       if (score > bestScore) {
         bestScore = score;
@@ -585,7 +611,10 @@ export class GameEngine {
     this.alive = true;
     this.deathCamT = 0;
     this.respawnIn = 0;
-    this.playerSpawnProtect = fresh ? 0 : 0.85;
+    /* Bots get 0.8 s of spawn protection on every spawn; the player got 0 s on a
+       round start, so for the first 0.8 s of every round they could be shot but
+       could not shoot back. Same window for both sides now. */
+    this.playerSpawnProtect = 0.85;
     this.scoped = 0;
     this.pendingRescope = 0;
     this.boltTimer = 0;
@@ -610,10 +639,11 @@ export class GameEngine {
       m.dispose();
     });
     this.botModels.clear();
+    this.spottedUntil.clear();
     this.bots.reset();
     this.bots.setDifficulty(this.settings.difficulty);
 
-    const total = Math.max(1, Math.min(12, this.settings.botCount));
+    const total = Math.max(1, Math.min(MAX_COMBATANTS - 1, this.settings.botCount));
     const ctCount = Math.ceil(total / 2);
     const tCount = total - ctCount;
     const ffa = this.settings.mode === 'FFA';
@@ -737,11 +767,17 @@ export class GameEngine {
       }
     }
     if (e.button === 2) {
-      this.zoomHeld = false;
       if (this.activeGrenade && this.grenadePriming && this.grenadePrimeMode === 'under') {
+        this.zoomHeld = false;
         this.releaseGrenadeThrow();
       } else if (this.weaponId !== 5) {
+        this.zoomHeld = false;
         this.scoped = 0;
+      } else {
+        /* AWP scope is a click-toggle, not a hold: keeping the intent alive after
+           RMB is released is what lets the bolt cycle re-scope. Clearing it here
+           threw `pendingRescope` away and forced a re-click after every shot. */
+        this.zoomHeld = this.scoped > 0;
       }
     }
   };
@@ -897,6 +933,7 @@ export class GameEngine {
 
   private startGrenadePrime(mode: 'over' | 'under'): void {
     if (!this.alive || !this.activeGrenade || this.grenadeThrowing || this.grenadePriming) return;
+    if (!this.combatLive) return;
     if (this.grenadeCounts[this.activeGrenade] <= 0) return;
     this.grenadePriming = true;
     this.grenadePrimeMode = mode;
@@ -965,6 +1002,8 @@ export class GameEngine {
     if (brokenWalls > 0) this.sound.stoneBreak(sp.dist, sp.pan);
     const knockedBraziers = this.staticScene.blastBraziers(x, by + 0.35, z, HE_BRAZIER_BLAST_RADIUS);
     if (knockedBraziers > 0) this.sound.brazierDestroy(sp.dist, sp.pan);
+    /* Floor weapons ride the blast as well — rifles skid and tumble away from the frag. */
+    this.staticScene.blastPickups(x, by + 0.35, z, HE_PICKUP_BLAST_RADIUS);
 
     // Camera blast shockwave punch scaled by proximity
     const pDist = Math.hypot(this.body.pos.x - x, this.body.pos.y + 0.9 - by, this.body.pos.z - z);
@@ -1017,10 +1056,36 @@ export class GameEngine {
       if (dmg < 2) continue;
       hitEnemy = true;
       this.damageBot(b, dmg, false, false, 1, 'YOU', 'CT', PLAYER_REF, ownerIsPlayer, x, z, 'HE');
+
+      /* A frag kill throws the body. The impulse rides the same falloff that
+         dealt the damage, so a point-blank blast launches the corpse clear and
+         a fringe blast only staggers it. */
+      if (!b.alive) {
+        const f = Math.max(0, Math.min(1, dmg / HE_MAX_DAMAGE));
+        const speed = 3.2 + f * 5.4;
+        const dx = b.pos.x - x;
+        const dz = b.pos.z - z;
+        const dl = Math.hypot(dx, dz) || 1;
+        b.deathKickX = (dx / dl) * speed;
+        b.deathKickZ = (dz / dl) * speed;
+        b.deathKickY = 1.5 + f * 2.5;
+      }
     }
     if (hitEnemy && ownerIsPlayer) {
       this.hitmarkerT = 0.28;
       this.sound.hit();
+    }
+
+    /* Corpses already on the floor ride the shockwave too — otherwise a body
+       that died to the first frag lies there untouched by the second. Same
+       line-of-sight rule as the damage pass, so a wall still shields a body. */
+    for (let i = 0; i < this.bots.bots.length; i++) {
+      const b = this.bots.bots[i];
+      if (b.alive) continue;
+      const model = this.botModels.get(b.id);
+      if (!model) continue;
+      if (!this.hasBlastLos(x, by + 0.3, z, b.pos.x, 0.45, b.pos.z)) continue;
+      model.blastKick(x, by + 0.3, z, HE_BLAST_RADIUS, 8.2);
     }
   }
 
@@ -1229,15 +1294,50 @@ export class GameEngine {
     this.mouseDy = 0;
   }
 
+  /**
+   * True when the aim line runs into a solid inside the barrel's length — the
+   * rifle is lowered out of the way and the trigger does nothing until the
+   * player backs off or turns away.
+   */
+  private muzzleJammed(): boolean {
+    if (!this.alive) return false;
+    const ox = this.body.pos.x;
+    const oy = this.body.pos.y + this.body.eye;
+    const oz = this.body.pos.z;
+    const yaw = this.baseYaw + this.recoilYaw;
+    const pitch = Math.max(-PITCH_LIMIT, Math.min(PITCH_LIMIT, this.basePitch + this.recoilPitch));
+    const cp = Math.cos(pitch);
+    const hit = raycastSolids(
+      ox,
+      oy,
+      oz,
+      -Math.sin(yaw) * cp,
+      Math.sin(pitch),
+      -Math.cos(yaw) * cp,
+      MUZZLE_BLOCK_DIST,
+      SOLIDS,
+      this.scratchNormal,
+    );
+    return hit.surface === 'solid';
+  }
+
   /* ------------------------------------------------------------- firing */
   private tryFire(): void {
-    if (!this.alive || this.paused) return;
+    if (!this.alive || this.paused || !this.combatLive) return;
     const spec = WEAPONS[this.weaponId];
     if (this.reloadTimer > 0 || this.boltTimer > 0 || this.fireCooldown > 0) return;
     if (this.mag <= 0) {
       this.sound.empty();
       this.fireCooldown = 0.22;
       this.startReload();
+      return;
+    }
+    /* Barrel buried in a wall: the weapon is lowered and the round cannot
+       leave it. Firing used to work regardless, so shots came out of a rifle
+       that was visibly pointing at nothing. */
+    if (this.muzzleJammed()) {
+      this.sound.muzzleBlocked();
+      this.fireCooldown = 0.2;
       return;
     }
 
@@ -1307,6 +1407,24 @@ export class GameEngine {
       bestZone = NO_HIT;
     }
 
+    /* Floor weapons are shootable too: a round that lands on a dropped rifle
+       knocks it skidding instead of passing through it. Clamped by the brazier
+       so a lamp in front still takes the hit. */
+    const pickupHit = this.staticScene.raycastPickup(
+      ox,
+      oy,
+      oz,
+      dx,
+      dy,
+      dz,
+      brazierHit ? brazierHit.t : bestT,
+    );
+    if (pickupHit) {
+      bestT = pickupHit.t;
+      bestBot = null;
+      bestZone = NO_HIT;
+    }
+
     const hx = ox + dx * bestT;
     const hy = oy + dy * bestT;
     const hz = oz + dz * bestT;
@@ -1332,11 +1450,36 @@ export class GameEngine {
       brassPower,
     );
 
-    if (brazierHit) {
-      if (this.staticScene.destroyBrazier(brazierHit.index, dx, dy, dz)) {
+    if (pickupHit) {
+      /* Dropped rifle: real bullet physics — the round shoves it across the
+         floor with off-centre spin instead of punching through it. */
+      this.staticScene.kickPickup(
+        pickupHit.index,
+        dx,
+        dy,
+        dz,
+        spec.damage,
+        pickupHit.x,
+        pickupHit.y,
+        pickupHit.z,
+      );
+      this.effects.spawnImpact(hx, hy, hz, -dx, -dy, -dz, 'metal');
+      const sp = this.spatialOf(hx, hz);
+      this.sound.metalHit(sp.dist, sp.pan);
+    } else if (brazierHit) {
+      if (brazierHit.intact) {
+        if (this.staticScene.destroyBrazier(brazierHit.index, dx, dy, dz)) {
+          this.effects.spawnImpact(hx, hy, hz, -dx, -dy, -dz, 'stone');
+          const sp = this.spatialOf(hx, hz);
+          this.sound.brazierDestroy(sp.dist, sp.pan);
+        }
+      } else {
+        /* Fallen lamp: real bullet physics — the round shoves the bowl / logs
+           across the floor instead of passing through dead debris. */
+        this.staticScene.kickBrazier(brazierHit.index, brazierHit.part, dx, dy, dz, spec.damage);
         this.effects.spawnImpact(hx, hy, hz, -dx, -dy, -dz, 'stone');
         const sp = this.spatialOf(hx, hz);
-        this.sound.brazierDestroy(sp.dist, sp.pan);
+        this.sound.stoneChip(sp.dist, sp.pan);
       }
     } else if (bestBot && bestZone >= 0) {
       const zoneMult =
@@ -1491,15 +1634,22 @@ export class GameEngine {
     weaponLabelOverride?: string,
   ): void {
     if (!this.alive || this.playerSpawnProtect > 0) return;
+    /* A round that is already decided cannot be re-scored: kills landed during
+       the break used to move the scoreboard — and could even end the match. */
+    if (!this.combatLive) return;
     const spec = WEAPONS[weapon];
     const { hpLoss, armorLoss } = computeArmorDamage(amount, this.armor, spec.armorPen, isLeg);
     this.armor = Math.max(0, this.armor - armorLoss);
     const before = this.health;
     this.health -= hpLoss;
-    /* Credit the shooter and log the hit, so a kill finished by someone else
-       still pays out the assist it earned. */
-    this.creditDamage(attackerId, Math.min(hpLoss, before));
-    this.recordHurt(PLAYER_REF, attackerId);
+    /* Your own frag is neither a kill credit nor an assist: crediting it inflated
+       DMG, and logging it wrote YOU into your own hurt list — so a bot that
+       finished you afterwards was handed an assist for your suicide. */
+    const selfInflicted = attackerId === PLAYER_REF;
+    if (!selfInflicted) {
+      this.creditDamage(attackerId, Math.min(hpLoss, before));
+      this.recordHurt(PLAYER_REF, attackerId);
+    }
 
     // Distinct incoming-damage feedback (never flash the offensive crosshair hitmarker!).
     this.hurtFlashT = Math.min(0.42, this.hurtFlashT + (headshot ? 0.34 : 0.24));
@@ -1534,7 +1684,7 @@ export class GameEngine {
       if (killer) killer.kills++;
       this.awardAssists(PLAYER_REF, attackerId);
       this.pushFeed(
-        attackerName,
+        selfInflicted ? 'SUICIDE' : attackerName,
         'YOU',
         weaponLabelOverride ?? spec.short,
         headshot,
@@ -1542,7 +1692,9 @@ export class GameEngine {
         'CT',
       );
       if (this.settings.mode !== 'FFA') {
-        if (attackerTeam === 'T') this.scoreT++;
+        /* A suicide feeds the opposing side — the blast is attributed to CT, so
+           this used to hand your own team the point. */
+        if (selfInflicted || attackerTeam === 'T') this.scoreT++;
         else this.scoreCT++;
       }
       this.checkMatchEnd();
@@ -1564,14 +1716,18 @@ export class GameEngine {
     weaponLabelOverride?: string,
   ): void {
     if (!target.alive || target.spawnProtect > 0) return;
+    if (!this.combatLive) return;
     const spec = WEAPONS[weapon];
     const { hpLoss, armorLoss } = computeArmorDamage(amount, target.armor, spec.armorPen, isLeg);
     target.armor = Math.max(0, target.armor - armorLoss);
     const before = target.health;
     target.health -= hpLoss;
     target.hitFlinch = headshot ? 1.0 : 0.72;
-    this.creditDamage(attackerId, Math.min(hpLoss, before));
-    this.recordHurt(target.id, attackerId);
+    /* A body cannot damage-credit or assist itself. */
+    if (attackerId !== target.id) {
+      this.creditDamage(attackerId, Math.min(hpLoss, before));
+      this.recordHurt(target.id, attackerId);
+    }
     if (attackerIsPlayer) {
       this.vibrate(12);
       this.spottedUntil.set(target.id, Math.max(this.spottedUntil.get(target.id) ?? 0, this.time + 2.0));
@@ -1714,14 +1870,33 @@ export class GameEngine {
       const bdy = ty - oy;
       const bdz = tz - oz;
       const blen = Math.hypot(bdx, bdy, bdz);
+      const bx = blen > 0.2 ? bdx / blen : 0;
+      const by = blen > 0.2 ? bdy / blen : 0;
+      const bz = blen > 0.2 ? bdz / blen : 0;
       const bHit =
-        blen > 0.2
-          ? this.staticScene.raycastBrazier(ox, oy, oz, bdx / blen, bdy / blen, bdz / blen, blen)
-          : null;
-      if (bHit && this.staticScene.destroyBrazier(bHit.index, bdx / blen, bdy / blen, bdz / blen)) {
-        this.effects.spawnImpact(bHit.x, bHit.y, bHit.z, -bdx / blen, -bdy / blen, -bdz / blen, 'stone');
-        const bsp = this.spatialOf(bHit.x, bHit.z);
-        this.sound.brazierDestroy(bsp.dist, bsp.pan);
+        blen > 0.2 ? this.staticScene.raycastBrazier(ox, oy, oz, bx, by, bz, blen) : null;
+      /* Floor rifles in the line of fire are kicked by bot rounds too. */
+      const pHit =
+        blen > 0.2 && !bHit ? this.staticScene.raycastPickup(ox, oy, oz, bx, by, bz, blen) : null;
+      if (bHit) {
+        if (bHit.intact) {
+          if (this.staticScene.destroyBrazier(bHit.index, bx, by, bz)) {
+            this.effects.spawnImpact(bHit.x, bHit.y, bHit.z, -bx, -by, -bz, 'stone');
+            const bsp = this.spatialOf(bHit.x, bHit.z);
+            this.sound.brazierDestroy(bsp.dist, bsp.pan);
+          }
+        } else {
+          /* Fallen lamp: bot rounds kick it too, so it never sits inert. */
+          this.staticScene.kickBrazier(bHit.index, bHit.part, bx, by, bz, spec.damage);
+          this.effects.spawnImpact(bHit.x, bHit.y, bHit.z, -bx, -by, -bz, 'stone');
+          const bsp = this.spatialOf(bHit.x, bHit.z);
+          this.sound.stoneChip(bsp.dist, bsp.pan);
+        }
+      } else if (pHit) {
+        this.staticScene.kickPickup(pHit.index, bx, by, bz, spec.damage, pHit.x, pHit.y, pHit.z);
+        this.effects.spawnImpact(pHit.x, pHit.y, pHit.z, -bx, -by, -bz, 'metal');
+        const psp = this.spatialOf(pHit.x, pHit.z);
+        this.sound.metalHit(psp.dist, psp.pan);
       } else {
         const invL = blen > 0.2 ? 1 / blen : 0;
         const botWall =
@@ -1880,7 +2055,9 @@ export class GameEngine {
     }
     for (const b of this.bots.bots) {
       if (b.alive) continue;
-      if (b.deathT > RESPAWN_TIME) {
+      // Stagger respawns across a second so a 20-body lobby does not all
+      // re-enter the spawn pool on the same tick.
+      if (b.deathT > RESPAWN_TIME + (b.id % 5) * 0.25) {
         const pool =
           this.settings.mode === 'FFA' ? ALL_SPAWNS : b.team === 'CT' ? CT_SPAWNS : T_SPAWNS;
         const s = this.pickSafeSpawn(pool, b.team, b.id);
@@ -1910,6 +2087,9 @@ export class GameEngine {
     b.armor = 100;
     b.alive = true;
     b.deathT = 0;
+    b.deathKickX = 0;
+    b.deathKickY = 0;
+    b.deathKickZ = 0;
     b.crouch = 0;
     b.crouchWanted = false;
     b.mag = WEAPONS[b.weapon].mag;
@@ -1931,6 +2111,22 @@ export class GameEngine {
     b.stuckN = 0;
     b.blindedT = 0;
     b.spawnProtect = spawnProtect;
+    /* A bot killed mid-burst used to respawn still "alerted", with a stale fire
+       delay and a half-spent burst — so it opened the next round already hunting. */
+    b.alerted = 0;
+    b.fireCooldown = 0.35;
+    b.reactionT = 0;
+    b.burstLeft = 3;
+    b.burstPause = 0;
+    b.blindFireT = 0;
+    b.blindPeak = 0;
+    b.aimReady = false;
+    b.holdFire = false;
+    b.aimHigh = false;
+    b.lastShotAt = -99;
+    b.lostT = 0;
+    b.targetChestVisible = true;
+    b.targetIsPlayer = false;
     this.botModels.get(b.id)?.reset();
   }
 
@@ -2212,14 +2408,19 @@ export class GameEngine {
       }
     }
 
-    /* live grenades, spoons, explosions & volumetric smoke simulation */
-    this.grenades.update(dt);
+    /* live grenades, spoons, explosions & volumetric smoke simulation — frozen
+       once the round is decided so a late frag cannot fight for a dead round. */
+    if (this.combatLive) this.grenades.update(dt);
 
     /* pickups — refill ammo OR unlock & equip floor weapons when allWeapons is OFF */
     if (this.alive && this.pickupCooldown <= 0) {
-      for (const p of PICKUPS) {
-        const d = Math.hypot(p.x - this.body.pos.x, p.z - this.body.pos.z);
-        if (d < 0.95) {
+      for (let i = 0; i < PICKUPS.length; i++) {
+        const p = PICKUPS[i];
+        /* Pads are shootable rigid bodies now — read where the rifle actually is. */
+        const px = this.staticScene.pickupX(i);
+        const pz = this.staticScene.pickupZ(i);
+        const d = Math.hypot(px - this.body.pos.x, pz - this.body.pos.z);
+        if (d < WEAPON_PICKUP_RADIUS) {
           const st = this.weapons[p.weapon];
           const full = WEAPONS[p.weapon];
           const newlyUnlocked = !this.canUse(p.weapon);
@@ -2249,7 +2450,15 @@ export class GameEngine {
     w.playerAlive = this.alive;
     w.mode = this.settings.mode;
     w.time = this.time;
-    this.bots.update(dt, w);
+    if (this.combatLive) {
+      this.bots.update(dt, w);
+    } else {
+      /* Round break: the fight is frozen, but downed bodies still finish falling. */
+      for (let i = 0; i < this.bots.bots.length; i++) {
+        const b = this.bots.bots[i];
+        if (!b.alive) b.deathT += dt;
+      }
+    }
 
     this.updateMatch(dt);
 
@@ -2308,6 +2517,44 @@ export class GameEngine {
     this.frustum.setFromProjectionMatrix(this.projScreenMat);
     this.camera.getWorldDirection(this.camFwd);
 
+    /* ---- wall probe for the first-person weapon ---------------------------
+       The viewmodel renders in its own pass on top of the world, so nothing
+       stops a 1.3 m rifle from drawing straight through a wall the camera is
+       standing against. Probe the volume the rifle occupies — the aim line
+       plus three points across the weapon's body — and hand the nearest wall
+       to the viewmodel, which swings the muzzle up around the stock.
+       A ray that starts *inside* a solid is a wall running beside us, not
+       ahead: those returned t = 0 and pinned the weapon at full tuck whenever
+       you walked along a wall on your right. A face pointing straight up or
+       down is a brick top or floor, not a wall, and must not lift the gun. */
+    let wallDist = 99;
+    if (this.alive) {
+      const eyeY = py + eye;
+      const e = this.camera.matrixWorld.elements;
+      for (let i = 0; i < WALL_PROBE_X.length; i++) {
+        const offX = WALL_PROBE_X[i];
+        const hit = raycastSolids(
+          px + e[0] * offX,
+          eyeY + WALL_PROBE_Y[i],
+          pz + e[2] * offX,
+          this.camFwd.x,
+          this.camFwd.y,
+          this.camFwd.z,
+          WALL_PROBE_RANGE,
+          SOLIDS,
+          this.scratchNormal,
+        );
+        if (
+          hit.surface === 'solid' &&
+          hit.t > 0.02 &&
+          hit.t < wallDist &&
+          Math.abs(this.scratchNormal.y) < 0.7
+        ) {
+          wallDist = hit.t;
+        }
+      }
+    }
+
     /* viewmodel (zero-allocation scratch state) */
     if (this.activeGrenade) {
       this.viewmodel.setGrenadeAction(
@@ -2325,6 +2572,7 @@ export class GameEngine {
     vm.swayY = 0;
     vm.scoped = this.scoped > 0;
     vm.reloading = this.reloadTimer > 0;
+    vm.wallDist = wallDist;
     this.viewmodel.update(dt, vm);
 
     /* bot models — interpolated with `alpha` + frustum-culled IK skip (zero allocation) */
@@ -2371,6 +2619,9 @@ export class GameEngine {
       bp.deathFromX = b.deathFromX;
       bp.deathFromZ = b.deathFromZ;
       bp.deathHeadshot = b.headshotDeath;
+      bp.deathKickX = b.deathKickX;
+      bp.deathKickY = b.deathKickY;
+      bp.deathKickZ = b.deathKickZ;
       bp.firing = b.firing;
       bp.skipDetail = skipDetail;
       model.apply(bp);
@@ -2539,7 +2790,10 @@ export class GameEngine {
       this.alpha = this.accumulator / FIXED_DT;
     }
 
-    this.render(dt);
+    /* A paused frame must not age the world: `render` also ticks the physics
+       props (rifles, rubble, sparks), which used to keep sliding behind the
+       pause menu and resume into a scene that had moved without you. */
+    this.render(this.paused ? 0 : dt);
   };
 
   /* --------------------------------------------------------------- api */
@@ -2680,6 +2934,10 @@ export class GameEngine {
     this.viewmodel.setSkin(next.skin);
     this.applyAudioSettings();
     if (needsRebuild) {
+      /* A rebuild restarts the match, so a finished one must not stay latched —
+         `matchOver` blocks resume() and left the new match frozen on its result. */
+      this.matchOver = false;
+      this.winner = '';
       this.scoreCT = 0;
       this.scoreT = 0;
       this.round = 1;
@@ -3050,6 +3308,7 @@ export class GameEngine {
       grenadePickupT: this.grenadePickupT,
       flashedCount: this.flashedCount,
       flashedConfirmT: this.flashedConfirmT,
+      muzzleBlocked: this.muzzleJammed(),
       perf: this.settings.showPerf ? { ...this.perfSnap } : null,
     };
   }

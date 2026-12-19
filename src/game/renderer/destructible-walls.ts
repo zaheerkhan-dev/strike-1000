@@ -13,6 +13,7 @@
  */
 import * as THREE from '../three';
 import { CEILING_Y } from '../constants';
+import { isReachableFloor } from '../map/map-validate';
 import type { AABB, TorchMount, WeaponId } from '../types';
 import type { TextureSet } from './textures';
 import { WALL_DEBRIS_GLB_BASE64 } from '../assets/wall-debris-glb-data';
@@ -148,16 +149,18 @@ function isFaceExposed(
   else if (dir === 2) px = b.maxX + probe;
   else px = b.minX - probe;
 
-  // Reject faces pointing outside the arena perimeter into the void
-  if (Math.abs(px) > 17.5 || Math.abs(pz) > 17.6) return false;
   // Reject hidden butt-joint faces touching an adjacent stone solid
   if (isInsideAnyStone(px, pz, stoneSolids, solidIdx)) return false;
-  return true;
+  // Reject faces pointing at void: only faces fronting reachable floor get veneer,
+  // so the breakaway system never builds cells no bullet can ever reach.
+  return isReachableFloor(px, pz);
 }
 
 function buildRowCuts(): number[] {
   const cuts: number[] = [0];
-  for (let tile = 0; tile < 2; tile++) {
+  // As many courses as the ceiling needs — never a hard-coded tile count.
+  const tiles = Math.ceil(CEILING_Y / TILE_SAND);
+  for (let tile = 0; tile < tiles; tile++) {
     for (let i = 0; i < SEAM_VS.length; i++) {
       const y = (tile + SEAM_VS[i]) * TILE_SAND;
       if (y > 0.10 && y < CEILING_Y - 0.10) cuts.push(y);
@@ -586,22 +589,26 @@ export class DestructibleWallSystem {
    * Mark a tasteful, restrained set of weathered pre-broken brick pockets on the
    * 6 arena pillars & key mid-corridor faces (like Images 1 & 2) without visually
    * cluttering or overwhelming the arena.
+   *
+   * Cell indices are `[row, col]`. A 4.8 m core face splits into 9 columns
+   * (10 on staggered rows), so the core patches are anchored at 1.5× the column
+   * they used on the old 3.6 m face — same composition, same relative spot.
    */
   private markCuratedPreBrokenPatches(): void {
     // Pillars live at the tail of STONE_SOLIDS (indices STONE_SOLIDS.length - 6 .. -1)
     const firstPillar = Math.max(0, this.stoneSolids.length - 6);
     const curated: { solidOffset: number; dir: FaceDir; cells: [number, number][] }[] = [
       // P1 NW pillar — south & east faces (visible immediately from central corridor!)
-      { solidOffset: 0, dir: 0, cells: [[5, 1], [5, 2], [4, 2]] },
-      { solidOffset: 0, dir: 2, cells: [[2, 1], [3, 1]] },
+      { solidOffset: 0, dir: 0, cells: [[5, 2], [5, 3], [4, 3]] },
+      { solidOffset: 0, dir: 2, cells: [[2, 2], [3, 2]] },
       // P2 NE pillar — south & west faces
-      { solidOffset: 1, dir: 0, cells: [[3, 2], [3, 3], [2, 2]] },
-      { solidOffset: 1, dir: 3, cells: [[5, 3], [4, 3]] },
+      { solidOffset: 1, dir: 0, cells: [[3, 3], [3, 4], [2, 3]] },
+      { solidOffset: 1, dir: 3, cells: [[5, 4], [4, 4]] },
       // P3 SW pillar — north face
-      { solidOffset: 2, dir: 1, cells: [[4, 1], [4, 2], [3, 1]] },
+      { solidOffset: 2, dir: 1, cells: [[4, 2], [4, 3], [3, 2]] },
       // P4 SE pillar — north & west faces
-      { solidOffset: 3, dir: 1, cells: [[5, 2], [4, 2]] },
-      { solidOffset: 3, dir: 3, cells: [[2, 2], [2, 3]] },
+      { solidOffset: 3, dir: 1, cells: [[5, 3], [4, 3]] },
+      { solidOffset: 3, dir: 3, cells: [[2, 3], [2, 4]] },
       // P5 West flank & P6 East flank — one subtle weathered scar each
       { solidOffset: 4, dir: 2, cells: [[4, 1], [3, 1], [3, 2]] },
       { solidOffset: 5, dir: 3, cells: [[4, 2], [4, 3], [3, 2]] },

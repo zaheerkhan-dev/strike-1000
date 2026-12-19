@@ -218,6 +218,12 @@ export class SoundEngine {
     this.noiseVoice(0.03, 2600, 4, 0.14, 'bandpass', 1.3);
   }
 
+  /** Dull clack when the muzzle is jammed against a wall. */
+  muzzleBlocked(): void {
+    this.noiseVoice(0.04, 520, 2.2, 0.16, 'bandpass', 0.85);
+    this.tone(190, 120, 0.05, 0.09, 'triangle');
+  }
+
   zoom(): void {
     this.noiseVoice(0.03, 4200, 5, 0.1, 'bandpass', 1.4);
     this.tone(880, 620, 0.04, 0.05, 'sine');
@@ -293,6 +299,15 @@ export class SoundEngine {
     if (gain <= 0.015) return;
     this.noiseVoice(0.055, 2100 + Math.random() * 650, 1.8, 0.14 * gain, 'bandpass', 1.1, pan);
     this.tone(310 + Math.random() * 80, 140, 0.045, 0.08 * gain, 'triangle', 0, pan);
+  }
+
+  /** Bright steel clink when a round strikes a rifle lying on the arena floor. */
+  metalHit(dist: number, pan: number): void {
+    const gain = this.atten(dist, 6.5, 28) * 0.62;
+    if (gain <= 0.015) return;
+    this.tone(1480 + Math.random() * 260, 980, 0.11, 0.11 * gain, 'triangle', 0, pan);
+    this.tone(2340 + Math.random() * 320, 1760, 0.075, 0.07 * gain, 'sine', 0.004, pan);
+    this.noiseVoice(0.045, 3400, 2.6, 0.09 * gain, 'bandpass', 1.3, pan);
   }
 
   /** Heavy sandstone fracture + tumbling broken stone rubble clatter onto arena floor. */

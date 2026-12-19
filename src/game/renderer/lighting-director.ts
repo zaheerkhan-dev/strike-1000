@@ -1,19 +1,21 @@
 /**
  * STRIKE 1000 — Dynamic Nearest-N Lighting Director.
  *
- * Replaces 11 permanent WebGL PointLights (8 arena + 3 blast) with a strictly
- * budgeted real-light slot pool (`profile.arenaPointLights + 1` burst slot):
+ * Replaces permanent WebGL PointLights with a strictly budgeted real-light slot
+ * pool (`profile.arenaPointLights + 1` burst slot):
  *   - Ultra:    6 arena + 1 burst = 7 PointLights
  *   - High:     4 arena + 1 burst = 5 PointLights (-55% PBR PointLight frag ALU)
  *   - Balanced: 4 arena + 1 burst = 5 PointLights
  *   - Turbo:    2 arena + 1 burst = 3 PointLights (-73% PBR PointLight frag ALU)
  *
- * All 8 virtual corridor torch clusters remain physically simulated with exact
- * flicker and brazier-destruction dimming; the top-N nearest/view-relevant
- * clusters smoothly inhabit the real WebGL light slots with hysteresis &
- * cross-fade dimming so local brightness matches 100% with zero light pops.
+ * Every torch mount is its own virtual light, derived from `TORCHES` (never a
+ * literal list), so re-scaling the floorplan can never leave a light behind.
+ * The nearest / most view-relevant virtual lights smoothly inhabit the real
+ * WebGL slots with hysteresis & cross-fade dimming, so local brightness matches
+ * 100% with zero light pops.
  */
 import * as THREE from '../three';
+import { TORCH_Y } from '../constants';
 import type { TorchMount } from '../types';
 import type { PerfProfile } from './perf-config';
 
@@ -34,16 +36,14 @@ interface PhysicalSlot {
   curIntensity: number;
 }
 
-const VIRTUAL_LIGHT_DEFS: readonly { x: number; y: number; z: number; intensity: number }[] = [
-  { x: 0, y: 2.55, z: -2.6, intensity: 25 },
-  { x: 0, y: 2.55, z: 2.6, intensity: 25 },
-  { x: -7.6, y: 2.5, z: 0, intensity: 20 },
-  { x: 7.6, y: 2.5, z: 0, intensity: 20 },
-  { x: -14.2, y: 2.45, z: 0, intensity: 17 },
-  { x: 14.2, y: 2.45, z: 0, intensity: 17 },
-  { x: 0, y: 2.5, z: -13.2, intensity: 20 },
-  { x: 0, y: 2.5, z: 13.2, intensity: 20 },
-];
+/** Base intensity of a full-scale (1.0) sconce. */
+const TORCH_INTENSITY = 24;
+/** How far the light sits out in front of the wall plate, along the sconce normal. */
+const TORCH_LIGHT_OUT = 0.5;
+/** How far the light sits above the wall plate. */
+const TORCH_LIGHT_UP = 0.25;
+/** Point-light falloff radius (m). */
+const LIGHT_DISTANCE = 30;
 
 const BASE_AMBIENT = 0.64;
 const BASE_HEMI = 0.80;
@@ -61,8 +61,8 @@ export class LightingDirector {
   private virtuals: VirtualCorridorLight[] = [];
   private slots: PhysicalSlot[] = [];
   private rankOrder: number[] = [];
-  private wantMask = new Uint8Array(VIRTUAL_LIGHT_DEFS.length);
-  private claimedMask = new Uint8Array(VIRTUAL_LIGHT_DEFS.length);
+  private wantMask: Uint8Array;
+  private claimedMask: Uint8Array;
 
   /* Single shared burst PointLight for HE fireballs & M84 flashbang strobes */
   private burstLight: THREE.PointLight;
@@ -83,20 +83,18 @@ export class LightingDirector {
     this.bounce.position.set(0.15, -1, 0.2);
     this.group.add(this.ambient, this.hemi, this.fill, this.bounce);
 
-    /* Bind each virtual corridor cluster to its nearest destructible wall braziers */
-    for (let i = 0; i < VIRTUAL_LIGHT_DEFS.length; i++) {
-      const d = VIRTUAL_LIGHT_DEFS[i];
-      const scored = torches
-        .map((t, ti) => ({ ti, dist: Math.hypot(t.x - d.x, t.z - d.z) }))
-        .sort((a, b) => a.dist - b.dist);
-      const nearby = scored.filter((s) => s.dist <= 9.2).map((s) => s.ti);
+    /* One virtual light per sconce, floating just off its wall plate */
+    this.wantMask = new Uint8Array(torches.length);
+    this.claimedMask = new Uint8Array(torches.length);
+    for (let i = 0; i < torches.length; i++) {
+      const t = torches[i];
       this.virtuals.push({
-        x: d.x,
-        y: d.y,
-        z: d.z,
-        baseIntensity: d.intensity,
+        x: t.x + Math.sin(t.yaw) * TORCH_LIGHT_OUT,
+        y: TORCH_Y + TORCH_LIGHT_UP,
+        z: t.z + Math.cos(t.yaw) * TORCH_LIGHT_OUT,
+        baseIntensity: TORCH_INTENSITY * t.scale,
         phase: i * 2.3 + ((i * 0.37) % 1),
-        linkedTorches: nearby.length > 0 ? nearby : scored.slice(0, 2).map((s) => s.ti),
+        linkedTorches: [i],
         score: 0,
       });
       this.rankOrder.push(i);
@@ -122,7 +120,7 @@ export class LightingDirector {
     while (this.slots.length < count) {
       const idx = this.slots.length;
       const v = this.virtuals[idx];
-      const light = new THREE.PointLight(0xffc07c, v.baseIntensity, 25, 2);
+      const light = new THREE.PointLight(0xffc07c, v.baseIntensity, LIGHT_DISTANCE, 2);
       light.position.set(v.x, v.y, v.z);
       light.castShadow = false;
       this.group.add(light);
@@ -189,7 +187,7 @@ export class LightingDirector {
     const slotCount = this.slots.length;
     const vCount = this.virtuals.length;
 
-    /* 1. Score all 8 virtual corridor clusters by distance, view-cone & stickiness */
+    /* 1. Score every virtual torch light by distance, view-cone & stickiness */
     this.wantMask.fill(0);
     this.claimedMask.fill(0);
     for (let s = 0; s < slotCount; s++) {
@@ -210,7 +208,7 @@ export class LightingDirector {
       this.rankOrder[i] = i;
     }
 
-    /* Simple in-place insertion sort over 8 elements (zero allocation) */
+    /* In-place insertion sort (zero allocation) */
     for (let i = 1; i < vCount; i++) {
       const key = this.rankOrder[i];
       const keyScore = this.virtuals[key].score;
@@ -226,7 +224,7 @@ export class LightingDirector {
       this.wantMask[this.rankOrder[k]] = 1;
     }
 
-    /* 2. Reassign evicted slots to newly desired virtual clusters */
+    /* 2. Reassign evicted slots to newly desired virtual lights */
     this.claimedMask.fill(0);
     for (let s = 0; s < slotCount; s++) {
       const sl = this.slots[s];

@@ -10,8 +10,10 @@ export const MAX_STEPS = 5;
 export const HUD_HZ = 15;
 
 /* ------------------------------------------------------------ geometry */
-export const CEILING_Y = 3.2;
-export const BRICK_HEIGHT = 1.2;
+export const CEILING_Y = 3.68;
+export const BRICK_HEIGHT = 1.35;
+/** Wall-sconce mount height — 64 % of the ceiling, the same ratio as BP-01. */
+export const TORCH_Y = 2.36;
 
 /* -------------------------------------------------------------- player */
 export const EYE_STAND = 1.68;
@@ -51,17 +53,16 @@ export const BOT_EYE_CROUCH = 1.0;
 export const RESPAWN_TIME = 3.0;
 
 /* ---------------------------------------------------------------- pools */
-export const MAX_TRACERS = 32;
+export const MAX_TRACERS = 48;
 export const MAX_SPARKS = 64;
 export const MAX_DECALS = 48;
-export const MAX_SHELLS = 16;
+export const MAX_SHELLS = 24;
 export const MAX_FLASHES = 8;
 export const TRACER_LIFE = 0.075;
 /** Ejected brass lives this long before the instance is parked off-screen. */
 export const SHELL_LIFE = 1.7;
 
 /* ------------------------------------------------------------- lighting */
-export const POINT_LIGHT_COUNT = 5;
 export const AMBIENT_COLOR = 0x2a2119;
 export const HEMI_SKY = 0x4a3a26;
 export const HEMI_GROUND = 0x171310;
@@ -99,9 +100,15 @@ export const GYRO_SCOPE_SENS_MIN = 0.1;
 export const GYRO_SCOPE_SENS_MAX = 3.0;
 
 /* ------------------------------------------------------------- misc */
-export const MAX_BOTS = 12;
-export const DEFAULT_SCORE_LIMIT = 30;
+/** A full lobby is 20 combatants: the player plus 19 bots. */
+export const MAX_COMBATANTS = 20;
+export const MAX_BOTS = MAX_COMBATANTS - 1;
+export const DEFAULT_SCORE_LIMIT = 50;
 export const DEFAULT_ROUND_LIMIT = 10;
+
+/* ---------------------------------------------------- weapon pickups */
+/** Grab radius around a floor weapon (measured from the rifle's centre). */
+export const WEAPON_PICKUP_RADIUS = 0.95;
 
 /* --------------------------------------------------------- grenades */
 export const GRENADE_START_COUNT = 1;
@@ -118,13 +125,15 @@ export const GRENADE_RADIUS = 0.085;
 export const HE_FUSE_TIME = 2.05;
 export const HE_MAX_DAMAGE = 98;
 export const HE_INNER_RADIUS = 1.25;
-export const HE_BLAST_RADIUS = 6.2;
-export const HE_WALL_BLAST_RADIUS = 3.25;
-export const HE_BRAZIER_BLAST_RADIUS = 3.7;
-export const HE_SMOKE_PART_RADIUS = 5.2;
+export const HE_BLAST_RADIUS = 6.4;
+export const HE_WALL_BLAST_RADIUS = 3.4;
+export const HE_BRAZIER_BLAST_RADIUS = 3.8;
+/** Floor weapons are shoved a little further than lamps — they slide, not tumble. */
+export const HE_PICKUP_BLAST_RADIUS = 4.2;
+export const HE_SMOKE_PART_RADIUS = 5.4;
 
 export const FLASH_FUSE_TIME = 1.45;
-export const FLASH_MAX_RANGE = 16.5;
+export const FLASH_MAX_RANGE = 18.0;
 export const FLASH_FULL_DURATION = 4.2;
 export const FLASH_BOT_MAX_DURATION = 4.2;
 
@@ -133,6 +142,7 @@ export const SMOKE_SETTLE_DELAY = 0.45;
 export const SMOKE_JET_TIME = 1.15;
 export const SMOKE_ACTIVE_TIME = 15.0;
 export const SMOKE_FADE_TIME = 2.4;
-export const SMOKE_RADIUS = 3.45;
-export const SMOKE_HEIGHT = 2.85;
+export const SMOKE_RADIUS = 3.0;
+/** 0.89 × ceiling — no silhouette gap between the cloud crown and the slab. */
+export const SMOKE_HEIGHT = 3.28;
 export const MAX_ACTIVE_SMOKES = 4;

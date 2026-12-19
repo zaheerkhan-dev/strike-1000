@@ -202,7 +202,7 @@ export const DEFAULT_SETTINGS: MatchSettings = {
   difficulty: 'medium',
   botCount: 7,
   mode: 'TDM',
-  scoreLimit: 30,
+  scoreLimit: 50,
   roundLimit: 10,
   allWeapons: true,
   startWeapon: 1,
@@ -327,6 +327,8 @@ export interface HudSnapshot {
   /** Enemy bots flashed by player's latest M84 stun (tactical confirmation). */
   flashedCount: number;
   flashedConfirmT: number;
+  /** true when the barrel is pressed into a wall and the weapon is lowered. */
+  muzzleBlocked: boolean;
   /** Optional live GPU/CPU performance telemetry (populated when `showPerf` is ON). */
   perf: PerfTelemetry | null;
 }

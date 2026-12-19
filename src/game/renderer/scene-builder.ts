@@ -8,13 +8,13 @@
  */
 import * as THREE from '../three';
 import { CEILING_Y } from '../constants';
-import { SOLIDS, TORCHES, PICKUPS, MAP_META } from '../map/map-1000';
+import { BEAM_LINES, SOLIDS, TORCHES, PICKUPS, MAP_META } from '../map/map-1000';
 import type { AABB, WeaponId } from '../types';
 import type { TextureSet } from './textures';
 import { BrazierSystem, type BrazierHit } from './brazier-system';
 import { LightingDirector } from './lighting-director';
 import type { PerfProfile } from './perf-config';
-import { loadWeaponPickupGeometry } from './weapon-models';
+import { PickupSystem, type PickupHit } from './pickup-system';
 import {
   DestructibleWallSystem,
   TILE_BRICK,
@@ -133,6 +133,36 @@ export interface StaticScene {
     maxT: number,
   ) => BrazierHit | null;
   destroyBrazier: (index: number, dx: number, dy: number, dz: number) => boolean;
+  kickBrazier: (
+    index: number,
+    part: 0 | 1,
+    dx: number,
+    dy: number,
+    dz: number,
+    damage: number,
+  ) => boolean;
+  raycastPickup: (
+    ox: number,
+    oy: number,
+    oz: number,
+    dx: number,
+    dy: number,
+    dz: number,
+    maxT: number,
+  ) => PickupHit | null;
+  kickPickup: (
+    index: number,
+    dx: number,
+    dy: number,
+    dz: number,
+    damage: number,
+    hx: number,
+    hy: number,
+    hz: number,
+  ) => boolean;
+  blastPickups: (cx: number, cy: number, cz: number, radius: number) => number;
+  pickupX: (index: number) => number;
+  pickupZ: (index: number) => number;
   damageWall: (
     solidIndex: number,
     hx: number,
@@ -155,38 +185,41 @@ export interface StaticScene {
   drawCalls: number;
 }
 
-/** Structural 3D rusted steel ceiling I-beams (1 merged draw call, aligned with pillars). */
+/**
+ * Structural 3D rusted steel ceiling I-beams (1 merged draw call).
+ * Every beam line comes from `BEAM_LINES` — pillar faces, wall faces and bay
+ * boundaries — so the ceiling rhythm can never drift off the floorplan.
+ * Section sizes scale with `CEILING_Y` so the +15 % headroom keeps its mass.
+ */
 function buildCeilingBeamsGeometry(): THREE.BufferGeometry {
-  const beamZs = [
-    -16.4, -13.8, -11.2, -8.6, -6.2, -4.0, -1.2,
-    1.2, 4.0, 6.2, 8.6, 11.2, 13.8, 16.4,
-  ];
-  const girderXs = [-9.4, -4.0, -1.2, 1.2, 4.0, 9.4];
+  const k = CEILING_Y / 3.2; // BP-01 section × headroom ratio
+  const beamZs = BEAM_LINES.z;
+  const girderXs = BEAM_LINES.x;
   const spanX = MAP_META.width + 0.6;
   const spanZ = MAP_META.depth + 0.6;
   const parts: THREE.BufferGeometry[] = [];
 
   for (let i = 0; i < beamZs.length; i++) {
     const z = beamZs[i];
-    // Vertical steel web tucked flush against ceiling slab (y = 3.088 .. 3.200)
-    const web = boxGeo(spanX, 0.112, 0.056, 1.5);
-    web.translate(0, CEILING_Y - 0.056, z);
+    // Vertical steel web tucked flush against the ceiling slab
+    const web = boxGeo(spanX, 0.112 * k, 0.056 * k, 1.5);
+    web.translate(0, CEILING_Y - 0.056 * k, z);
     parts.push(web);
-    // Lower horizontal flange catching warm torchlight rims (y = 3.075 .. 3.101)
-    const flange = boxGeo(spanX, 0.026, 0.175, 1.5);
-    flange.translate(0, CEILING_Y - 0.112, z);
+    // Lower horizontal flange catching warm torchlight rims
+    const flange = boxGeo(spanX, 0.026 * k, 0.175 * k, 1.5);
+    flange.translate(0, CEILING_Y - 0.112 * k, z);
     parts.push(flange);
   }
 
-  // Primary N-S structural girders connecting the 6 pillar column lines so E-W corridors
-  // also have crisp overhead structural rhythm without creating a busy grid.
+  // Primary N-S structural girders over every pillar / pier / hall-wall line so
+  // the E-W corridors also get an overhead rhythm without a busy grid.
   for (let i = 0; i < girderXs.length; i++) {
     const x = girderXs[i];
-    const web = boxGeo(0.058, 0.104, spanZ, 1.5);
-    web.translate(x, CEILING_Y - 0.052, 0);
+    const web = boxGeo(0.058 * k, 0.104 * k, spanZ, 1.5);
+    web.translate(x, CEILING_Y - 0.052 * k, 0);
     parts.push(web);
-    const flange = boxGeo(0.170, 0.024, spanZ, 1.5);
-    flange.translate(x, CEILING_Y - 0.104, 0);
+    const flange = boxGeo(0.170 * k, 0.024 * k, spanZ, 1.5);
+    flange.translate(x, CEILING_Y - 0.104 * k, 0);
     parts.push(flange);
   }
 
@@ -258,10 +291,11 @@ function buildContactAoGeometry(allSolids: AABB[], stoneSolids: AABB[]): THREE.B
     }
   };
 
+  const k = CEILING_Y / 3.2; // strip width follows the +15 % headroom
   // Floor contact shadow around ALL walls, pillars & red-brick cover
-  addBoxStrips(allSolids, 0.004, 0.30, true);
+  addBoxStrips(allSolids, 0.004, 0.30 * k, true);
   // Subtle ceiling-wall junction contact AO around full-height stone solids
-  addBoxStrips(stoneSolids, CEILING_Y - 0.005, 0.24, false);
+  addBoxStrips(stoneSolids, CEILING_Y - 0.005, 0.24 * k, false);
 
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
@@ -389,84 +423,13 @@ export function buildStaticScene(
   const lighting = new LightingDirector(TORCHES, profile);
   group.add(lighting.group);
 
-  /* ------------------------------------------------------- floor pickups */
-  const pkReceiver = boxGeo(0.055, 0.075, 0.28, 1);
-  const pkBarrel = boxGeo(0.022, 0.024, 0.28, 1);
-  pkBarrel.translate(0, 0.012, -0.25);
-  const pkStock = boxGeo(0.046, 0.082, 0.2, 1);
-  pkStock.translate(0, -0.008, 0.22);
-  const pkMag = boxGeo(0.034, 0.13, 0.06, 1);
-  pkMag.rotateX(0.22);
-  pkMag.translate(0, -0.085, -0.05);
-  const pickupBoxGeo = mergeGeometries([pkReceiver, pkBarrel, pkStock, pkMag]);
-  pickupBoxGeo.rotateZ(Math.PI / 2);
-  const pickupMat = new THREE.MeshStandardMaterial({
-    color: 0x45474e,
-    roughness: 0.44,
-    metalness: 0.52,
-    emissive: new THREE.Color(0x2e1e0a),
-    emissiveIntensity: 0.85,
-  });
-  const pickups = new THREE.InstancedMesh(pickupBoxGeo, pickupMat, PICKUPS.length);
-  const glowPlane = new THREE.PlaneGeometry(0.9, 0.9);
-  const glowMat = new THREE.MeshBasicMaterial({
-    map: textures.glow,
-    color: 0xffa848,
-    transparent: true,
-    opacity: 0.4,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-  });
-  const pickupGlow = new THREE.InstancedMesh(glowPlane, glowMat, PICKUPS.length);
-  const mat4 = new THREE.Matrix4();
-  const zeroMat = new THREE.Matrix4().makeScale(0, 0, 0);
-  const q = new THREE.Quaternion();
-  const qFlat = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2);
-  const scl = new THREE.Vector3(1, 1, 1);
-  PICKUPS.forEach((p, i) => {
-    q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), i * 0.7);
-    mat4.compose(new THREE.Vector3(p.x, 0.05, p.z), q, scl);
-    pickups.setMatrixAt(i, mat4);
-    mat4.compose(new THREE.Vector3(p.x, 0.025, p.z), qFlat, scl);
-    pickupGlow.setMatrixAt(i, mat4);
-  });
-  pickups.instanceMatrix.needsUpdate = true;
-  pickupGlow.instanceMatrix.needsUpdate = true;
-  pickupGlow.renderOrder = 1;
-  group.add(pickups);
-  group.add(pickupGlow);
+  /* --------------------------------------------- shootable floor pickups */
+  const pickups = new PickupSystem(PICKUPS, SOLIDS, textures.glow);
+  group.add(pickups.group);
 
   /* Async upgrade of AK-47 & M4A1 floor pads to real 3D LOD2 InstancedMeshes (1 DC each!) */
-  let disposed = false;
-  const authoredPickupMeshes: THREE.InstancedMesh[] = [];
-  const hydrateAuthoredPickups = (weaponId: WeaponId): void => {
-    const indices: number[] = [];
-    PICKUPS.forEach((p, i) => {
-      if (p.weapon === weaponId) indices.push(i);
-    });
-    if (indices.length === 0) return;
-
-    void loadWeaponPickupGeometry(weaponId).then((asset) => {
-      if (disposed || !asset) return;
-      const inst = new THREE.InstancedMesh(asset.geometry, asset.material, indices.length);
-      inst.name = `floor-pickup-lod2-${weaponId}`;
-      for (let k = 0; k < indices.length; k++) {
-        const idx = indices[k];
-        const p = PICKUPS[idx];
-        q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), idx * 0.7);
-        mat4.compose(new THREE.Vector3(p.x, 0.015, p.z), q, scl);
-        inst.setMatrixAt(k, mat4);
-        /* Hide procedural box placeholder for this upgraded rifle pad */
-        pickups.setMatrixAt(idx, zeroMat);
-      }
-      inst.instanceMatrix.needsUpdate = true;
-      pickups.instanceMatrix.needsUpdate = true;
-      group.add(inst);
-      authoredPickupMeshes.push(inst);
-    });
-  };
-  hydrateAuthoredPickups(1);
-  hydrateAuthoredPickups(2);
+  pickups.hydrateAuthored(1);
+  pickups.hydrateAuthored(2);
 
   /* ------------------------------------------------------------ update */
   let prevTime = 0;
@@ -484,6 +447,7 @@ export function buildStaticScene(
     prevTime = time;
     braziers.update(time, stepDt, frustum, camX, camZ);
     walls.update(stepDt);
+    pickups.update(stepDt);
     lighting.update(
       time,
       stepDt,
@@ -503,21 +467,16 @@ export function buildStaticScene(
   const reset = (): void => {
     braziers.reset();
     walls.reset();
+    pickups.reset();
     lighting.reset();
   };
 
   const dispose = (): void => {
-    disposed = true;
     braziers.dispose();
     walls.dispose();
+    pickups.dispose();
     lighting.dispose();
     contactAoTex.dispose();
-    for (let i = 0; i < authoredPickupMeshes.length; i++) {
-      // Geometry is pickup-owned; material is shared & disposed by disposeAllWeaponAssets()
-      authoredPickupMeshes[i].geometry.dispose();
-      group.remove(authoredPickupMeshes[i]);
-    }
-    authoredPickupMeshes.length = 0;
     group.traverse((o) => {
       const mesh = o as THREE.Mesh;
       if (mesh.geometry) mesh.geometry.dispose();
@@ -539,6 +498,15 @@ export function buildStaticScene(
     raycastBrazier: (ox, oy, oz, dx, dy, dz, maxT) =>
       braziers.raycastHit(ox, oy, oz, dx, dy, dz, maxT),
     destroyBrazier: (index, dx, dy, dz) => braziers.destroyAt(index, dx, dy, dz),
+    kickBrazier: (index, part, dx, dy, dz, damage) =>
+      braziers.kickAt(index, part, dx, dy, dz, damage),
+    raycastPickup: (ox, oy, oz, dx, dy, dz, maxT) =>
+      pickups.raycastHit(ox, oy, oz, dx, dy, dz, maxT),
+    kickPickup: (index, dx, dy, dz, damage, hx, hy, hz) =>
+      pickups.kickAt(index, dx, dy, dz, damage, hx, hy, hz),
+    blastPickups: (cx, cy, cz, radius) => pickups.blastNear(cx, cy, cz, radius),
+    pickupX: (index) => pickups.x(index),
+    pickupZ: (index) => pickups.z(index),
     damageWall: (
       solidIndex,
       hx,

@@ -1,6 +1,7 @@
 /**
- * BP-01 minimap — rendered straight from the same solids array the physics
+ * BP-02 minimap — rendered straight from the same solids array the physics
  * engine collides against, so the radar is always the true floorplan.
+ * View box, floor grid and blip sizes all derive from `MAP_META`.
  */
 import { memo } from 'react';
 import { MAP_META, SOLIDS } from '../game/map/map-1000';
@@ -11,6 +12,13 @@ const BRICK = SOLIDS.filter((s) => s.kind === 'brick');
 const B = MAP_META.bounds;
 const VB = `${B.minX} ${B.minZ} ${B.maxX - B.minX} ${B.maxZ - B.minZ}`;
 
+/** 4 m floor grid, derived from the shell bounds (never a literal list). */
+const GRID: number[] = [];
+for (let g = Math.ceil(B.minX / 4) * 4; g <= B.maxX; g += 4) GRID.push(g);
+
+/** Blip geometry keeps its on-screen size as the floorplan grows. */
+const S = MAP_META.width / 36;
+
 export const Radar = memo(function Radar({ blips, ffa = false }: { blips: RadarBlip[]; ffa?: boolean }) {
   return (
     <svg
@@ -18,7 +26,7 @@ export const Radar = memo(function Radar({ blips, ffa = false }: { blips: RadarB
       width="100%"
       height="100%"
       style={{ display: 'block', shapeRendering: 'crispEdges' }}
-      aria-label="$1000$ radar"
+      aria-label={`${MAP_META.name} radar`}
     >
       <defs>
         <clipPath id="radarClip">
@@ -34,7 +42,7 @@ export const Radar = memo(function Radar({ blips, ffa = false }: { blips: RadarB
           fill="#0d0b09"
         />
         {/* floor grid */}
-        {[-12, -8, -4, 0, 4, 8, 12].map((g) => (
+        {GRID.map((g) => (
           <g key={g} stroke="rgba(120,140,170,0.09)" strokeWidth={0.08}>
             <line x1={g} y1={B.minZ} x2={g} y2={B.maxZ} />
             <line x1={B.minX} y1={g} x2={B.maxX} y2={g} />
@@ -55,7 +63,7 @@ export const Radar = memo(function Radar({ blips, ffa = false }: { blips: RadarB
           />
         ))}
 
-        {/* 1.20 m brick cover */}
+        {/* 1.35 m brick cover */}
         {BRICK.map((s, i) => (
           <rect
             key={`b${i}`}
@@ -75,7 +83,7 @@ export const Radar = memo(function Radar({ blips, ffa = false }: { blips: RadarB
           .map((p, i) => {
             const yawDeg = -(p.yaw * 180) / Math.PI;
             return (
-              <g key={`p${i}`} transform={`translate(${p.x} ${p.z}) rotate(${yawDeg})`}>
+              <g key={`p${i}`} transform={`translate(${p.x} ${p.z}) rotate(${yawDeg}) scale(${S})`}>
                 <path
                   d="M0 0 L -6.4 -11 A 12.8 12.8 0 0 1 6.4 -11 Z"
                   fill="rgba(249,115,22,0.16)"
@@ -92,7 +100,7 @@ export const Radar = memo(function Radar({ blips, ffa = false }: { blips: RadarB
             const yawDeg = -(b.yaw * 180) / Math.PI;
             const color = ffa ? '#e0674a' : b.team === 'CT' ? '#5b9bd5' : '#e0674a';
             return (
-              <g key={`e${i}`} transform={`translate(${b.x} ${b.z})`} opacity={b.spotted ? 1 : 0.42}>
+              <g key={`e${i}`} transform={`translate(${b.x} ${b.z}) scale(${S})`} opacity={b.spotted ? 1 : 0.42}>
                 <circle r={1.35} fill={color} stroke="#0a0806" strokeWidth={0.3} />
                 {b.spotted && (
                   <g transform={`rotate(${yawDeg})`}>

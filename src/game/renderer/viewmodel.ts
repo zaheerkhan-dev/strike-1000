@@ -33,6 +33,10 @@ interface Build {
   group: THREE.Group;
   tip: THREE.Vector3;
   base: THREE.Vector3;
+  /** Weapon-only silhouette, measured before any hand is parented in. */
+  bounds: THREE.Box3;
+  /** Rear anchor (stock end) the wall-clearance tilt pivots around. Group-local. */
+  pivot: THREE.Vector3;
   /** Right-hand anchor — the trigger grip. Group-local. */
   grip: THREE.Vector3;
   /** Left-hand anchor — the support grip. Group-local. */
@@ -51,6 +55,9 @@ interface Build {
 interface Hand {
   group: THREE.Group;
   wrist: THREE.Group;
+  /** Forearm pivot. Counter-rotated during the wall lift so the elbow stays down. */
+  arm: THREE.Group;
+  armBase: THREE.Quaternion;
 }
 
 export interface VmState {
@@ -61,16 +68,36 @@ export interface VmState {
   swayY: number;
   scoped: boolean;
   reloading: boolean;
+  /** Metres from the camera to the nearest wall ahead (large when clear). */
+  wallDist: number;
 }
 
 /** Hands are modelled hanging −Y from the glove; this is that axis. */
 const DOWN = new THREE.Vector3(0, -1, 0);
 const UP = new THREE.Vector3(0, 1, 0);
+/** Pitch axis — the wall lift rotates the rifle about it. */
+const X_AXIS = new THREE.Vector3(1, 0, 0);
 /**
  * Forearm direction, weapon space. Down and back toward the camera, so the
  * sleeve leaves the bottom of a 58° frame instead of floating in mid-air.
  */
 const FOREARM_BACK = new THREE.Vector3(0.2, -0.6, 0.77).normalize();
+/** Approximate front of the held grenade, weapon space (for wall clearance). */
+const GRENADE_TIP = new THREE.Vector3(0, 0, -0.14);
+
+/* Wall clearance. A rifle is 1.3 m long, so its muzzle reaches a wall long
+   before the camera does: the gun lifts its muzzle around the stock to read as
+   "the barrel is up against something". The stock pivot sits ~17 cm from the
+   eye, so every degree of tilt swings the muzzle a long way across the frame —
+   the cap has to stay small or the rifle sweeps over the whole screen. */
+/** Largest muzzle-up tilt used near a wall (rad ≈ 15°). */
+const WALL_TUCK_MAX = 0.26;
+/** Anticipation band ahead of the muzzle where the lift begins (m). */
+const WALL_LEAD = 0.9;
+/** The wall distance at which the lift reaches its cap (m). */
+const WALL_NEAR = 0.5;
+/** Gap kept between the muzzle and the wall (m). */
+const WALL_MARGIN = 0.06;
 
 export class ViewModel {
   readonly scene = new THREE.Scene();
@@ -96,6 +123,15 @@ export class ViewModel {
   private swayY = 0;
   private adsBlend = 0;
   private landDip = 0;
+  /** Wall clearance, solved per frame: muzzle-up tilt about the stock (rad). */
+  private wallTuck = 0;
+  /* scratch for the stock-pivot solve (zero allocation per frame) */
+  private vmPos = new THREE.Vector3();
+  private vmAnchor = new THREE.Vector3();
+  private vmTmp = new THREE.Vector3();
+  private vmEuler = new THREE.Euler();
+  private vmQuat = new THREE.Quaternion();
+  private vmCounter = new THREE.Quaternion();
   private silencerMesh: THREE.Mesh | null = null;
   private silencedState = false;
   private opticPrefs: Partial<Record<WeaponId, boolean>> = { 1: false, 2: true };
@@ -292,7 +328,12 @@ export class ViewModel {
         ? new THREE.Vector3(side * 0.64, -0.46, 0.61).normalize()
         : new THREE.Vector3(side * FOREARM_BACK.x, FOREARM_BACK.y, FOREARM_BACK.z).normalize();
     arm.quaternion.setFromUnitVectors(DOWN, backDir);
-    arm.add(this.yCyl(0.025, 0.038, 0.34, sleeve, -0.17));
+    /* The support sleeve runs further than the trigger-side one: it points left
+       and down, so a 34 cm arm ended in view as a floating pipe end whenever the
+       rifle lifted near a wall. The elbow has to leave the frame, as it does at
+       rest. The trigger arm points back at the camera, so it stays short. */
+    const armLen = mode === 'support' ? 0.62 : 0.34;
+    arm.add(this.yCyl(0.025, 0.038, armLen, sleeve, -armLen / 2));
     arm.add(this.yCyl(0.029, 0.029, 0.042, sleeve, -0.015));
     g.add(arm);
 
@@ -335,12 +376,20 @@ export class ViewModel {
       seg([-side * 0.042, 0.0, -0.012], [-side * 0.028, 0.018, -0.034], 0.0118);
     }
 
-    return { group: g, wrist };
+    return { group: g, wrist, arm, armBase: arm.quaternion.clone() };
   }
 
   private attachHands(build: Build): void {
     if (!this.hands) return;
     const { right, left } = this.hands;
+    /* The hands live inside the active weapon group, so any bounds pass run
+       while they are attached would union the glove and the 62 cm sleeve into
+       the rifle's silhouette. Tag the subtrees; `localBounds` skips them. */
+    for (const h of [right.group, left.group]) {
+      h.traverse((o) => {
+        o.userData.vmHand = true;
+      });
+    }
     build.group.add(right.group, left.group);
     right.group.position.copy(build.grip);
     left.group.position.copy(build.support);
@@ -364,6 +413,8 @@ export class ViewModel {
     group.traverse((obj) => {
       const mesh = obj as THREE.Mesh;
       if (!mesh.isMesh || !mesh.visible) return;
+      /* Gloves and forearms are never part of a weapon silhouette. */
+      if (obj.userData?.vmHand) return;
       const geo = mesh.geometry;
       if (!geo) return;
       if (!geo.boundingBox) geo.computeBoundingBox();
@@ -402,7 +453,17 @@ export class ViewModel {
         ? grip.clone().add(new THREE.Vector3(0, -0.07, 0.01))
         : new THREE.Vector3(0, box.min.y + h * 0.1, box.min.z + d * 0.64);
 
-    return { group: g, tip, base, grip, support, mag };
+    return {
+      group: g,
+      tip,
+      base,
+      /* Stored before `attachHands` ever runs, so this box is the rifle alone. */
+      bounds: box.clone(),
+      pivot: new THREE.Vector3(0, 0, box.max.z),
+      grip,
+      support,
+      mag,
+    };
   }
 
   /* ------------------------------------------------------------ models */
@@ -515,7 +576,14 @@ export class ViewModel {
     const procedural = this.builds.get(id);
     if (!procedural) return;
 
-    const target = this.localBounds(procedural.group);
+    /* Weapon-only silhouette captured in `finish()`. Re-measuring the group here
+       was the AK-47 bug: `setWeapon(1)` runs before this call, so the hands were
+       already parented onto the AK group and the 62 cm sleeve inflated the fit
+       box from 0.072 m to 0.523 m wide, shifting the rifle −0.22 m in X. */
+    const target = procedural.bounds.clone();
+    if (target.max.x - target.min.x > 0.25) {
+      console.warn('[viewmodel] authored fit bounds too wide — hands included?', target);
+    }
 
     loadWeaponViewModel(id, target)
       .then((rig) => {
@@ -533,6 +601,8 @@ export class ViewModel {
           group: rig.group,
           tip: activeTip,
           base: procedural.base.clone(),
+          bounds: target,
+          pivot: new THREE.Vector3(0, 0, target.max.z),
           grip: rig.grip.clone(),
           support: rig.support.clone(),
           mag: rig.magGrab.clone(),
@@ -768,6 +838,39 @@ export class ViewModel {
     this.camera.updateProjectionMatrix();
   }
 
+  /**
+   * Solve the wall-clearance pose for this frame.
+   *
+   * The viewmodel renders in its own pass on top of the world, so nothing stops
+   * a 1.3 m rifle from drawing straight through a wall the camera is standing
+   * against. The response is a small muzzle-up lift about the **stock**, which
+   * stays pinned at the shoulder.
+   *
+   * The amount is a smoothstep over the approach band rather than the angle that
+   * would put the muzzle exactly on the wall: the stock pivot is only ~17 cm
+   * from the eye, so solving for real clearance swung the muzzle through ~85°
+   * and the rifle covered the whole screen. A capped, eased lift reads as the
+   * barrel coming up against the wall and keeps the weapon in the lower right.
+   */
+  private solveWallTuck(dt: number, wallDist: number, baseZ: number, tip: THREE.Vector3): void {
+    /* Muzzle reach from the eye at rest, and the band the lift ramps over. */
+    const reach = Math.max(0.2, -(baseZ + tip.z));
+    /* Long guns get the full anticipation band, the held grenade a short one. */
+    const lead = Math.min(WALL_LEAD, reach * 0.5);
+    const start = reach + lead;
+    const full = Math.min(start - 0.05, Math.max(0.35, WALL_NEAR));
+    const room = wallDist - WALL_MARGIN;
+
+    let wantTuck = 0;
+    if (room < start) {
+      /* 0 at the edge of the lead band → 1 once the wall is `WALL_NEAR` away. */
+      const t = Math.max(0, Math.min(1, (start - room) / Math.max(0.05, start - full)));
+      wantTuck = WALL_TUCK_MAX * t * t * (3 - 2 * t);
+    }
+
+    this.wallTuck += (wantTuck - this.wallTuck) * (1 - Math.exp(-12 * dt));
+  }
+
   update(dt: number, s: VmState): void {
     if (this.grenadeMode) {
       this.updateGrenadeView(dt, s);
@@ -932,16 +1035,42 @@ export class ViewModel {
       adsZ = (rig.opticVisible ? 0.145 : 0.068) * this.adsBlend;
     }
 
-    b.group.position.set(
+    /* keep the muzzle out of any wall the camera is pressed against (ADS pushes
+       the weapon forward, so the clearance has to measure from the ADS offset) */
+    this.solveWallTuck(dt, s.wallDist, b.base.z + adsZ, b.tip);
+
+    this.vmPos.set(
       b.base.x + adsX + reloadX + bobX + (this.swayX + this.swayAccX) * adsDamp,
       b.base.y + adsY + bobY + (this.swayY + this.swayAccY) * adsDamp - drawDrop - reloadDrop + seatKickY - crouchDrop - this.landDip,
       b.base.z + adsZ + this.recoilZ * (1 - 0.35 * this.adsBlend),
     );
-    b.group.rotation.set(
-      this.recoilPitch * (1 - 0.3 * this.adsBlend) + reloadPitch - this.landDip * 0.6,
-      this.recoilYaw * (1 - 0.3 * this.adsBlend) + this.swayX * 0.6 * adsDamp,
-      reloadRoll,
-    );
+    const rx = this.recoilPitch * (1 - 0.3 * this.adsBlend) + reloadPitch - this.landDip * 0.6;
+    const ry = this.recoilYaw * (1 - 0.3 * this.adsBlend) + this.swayX * 0.6 * adsDamp;
+    const rz = reloadRoll;
+
+    /* Wall pose rotates about the stock anchor: pin that point where the normal
+       pose would put it, then pitch the whole rifle around it. Aiming down the
+       sights pulls the rifle to screen centre, where a full lift would swing the
+       rear sight off the crosshair — damp it while scoped. */
+    const wallPitch = this.wallTuck * (1 - 0.6 * this.adsBlend);
+    this.vmEuler.set(rx, ry, rz);
+    this.vmQuat.setFromEuler(this.vmEuler);
+    this.vmAnchor.copy(b.pivot).applyQuaternion(this.vmQuat).add(this.vmPos);
+
+    this.vmEuler.set(rx + wallPitch, ry, rz - wallPitch * 0.12);
+    this.vmQuat.setFromEuler(this.vmEuler);
+    b.group.rotation.copy(this.vmEuler);
+    this.vmTmp.copy(b.pivot).applyQuaternion(this.vmQuat);
+    b.group.position.copy(this.vmAnchor).sub(this.vmTmp);
+
+    /* The sleeve hangs from the elbow, not the barrel. Counter-rotate the
+       forearm by the lift so it keeps pointing at the floor instead of swinging
+       up across the frame with the muzzle. */
+    this.vmCounter.setFromAxisAngle(X_AXIS, -wallPitch);
+    if (this.hands) {
+      this.hands.left.arm.quaternion.copy(this.vmCounter).multiply(this.hands.left.armBase);
+      this.hands.right.arm.quaternion.copy(this.vmCounter).multiply(this.hands.right.armBase);
+    }
 
     /* the support hand tracks the detachable magazine out & back in during reload */
     if (this.hands) {
@@ -976,6 +1105,7 @@ export class ViewModel {
     const kind = this.grenadeMode;
     if (!kind) return;
     const rig = this.ensureGrenadeRig(kind);
+    this.solveWallTuck(dt, s.wallDist, this.grenadeBase.z, GRENADE_TIP);
 
     if (this.drawT < 1) this.drawT = Math.min(1, this.drawT + dt / Math.max(0.05, this.drawDur));
     const drawEase = 1 - Math.pow(1 - this.drawT, 3);
@@ -1047,9 +1177,9 @@ export class ViewModel {
       this.grenadeBase.z + cockZ + throwZ,
     );
     this.grenadeRoot.rotation.set(
-      cockPitch + throwPitch - this.landDip * 0.5,
+      cockPitch + throwPitch - this.landDip * 0.5 + this.wallTuck * 0.85,
       this.swayX * 0.55 - approach * 0.12,
-      cockRoll,
+      cockRoll - this.wallTuck * 0.1,
     );
 
     if (this.grenadeHands) {
@@ -1062,6 +1192,11 @@ export class ViewModel {
       lh.group.position.set(lx, ly, lz);
       lh.wrist.rotation.set(approach * 0.28 - pullEase * 0.18, 0, pullEase * 0.32);
       rh.wrist.rotation.set(cockPitch * 0.4 + throwPitch * 0.4, 0, 0);
+      /* Same forearm rule as the rifle: the sleeve stays down while the wall
+         lift tilts the held grenade. */
+      this.vmCounter.setFromAxisAngle(X_AXIS, -this.wallTuck * 0.85);
+      lh.arm.quaternion.copy(this.vmCounter).multiply(lh.armBase);
+      rh.arm.quaternion.copy(this.vmCounter).multiply(rh.armBase);
     }
 
     // Guarantee firearm builds stay hidden while grenade mode is active

@@ -30,6 +30,12 @@ const SMOKE_OFFSET_Y = 0.385;
 const HIT_OFFSET_Y = 0.11;
 const HIT_OFFSET_Z = 0.395;
 const HIT_RADIUS = 0.255;
+/** Raycast radii for the detached bowl / log bundle once a lamp has fallen. */
+const BOWL_HIT_R = 0.22;
+const LOGS_HIT_R = 0.17;
+/** Ground drag (1/s). Applied per second, so a kicked bowl skates and rocks to rest. */
+const GROUND_DRAG = 5.4;
+const GROUND_SPIN_DRAG = 4.2;
 
 const MAX_EMBERS = 140;
 const GRAVITY = 14.5;
@@ -450,6 +456,10 @@ export interface BrazierHit {
   x: number;
   y: number;
   z: number;
+  /** False once the lamp has been knocked off its bracket — the parts are live debris. */
+  intact: boolean;
+  /** Which detached body was struck: 0 = fire bowl, 1 = burning logs. */
+  part: 0 | 1;
 }
 
 /* pre-allocated scratch — zero per-frame allocations */
@@ -949,7 +959,35 @@ export class BrazierSystem {
 
   /* ------------------------------------------------ raycast & destroy */
 
-  /** Analytical ray-sphere intersection against all intact brazier bowls. */
+  /** Analytical ray-sphere intersection. Near hit distance, or -1 for a miss. */
+  private raySphere(
+    ox: number,
+    oy: number,
+    oz: number,
+    dx: number,
+    dy: number,
+    dz: number,
+    cx: number,
+    cy: number,
+    cz: number,
+    r: number,
+  ): number {
+    const mx = ox - cx;
+    const my = oy - cy;
+    const mz = oz - cz;
+    const b = mx * dx + my * dy + mz * dz;
+    const c = mx * mx + my * my + mz * mz - r * r;
+    if (c > 0 && b > 0) return -1;
+    const disc = b * b - c;
+    if (disc < 0) return -1;
+    return Math.max(0.05, -b - Math.sqrt(disc));
+  }
+
+  /**
+   * Ray test against every lamp still bolted to its bracket AND every bowl /
+   * log bundle that has already fallen. A knocked-down lamp stays shootable,
+   * so rounds keep kicking it across the floor instead of passing through.
+   */
   raycastHit(
     ox: number,
     oy: number,
@@ -960,23 +998,40 @@ export class BrazierSystem {
     maxT: number,
   ): BrazierHit | null {
     let bestIdx = -1;
+    let bestPart: 0 | 1 = 0;
     let bestT = maxT;
 
     for (let i = 0; i < this.count; i++) {
       const st = this.states[i];
-      if (!st.intact) continue;
-      const mx = ox - st.hitX;
-      const my = oy - st.hitY;
-      const mz = oz - st.hitZ;
-      const b = mx * dx + my * dy + mz * dz;
-      const c = mx * mx + my * my + mz * mz - st.hitRadius * st.hitRadius;
-      if (c > 0 && b > 0) continue;
-      const disc = b * b - c;
-      if (disc < 0) continue;
-      const t = Math.max(0.05, -b - Math.sqrt(disc));
-      if (t < bestT) {
-        bestT = t;
+      const s = st.mount.scale;
+
+      if (st.intact) {
+        const t = this.raySphere(ox, oy, oz, dx, dy, dz, st.hitX, st.hitY, st.hitZ, st.hitRadius);
+        if (t >= 0 && t < bestT) {
+          bestT = t;
+          bestIdx = i;
+          bestPart = 0;
+        }
+        continue;
+      }
+
+      const tb = this.raySphere(
+        ox, oy, oz, dx, dy, dz,
+        st.bowl.x, st.bowl.y, st.bowl.z, BOWL_HIT_R * s,
+      );
+      if (tb >= 0 && tb < bestT) {
+        bestT = tb;
         bestIdx = i;
+        bestPart = 0;
+      }
+      const tl = this.raySphere(
+        ox, oy, oz, dx, dy, dz,
+        st.logs.x, st.logs.y, st.logs.z, LOGS_HIT_R * s,
+      );
+      if (tl >= 0 && tl < bestT) {
+        bestT = tl;
+        bestIdx = i;
+        bestPart = 1;
       }
     }
 
@@ -987,7 +1042,62 @@ export class BrazierSystem {
       x: ox + dx * bestT,
       y: oy + dy * bestT,
       z: oz + dz * bestT,
+      intact: this.states[bestIdx].intact,
+      part: bestPart,
     };
+  }
+
+  /**
+   * Bullet impulse on a detached lamp part.
+   *
+   * `damage` is the weapon's listed damage, so an AWP throws the bowl much
+   * further than an MP5. The body is woken from rest, shoved along the round's
+   * travel direction with a small upward pop, and given off-centre spin so it
+   * tumbles instead of grinding flat along the floor.
+   */
+  kickAt(index: number, part: 0 | 1, dx: number, dy: number, dz: number, damage: number): boolean {
+    const st = this.states[index];
+    if (!st || st.intact) return false;
+
+    const body = part === 1 ? st.logs : st.bowl;
+    // An ember-filled bowl is heavier than the loose log bundle.
+    const mass = part === 1 ? 0.72 : 1;
+    const power = Math.max(0.8, Math.min(6.5, damage * 0.058)) / mass;
+    this.kickBody(body, dx, dy, dz, power, true);
+    return true;
+  }
+
+  /** Shared impulse application — used by bullets and by HE blasts. */
+  private kickBody(
+    b: DebrisBody,
+    dx: number,
+    dy: number,
+    dz: number,
+    power: number,
+    spin: boolean,
+  ): void {
+    b.sleeping = false;
+    b.vx += dx * power;
+    // Never drive the body through the floor: `stepDebrisBody` resolves floor
+    // contact, and a small upward pop is what sells the hit.
+    b.vy += Math.max(0, dy) * power + power * 0.5;
+    b.vz += dz * power;
+
+    const cap = 9.5;
+    const sp = Math.hypot(b.vx, b.vy, b.vz);
+    if (sp > cap) {
+      const k = cap / sp;
+      b.vx *= k;
+      b.vy *= k;
+      b.vz *= k;
+    }
+
+    if (spin) {
+      const s = power * 1.9;
+      b.ax += (Math.random() - 0.5) * s;
+      b.ay += (Math.random() - 0.5) * s * 0.8;
+      b.az += (Math.random() - 0.5) * s;
+    }
   }
 
   /** Detach `FireBowl` & `BurningLogs` independently and burst embers/smoke. */
@@ -1037,21 +1147,41 @@ export class BrazierSystem {
     return true;
   }
 
-  /** Detonate/knock off all intact braziers within an HE explosion blast sphere. */
+  /**
+   * Knock off every intact brazier inside an HE blast sphere, and shove every
+   * lamp part already lying in the blast — a grenade moves fallen debris just
+   * as readily as the lamps still on the wall.
+   */
   blastNear(cx: number, cy: number, cz: number, radius: number): number {
     const r2 = radius * radius;
     let knocked = 0;
     for (let i = 0; i < this.count; i++) {
       const st = this.states[i];
-      if (!st.intact) continue;
-      const dx = st.hitX - cx;
-      const dy = st.hitY - cy;
-      const dz = st.hitZ - cz;
-      const d2 = dx * dx + dy * dy + dz * dz;
-      if (d2 > r2) continue;
-      const d = Math.sqrt(d2) || 0.01;
-      if (this.destroyAt(i, (dx / d) * 1.4, (dy / d) * 0.8 + 0.5, (dz / d) * 1.4)) {
-        knocked++;
+
+      if (st.intact) {
+        const dx = st.hitX - cx;
+        const dy = st.hitY - cy;
+        const dz = st.hitZ - cz;
+        const d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 > r2) continue;
+        const d = Math.sqrt(d2) || 0.01;
+        if (this.destroyAt(i, (dx / d) * 1.4, (dy / d) * 0.8 + 0.5, (dz / d) * 1.4)) {
+          knocked++;
+        }
+        continue;
+      }
+
+      /* Fallen lamp: radial impulse, linear falloff from the blast centre. */
+      for (let p = 0; p < 2; p++) {
+        const b = p === 1 ? st.logs : st.bowl;
+        const dx = b.x - cx;
+        const dy = b.y - cy;
+        const dz = b.z - cz;
+        const d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 > r2) continue;
+        const d = Math.sqrt(d2) || 0.01;
+        const falloff = 1 - d / radius;
+        this.kickBody(b, dx / d, Math.max(0, dy / d) + 0.55, dz / d, 1.6 + falloff * 4.8, true);
       }
     }
     return knocked;
@@ -1129,15 +1259,23 @@ export class BrazierSystem {
     if (b.y <= b.restY) {
       b.y = b.restY;
       if (b.vy < -0.65) {
-        b.vy = -b.vy * 0.38;
+        b.vy = -b.vy * 0.34;
+        // Impact scrub on the tumble only — sliding keeps its roll.
+        b.ax *= 0.62;
+        b.az *= 0.62;
       } else {
         b.vy = 0;
       }
-      b.vx *= 0.64;
-      b.vz *= 0.64;
-      b.ax *= 0.56;
-      b.ay *= 0.56;
-      b.az *= 0.56;
+      /* Ground drag applied per SECOND, not per frame. The old per-frame 0.64×
+       * multiplier killed any velocity in two ticks, so a bowl shot across the
+       * floor stopped dead the instant it was hit. */
+      const drag = Math.exp(-GROUND_DRAG * dt);
+      b.vx *= drag;
+      b.vz *= drag;
+      const spin = Math.exp(-GROUND_SPIN_DRAG * dt);
+      b.ax *= spin;
+      b.ay *= spin;
+      b.az *= spin;
 
       if (Math.abs(b.vy) < 0.08 && Math.hypot(b.vx, b.vz) < 0.12) {
         b.vx = b.vy = b.vz = 0;

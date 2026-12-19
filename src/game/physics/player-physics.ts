@@ -20,6 +20,7 @@ import {
   STOP_SPEED,
   WALK_SPEED_MULT,
 } from '../constants';
+import { BOUNDS_CLAMP } from '../map/map-1000';
 import type { AABB } from '../types';
 import type { V3 } from '../math/pool';
 
@@ -129,7 +130,7 @@ function verticalMove(body: PlayerBody, delta: number, solids: AABB[], r: number
   if (delta <= 0) {
     for (let i = 0; i < solids.length; i++) {
       const b = solids[i];
-      if (b.maxY > CEILING_Y - 0.1) continue;
+      if (b.maxY > CEILING_Y - 0.15) continue;
       if (
         p.x + r > b.minX &&
         p.x - r < b.maxX &&
@@ -243,10 +244,10 @@ export function stepPlayer(
   verticalMove(body, v.y * dt, solids, r, h);
 
   // Hard outer-arena safety clamp (never escape shell on extreme frame spikes)
-  if (body.pos.x < -17.5) body.pos.x = -17.5;
-  else if (body.pos.x > 17.5) body.pos.x = 17.5;
-  if (body.pos.z < -17.8) body.pos.z = -17.8;
-  else if (body.pos.z > 17.8) body.pos.z = 17.8;
+  if (body.pos.x < -BOUNDS_CLAMP.x) body.pos.x = -BOUNDS_CLAMP.x;
+  else if (body.pos.x > BOUNDS_CLAMP.x) body.pos.x = BOUNDS_CLAMP.x;
+  if (body.pos.z < -BOUNDS_CLAMP.z) body.pos.z = -BOUNDS_CLAMP.z;
+  else if (body.pos.z > BOUNDS_CLAMP.z) body.pos.z = BOUNDS_CLAMP.z;
 
   if (!wasGrounded && body.grounded && preVy < -1.8) {
     body.landedSpeed = -preVy;
