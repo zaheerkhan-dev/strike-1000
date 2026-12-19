@@ -74,6 +74,11 @@ const GUN_X = 0.072;
 const GUN_Y = 0.162;
 const GUN_Z = -0.17;
 
+/** Extra rifle clearance when modular CT plate-carrier front pouches (`minZ = -0.264 m`) are active. */
+const SKINNED_GUN_DX = 0.024;
+const SKINNED_GUN_DY = 0.014;
+const SKINNED_GUN_DZ = -0.078;
+
 const TAU = Math.PI * 2;
 const STANCE_DUTY = 0.58;
 
@@ -1479,8 +1484,12 @@ export interface BotPose {
   hitFlinch?: number;
   /** M84 flashbang blindness intensity (0..1): raises left hand over visor. */
   blinded?: number;
-  /** Frustum-culled offscreen living bot: skip expensive gait/IK trig while keeping root synced. */
+  /** Frustum-culled offscreen bot: skip expensive gait/IK trig & hide skinned GPU draw calls. */
   skipDetail?: boolean;
+  /** World distance from active camera (m) for modular accessory/morph detail scaling. */
+  camDist?: number;
+  /** Profile distance threshold (m) beyond which sub-pixel accessories & knee morphs throttle. */
+  farDetailDist?: number;
 }
 
 export class BotModel {
@@ -1807,15 +1816,20 @@ export class BotModel {
     this.root.position.set(0, 0, 0);
     this.shadow.position.set(0, 0.012, 0);
     this.shadow.scale.set(1, 1, 1);
-    this.shadow.visible = true;
     this.group.visible = true;
 
     if (p.skipDetail) {
+      // SkinnedMesh sets frustumCulled=false, so hide root explicitly to submit 0 GPU draw calls offscreen!
+      // Keep group.visible=true so getMuzzleWorldPos() fast-path still emits incoming tracers accurately.
+      this.root.visible = false;
+      this.shadow.visible = false;
       this.prevYaw = p.yaw;
       this.lastSkipDetail = true;
       this.flash.visible = false;
       return;
     }
+    this.root.visible = true;
+    this.shadow.visible = true;
     this.lastSkipDetail = false;
 
     const crouch = Math.max(0, Math.min(1, p.crouch));
@@ -1930,24 +1944,34 @@ export class BotModel {
     const gunYaw = -trunkYaw - blindEase * 0.18;
     const gunRoll = reloadArc * 0.36 + blindEase * 0.26;
 
+    const gunDx = this.skinned ? SKINNED_GUN_DX : 0;
+    const gunDy = this.skinned ? SKINNED_GUN_DY : 0;
+    const gunDz = this.skinned ? SKINNED_GUN_DZ : 0;
+
     this.gun.position.set(
-      GUN_X - reloadArc * 0.03 + blindEase * 0.035,
-      GUN_Y + breath - hipDev * 0.06 - reloadArc * 0.04 - blindEase * 0.055,
-      GUN_Z + recoil * 0.032 + blindEase * 0.025,
+      GUN_X + gunDx - reloadArc * 0.03 + blindEase * 0.035,
+      GUN_Y + gunDy + breath - hipDev * 0.06 - reloadArc * 0.04 - blindEase * 0.055,
+      GUN_Z + gunDz + recoil * 0.032 + blindEase * 0.025,
     );
     this.gun.rotation.set(gunPitch, gunYaw, gunRoll);
 
     /* ---- real-time 2-bone arm IK (hands locked to weapon or shielding eyes!) ---- */
     if (this.skinned) {
+      const farDist = p.farDetailDist ?? 20;
+      const isFar = farDist <= 0 || (p.camDist !== undefined && p.camDist > farDist);
+      this.skinned.setFarDetail(isFar);
+
       this.group.updateMatrixWorld(true);
       vGripRWorld.copy(this.weaponSpec.grip).applyMatrix4(this.gun.matrixWorld);
       vGripLWorld
         .copy(this.weaponSpec.support)
-        .lerp(this.weaponSpec.mag, reloadArc * 0.92)
-        .applyMatrix4(this.gun.matrixWorld);
+        .lerp(this.weaponSpec.mag, reloadArc * 0.92);
+      // Cradle gloved support palm slightly beneath the handguard rail (0 mm when grabbing mag)
+      vGripLWorld.y -= 0.024 * (1 - reloadArc);
+      vGripLWorld.applyMatrix4(this.gun.matrixWorld);
       if (blindEase > 0.01) {
-        // Shield actual crouched/leaning visor/eyes using head bone transform!
-        tmpV1.set(0.02, 0.03, -0.175).applyMatrix4(this.head.matrixWorld);
+        // Shield CT smoked goggles cleanly (-0.225 m clears protruding goggle lens at -0.185 m!)
+        tmpV1.set(0.02, 0.035, -0.225).applyMatrix4(this.head.matrixWorld);
         vGripLWorld.lerp(tmpV1, blindEase);
       }
 
@@ -1980,6 +2004,8 @@ export class BotModel {
         legRSpread: -pelvisList + idleSpread + strafeStep,
         gripRWorld: vGripRWorld,
         gripLWorld: vGripLWorld,
+        blinded: blindEase,
+        farDetail: isFar,
       });
     } else {
       // Transform weapon grip & support anchors directly into torso space
@@ -2050,11 +2076,25 @@ export class BotModel {
     this.root.position.set(0, 0, 0);
     this.root.quaternion.identity();
     this.rag.advance(dt, SOLIDS);
+
+    // Offscreen dead corpse: keep physics advancing & weapon releasing cleanly, but skip GPU skinning/draw calls!
+    const offscreenDead = p.skipDetail === true && !this.gunAttached && t > 0.25;
+    if (offscreenDead) {
+      if (!this.gunSettled && dt > 0) this.stepDroppedGun(dt);
+      this.root.visible = false;
+      this.shadow.visible = false;
+      this.flash.visible = false;
+      this.group.visible = t < 6.0;
+      return;
+    }
+
+    this.root.visible = true;
     this.poseFromRagdoll();
 
     /* Exact visible-body floor clearance (excludes dropped gun & flash), gently
        damped and capped so fallen boots never sink through the arena floor. */
-    const targetLift = Math.min(0.11, Math.max(0, -this.bodyFloorDepth()));
+    const floorDepth = this.skinned ? this.skinned.getFloorDepth() : this.bodyFloorDepth();
+    const targetLift = Math.min(0.11, Math.max(0, -floorDepth));
     this.floorLift += (targetLift - this.floorLift) * (dt > 0 ? 1 - Math.exp(-16 * dt) : 1);
     this.root.position.y = this.floorLift;
 
@@ -2584,6 +2624,7 @@ export class BotModel {
     this.floorLift = 0;
     this.gunSettled = false;
     this.flash.visible = false;
+    this.root.visible = true;
     this.group.visible = true;
     this.shadow.position.set(0, 0.012, 0);
     this.shadow.scale.set(1, 1, 1);
@@ -2593,6 +2634,8 @@ export class BotModel {
 
   dispose(): void {
     this.disposed = true;
+    this.skinned?.dispose();
+    this.skinned = null;
     this.gunGlbNodes.forEach((node, id) => unregisterWorldWeaponClone(id, node));
     this.gunGlbNodes.clear();
     this.flashMat.dispose();

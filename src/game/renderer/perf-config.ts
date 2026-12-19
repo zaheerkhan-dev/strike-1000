@@ -34,6 +34,8 @@ export interface PerfProfile {
   readonly smokePuffsPerCloud: number;
   /** Distance (m) within which bots run full 2-bone IK every frame. */
   readonly botIkFullDist: number;
+  /** Distance (m) beyond which modular bots cull sub-pixel accessories (mic/holster) & knee morphs. */
+  readonly botDetailDist: number;
   /** Offscreen retinal-burn snapshot dimensions for M84 stun capture. */
   readonly flashSnapWidth: number;
   readonly flashSnapHeight: number;
@@ -55,6 +57,7 @@ export const PERF_PROFILES: Record<GraphicsMode, PerfProfile> = {
     brazierSmokeWisps: true,
     smokePuffsPerCloud: 38,
     botIkFullDist: 32,
+    botDetailDist: 28,
     flashSnapWidth: 384,
     flashSnapHeight: 216,
   },
@@ -73,6 +76,7 @@ export const PERF_PROFILES: Record<GraphicsMode, PerfProfile> = {
     brazierSmokeWisps: true,
     smokePuffsPerCloud: 30,
     botIkFullDist: 24,
+    botDetailDist: 20,
     flashSnapWidth: 320,
     flashSnapHeight: 180,
   },
@@ -91,6 +95,7 @@ export const PERF_PROFILES: Record<GraphicsMode, PerfProfile> = {
     brazierSmokeWisps: true,
     smokePuffsPerCloud: 24,
     botIkFullDist: 19,
+    botDetailDist: 14,
     flashSnapWidth: 256,
     flashSnapHeight: 144,
   },
@@ -109,6 +114,7 @@ export const PERF_PROFILES: Record<GraphicsMode, PerfProfile> = {
     brazierSmokeWisps: false,
     smokePuffsPerCloud: 18,
     botIkFullDist: 15,
+    botDetailDist: 0,
     flashSnapWidth: 224,
     flashSnapHeight: 126,
   },

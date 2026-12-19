@@ -1,21 +1,31 @@
 /**
- * AAA SkinnedMesh character rig + bind-pose-agnostic bone solver for Strike 1000.
+ * AAA Modular SkinnedMesh character rig + bind-pose-agnostic bone solver for Strike 1000.
  *
- * Loads rigged PBR `.glb` combatants (`/models/ct.glb`, `/models/t.glb`) and
- * optional 3D weapon `.glb`s (`/models/m4a1.glb` + embedded AK-47 glTF) once per
- * match, clones skeletons cleanly per bot via `cloneSkinnedScene`, and drives
- * the real `THREE.Bone` hierarchy from:
+ * Loads modular PUBG-style character outfits (`BaseOperator` + 7 detachable slots
+ * bound to ONE shared 19-bone `OperatorRig` skeleton via `ModularOperatorRig`) and
+ * drives the real `THREE.Bone` hierarchy from:
  *   - Living combat pose (directional locomotion, cover-matched kneel crouch,
- *     bladed torso aim, gaze stabilisation, hit flinch, reload, and real-time
- *     2-bone A-pose-to-rifle arm IK).
- *   - Death ragdoll (drives the exact same `THREE.Bone`s from our 15-particle
- *     zero-dancing Verlet `Ragdoll` so realistic cloth-folded corpses tumble and
- *     sprawl naturally with zero rigid-segment seams).
+ *     bladed torso aim, gaze stabilisation, hit flinch, reload, clavicle follow,
+ *     twist-free orthonormal 2-bone arm IK, gloved wrist alignment, and live
+ *     V2 knee-pad corrective morphs).
+ *   - Death ragdoll (drives all 19 bones + knee morphs directly from our
+ *     15-particle zero-dancing Verlet `Ragdoll` with twist-free bend planes and
+ *     exact anatomical floor clearance).
  */
 import * as THREE from '../three';
 import type { Team, WeaponId } from '../types';
 import { getBotWeapon } from './bot-weapons';
 import { hasAuthoredWeapon, loadWeaponWorldLod } from './weapon-models';
+import {
+  getDefaultTeamLoadout,
+  type CharacterLoadout,
+} from './character-catalog';
+import {
+  disposeCharacterAssets,
+  preloadLoadoutAssets,
+  type LoadedLoadoutBundle,
+} from './character-assets';
+import { ModularOperatorRig } from './character-assembler';
 import {
   Ragdoll,
   RG_CHEST,
@@ -37,82 +47,14 @@ import {
 
 const GLTF_LOADER_URL = 'https://esm.sh/three@0.171.0/examples/jsm/loaders/GLTFLoader.js';
 
-/** Flip to `true` once modular CT/T character GLBs are embedded or hosted at `/models/`. */
-const ENABLE_EXTERNAL_CHARACTER_GLB = false;
-
-export const MODEL_URLS: Record<Team, string> = {
-  CT: '/models/ct.glb',
-  T: '/models/t.glb',
-};
-
 export const WEAPON_GLB_URLS: Partial<Record<WeaponId, string>> = {};
-
-/* ----------------------------------------------------- skeleton cloning */
-
-/**
- * Deep-clone a GLTF scene containing `SkinnedMesh`es while properly rebinding
- * every cloned skeleton to its cloned bones and sharing GPU geometry/materials.
- */
-function cloneSkinnedScene(source: THREE.Object3D): THREE.Object3D {
-  const sourceLookup = new Map<THREE.Object3D, THREE.Object3D>();
-  const clone = source.clone(true);
-
-  const mapNodes = (a: THREE.Object3D, b: THREE.Object3D): void => {
-    sourceLookup.set(a, b);
-    for (let i = 0; i < a.children.length; i++) {
-      if (b.children[i]) mapNodes(a.children[i], b.children[i]);
-    }
-  };
-  mapNodes(source, clone);
-
-  source.traverse((srcObj) => {
-    const srcSkinned = srcObj as THREE.SkinnedMesh;
-    if (!srcSkinned.isSkinnedMesh) return;
-    const dstSkinned = sourceLookup.get(srcObj) as THREE.SkinnedMesh | undefined;
-    if (!dstSkinned) return;
-
-    const srcBones = srcSkinned.skeleton.bones;
-    const dstBones = srcBones.map((b) => (sourceLookup.get(b) as THREE.Bone) ?? b);
-    const invs = srcSkinned.skeleton.boneInverses.map((m) => m.clone());
-    dstSkinned.bind(new THREE.Skeleton(dstBones, invs), srcSkinned.bindMatrix.clone());
-    dstSkinned.frustumCulled = false;
-  });
-
-  return clone;
-}
-
-/** Tune imported PBR materials for crisp readability in the torch-lit arena. */
-function polishMaterials(root: THREE.Object3D): void {
-  root.traverse((o) => {
-    const m = o as THREE.Mesh;
-    if (!m.isMesh) return;
-    m.frustumCulled = false;
-    const mats = Array.isArray(m.material) ? m.material : [m.material];
-    for (const mat of mats) {
-      const std = mat as THREE.MeshStandardMaterial;
-      if (!std || !std.isMeshStandardMaterial) continue;
-      if (std.map) {
-        std.map.colorSpace = THREE.SRGBColorSpace;
-        std.map.anisotropy = 4;
-      }
-      std.envMapIntensity = 0.85;
-      std.roughness = Math.max(0.28, std.roughness ?? 0.72);
-      std.metalness = Math.min(0.65, std.metalness ?? 0.12);
-      // Slight subtle ambient lift keeps details legible in darker arena corners
-      if (!std.emissiveMap) {
-        std.emissive.setHex(0x141210);
-        std.emissiveIntensity = 0.24;
-      }
-      std.needsUpdate = true;
-    }
-  });
-}
 
 /* ----------------------------------------------------------- asset cache */
 
-interface CachedCharacter {
-  scene: THREE.Group;
-  hipsHeight: number;
+export interface CachedCharacter {
+  readonly loadout: CharacterLoadout;
+  readonly bundle: LoadedLoadoutBundle;
+  readonly hipsHeight: number;
 }
 
 const charCache = new Map<Team, CachedCharacter>();
@@ -129,9 +71,31 @@ async function getLoader(): Promise<{ loadAsync: (url: string) => Promise<{ scen
   return gltfLoaderPromise;
 }
 
-/** Preload rigged CT/T `.glb` models once; returns null cleanly if unavailable. */
+/** Tune imported legacy weapon GLB materials when falling back to external URLs. */
+function polishWeaponMaterials(root: THREE.Object3D): void {
+  root.traverse((o) => {
+    const m = o as THREE.Mesh;
+    if (!m.isMesh) return;
+    m.frustumCulled = false;
+    const mats = Array.isArray(m.material) ? m.material : [m.material];
+    for (const mat of mats) {
+      const std = mat as THREE.MeshStandardMaterial;
+      if (!std || !std.isMeshStandardMaterial) continue;
+      if (std.map) {
+        std.map.colorSpace = THREE.SRGBColorSpace;
+        std.map.anisotropy = 4;
+      }
+      std.envMapIntensity = 0.85;
+      std.needsUpdate = true;
+    }
+  });
+}
+
+/** Preload modular team character assets once per match; returns null cleanly if a team has no modular kit yet. */
 export function loadSkinnedCharacter(team: Team): Promise<CachedCharacter | null> {
-  if (!ENABLE_EXTERNAL_CHARACTER_GLB) return Promise.resolve(null);
+  const loadout = getDefaultTeamLoadout(team);
+  if (!loadout) return Promise.resolve(null);
+
   const existing = charCache.get(team);
   if (existing) return Promise.resolve(existing);
 
@@ -139,18 +103,16 @@ export function loadSkinnedCharacter(team: Team): Promise<CachedCharacter | null
   if (!p) {
     p = (async () => {
       try {
-        const loader = await getLoader();
-        const gltf = await loader.loadAsync(MODEL_URLS[team]);
-        const scene = gltf.scene;
-        polishMaterials(scene);
-        scene.updateMatrixWorld(true);
-        const hips = findBone(scene, ['Hips', 'mixamorigHips', 'pelvis']);
-        const hipsPos = new THREE.Vector3(0, 0.9, 0);
-        if (hips) hips.getWorldPosition(hipsPos);
-        const entry: CachedCharacter = { scene, hipsHeight: hipsPos.y || 0.9 };
+        const bundle = await preloadLoadoutAssets(loadout);
+        const entry: CachedCharacter = {
+          loadout,
+          bundle,
+          hipsHeight: bundle.base.hipsHeight,
+        };
         charCache.set(team, entry);
         return entry;
-      } catch {
+      } catch (err) {
+        console.warn(`[skinned-bot] Failed to load modular ${team} character:`, err);
         return null;
       }
     })();
@@ -185,10 +147,9 @@ export function loadWorldWeaponGlb(id: WeaponId): Promise<THREE.Group | null> {
         const loader = await getLoader();
         const gltf = await loader.loadAsync(url!);
         const root = gltf.scene;
-        polishMaterials(root);
+        polishWeaponMaterials(root);
         root.updateMatrixWorld(true);
 
-        // Auto-align long axis onto −Z (muzzle forward) and scale to match BotWeaponSpec bounds
         const rawBox = new THREE.Box3().setFromObject(root);
         const rawSize = rawBox.getSize(new THREE.Vector3());
         const holder = new THREE.Group();
@@ -248,8 +209,18 @@ interface BoneRest {
   bindWorldQuat: THREE.Quaternion;
   /** Unit vector from this bone to its primary child in bind pose (model space). */
   bindDir: THREE.Vector3;
+  /** Orthonormal bind-pose lateral reference axis (model space) for twist-free aiming. */
+  bindLateral: THREE.Vector3;
+  /** Inverse of the bind-pose orthonormal basis `(bindDir, bindLateral, bindDir × bindLateral)`. */
+  bindFrameInv: THREE.Matrix4;
   /** Length from this bone to its primary child in bind pose. */
   len: number;
+}
+
+/** Anatomical clearance radius (m) per bone for accurate skinned corpse floor contact. */
+interface FloorProbe {
+  bone: THREE.Bone;
+  radius: number;
 }
 
 export interface SkinnedPoseInput {
@@ -279,13 +250,18 @@ export interface SkinnedPoseInput {
   legRKnee: number;
   legRAnkle: number;
   legRSpread: number;
-  /** Right & left weapon hand targets in `modelRoot` space (character facing −Z). */
+  /** Right & left weapon hand targets in world space. */
   gripRWorld: THREE.Vector3;
   gripLWorld: THREE.Vector3;
+  /** M84 flashbang blinded ease (0..1) — lifts left elbow & opens palm over goggles. */
+  blinded?: number;
+  /** Far-distance LOD throttle: skips non-essential knee morph updates on distant bots. */
+  farDetail?: boolean;
 }
 
 export class SkinnedBotRig {
   readonly root = new THREE.Group();
+  readonly operator: ModularOperatorRig;
   readonly hipsHeight: number;
 
   private hips: BoneRest;
@@ -313,9 +289,11 @@ export class SkinnedBotRig {
   private footR: BoneRest;
 
   private allBones: BoneRest[] = [];
+  private floorProbes: FloorProbe[] = [];
 
   constructor(cached: CachedCharacter) {
-    const cloned = cloneSkinnedScene(cached.scene);
+    this.operator = ModularOperatorRig.fromPreloaded(cached.bundle, cached.loadout);
+    const cloned = this.operator.root;
     this.root.add(cloned);
     this.hipsHeight = cached.hipsHeight;
     this.root.updateMatrixWorld(true);
@@ -355,7 +333,13 @@ export class SkinnedBotRig {
     const bShinR = req(['RightLeg', 'mixamorigRightLeg', 'Shin_R']);
     const bFootR = req(['RightFoot', 'mixamorigRightFoot', 'Foot_R']);
 
-    const makeRest = (b: THREE.Bone, child: THREE.Bone | null, fallbackDir: THREE.Vector3, fallbackLen: number): BoneRest => {
+    const makeRest = (
+      b: THREE.Bone,
+      child: THREE.Bone | null,
+      fallbackDir: THREE.Vector3,
+      fallbackLen: number,
+      lateralHint: THREE.Vector3,
+    ): BoneRest => {
       const wp = new THREE.Vector3();
       const wq = new THREE.Quaternion();
       b.getWorldPosition(wp);
@@ -371,6 +355,16 @@ export class SkinnedBotRig {
           dir.copy(diff).multiplyScalar(1 / len);
         }
       }
+
+      // Build orthonormal bind-pose frame (dir, lat, third) so limbs rotate cleanly without axial twist
+      const lat = lateralHint.clone().addScaledVector(dir, -lateralHint.dot(dir));
+      if (lat.lengthSq() < 1e-5) {
+        lat.set(0, 0, -1).addScaledVector(dir, dir.z);
+      }
+      lat.normalize();
+      const third = new THREE.Vector3().crossVectors(dir, lat).normalize();
+      const bindFrameInv = new THREE.Matrix4().makeBasis(dir, lat, third).transpose();
+
       const rest: BoneRest = {
         bone: b,
         bindLocalPos: b.position.clone(),
@@ -378,44 +372,96 @@ export class SkinnedBotRig {
         bindWorldPos: wp,
         bindWorldQuat: wq,
         bindDir: dir,
+        bindLateral: lat,
+        bindFrameInv,
         len,
       };
       this.allBones.push(rest);
       return rest;
     };
 
-    this.hips = makeRest(bHips, bSpine, new THREE.Vector3(0, 1, 0), 0.14);
-    this.spine = makeRest(bSpine, bChest, new THREE.Vector3(0, 1, 0), 0.22);
-    this.chest = makeRest(bChest, bNeck ?? bHead, new THREE.Vector3(0, 1, 0), 0.24);
-    this.neck = bNeck ? makeRest(bNeck, bHead, new THREE.Vector3(0, 1, 0), 0.1) : null;
-    this.head = makeRest(bHead, null, new THREE.Vector3(0, 1, 0), 0.16);
+    const rightHint = new THREE.Vector3(1, 0, 0);
+    const backHint = new THREE.Vector3(0, 0, 1);
 
-    this.clavicleL = bClavL ? makeRest(bClavL, bArmL, new THREE.Vector3(-1, 0, 0), 0.14) : null;
-    this.armL = makeRest(bArmL, bForeL, new THREE.Vector3(-0.7, -0.7, 0), 0.29);
-    this.foreL = makeRest(bForeL, bHandL, new THREE.Vector3(-0.7, -0.7, 0), 0.25);
-    this.handL = bHandL ? makeRest(bHandL, null, new THREE.Vector3(-0.7, -0.7, 0), 0.08) : null;
+    this.hips = makeRest(bHips, bSpine, new THREE.Vector3(0, 1, 0), 0.14, rightHint);
+    this.spine = makeRest(bSpine, bChest, new THREE.Vector3(0, 1, 0), 0.22, rightHint);
+    this.chest = makeRest(bChest, bNeck ?? bHead, new THREE.Vector3(0, 1, 0), 0.24, rightHint);
+    this.neck = bNeck ? makeRest(bNeck, bHead, new THREE.Vector3(0, 1, 0), 0.1, rightHint) : null;
+    this.head = makeRest(bHead, null, new THREE.Vector3(0, 1, 0), 0.16, rightHint);
 
-    this.clavicleR = bClavR ? makeRest(bClavR, bArmR, new THREE.Vector3(1, 0, 0), 0.14) : null;
-    this.armR = makeRest(bArmR, bForeR, new THREE.Vector3(0.7, -0.7, 0), 0.29);
-    this.foreR = makeRest(bForeR, bHandR, new THREE.Vector3(0.7, -0.7, 0), 0.25);
-    this.handR = bHandR ? makeRest(bHandR, null, new THREE.Vector3(0.7, -0.7, 0), 0.08) : null;
+    // Arms: elbow bends toward +Z (back) in bind A-pose -> backHint defines consistent elbow plane!
+    this.clavicleL = bClavL ? makeRest(bClavL, bArmL, new THREE.Vector3(-1, 0, 0), 0.18, backHint) : null;
+    this.armL = makeRest(bArmL, bForeL, new THREE.Vector3(-0.62, -0.78, 0.06), 0.292, backHint);
+    this.foreL = makeRest(bForeL, bHandL, new THREE.Vector3(-0.5, -0.71, -0.49), 0.271, backHint);
+    this.handL = bHandL ? makeRest(bHandL, null, new THREE.Vector3(-0.5, -0.71, -0.49), 0.08, backHint) : null;
 
-    this.thighL = makeRest(bThighL, bShinL, new THREE.Vector3(0, -1, 0), 0.42);
-    this.shinL = makeRest(bShinL, bFootL, new THREE.Vector3(0, -1, 0), 0.4);
-    this.footL = makeRest(bFootL, null, new THREE.Vector3(0, 0, -1), 0.18);
+    this.clavicleR = bClavR ? makeRest(bClavR, bArmR, new THREE.Vector3(1, 0, 0), 0.18, backHint) : null;
+    this.armR = makeRest(bArmR, bForeR, new THREE.Vector3(0.62, -0.78, 0.06), 0.292, backHint);
+    this.foreR = makeRest(bForeR, bHandR, new THREE.Vector3(0.5, -0.71, -0.49), 0.271, backHint);
+    this.handR = bHandR ? makeRest(bHandR, null, new THREE.Vector3(0.5, -0.71, -0.49), 0.08, backHint) : null;
 
-    this.thighR = makeRest(bThighR, bShinR, new THREE.Vector3(0, -1, 0), 0.42);
-    this.shinR = makeRest(bShinR, bFootR, new THREE.Vector3(0, -1, 0), 0.4);
-    this.footR = makeRest(bFootR, null, new THREE.Vector3(0, 0, -1), 0.18);
+    // Legs: knee hinge axis points along +X (rightHint)
+    this.thighL = makeRest(bThighL, bShinL, new THREE.Vector3(0, -1, 0), 0.421, rightHint);
+    this.shinL = makeRest(bShinL, bFootL, new THREE.Vector3(0, -1, 0), 0.435, rightHint);
+    this.footL = makeRest(bFootL, null, new THREE.Vector3(0, 0, -1), 0.18, rightHint);
+
+    this.thighR = makeRest(bThighR, bShinR, new THREE.Vector3(0, -1, 0), 0.421, rightHint);
+    this.shinR = makeRest(bShinR, bFootR, new THREE.Vector3(0, -1, 0), 0.435, rightHint);
+    this.footR = makeRest(bFootR, null, new THREE.Vector3(0, 0, -1), 0.18, rightHint);
+
+    this.floorProbes = [
+      { bone: bHips, radius: 0.11 },
+      { bone: bChest, radius: 0.145 },
+      { bone: bHead, radius: 0.13 },
+      { bone: bArmL, radius: 0.075 },
+      { bone: bForeL, radius: 0.06 },
+      { bone: bArmR, radius: 0.075 },
+      { bone: bForeR, radius: 0.06 },
+      { bone: bShinL, radius: 0.075 },
+      { bone: bFootL, radius: 0.078 },
+      { bone: bShinR, radius: 0.075 },
+      { bone: bFootR, radius: 0.078 },
+    ];
+    if (bHandL) this.floorProbes.push({ bone: bHandL, radius: 0.045 });
+    if (bHandR) this.floorProbes.push({ bone: bHandR, radius: 0.045 });
   }
 
-  /** Reset every bone back to exact imported A-pose bind transform. */
+  /** Forward far-distance accessory culling to the modular outfit rig. */
+  setFarDetail(far: boolean): void {
+    this.operator.setFarDetail(far);
+  }
+
+  /** Reset every bone and corrective knee morph back to exact imported bind pose. */
   resetToBind(): void {
     for (let i = 0; i < this.allBones.length; i++) {
       const r = this.allBones[i];
       r.bone.position.copy(r.bindLocalPos);
       r.bone.quaternion.copy(r.bindLocalQuat);
     }
+    this.operator.resetKneeCorrectives();
+  }
+
+  /** Lowest skinned body Y in world space (<= 0), using 13 anatomical bone clearance spheres. */
+  getFloorDepth(): number {
+    this.root.updateMatrixWorld(true);
+    let minY = 0;
+    for (let i = 0; i < this.floorProbes.length; i++) {
+      const p = this.floorProbes[i];
+      p.bone.getWorldPosition(vTmp);
+      const bottom = vTmp.y - p.radius;
+      if (bottom < minY) minY = bottom;
+    }
+    return minY;
+  }
+
+  /** World-space point directly in front of the CT smoked goggles for blinded hand-shielding IK. */
+  getGoggleShieldTarget(out: THREE.Vector3): THREE.Vector3 {
+    this.head.bone.getWorldPosition(out);
+    this.head.bone.getWorldQuaternion(qTmp);
+    // Convert head bone world orientation into character-forward delta so +Z/-Z stays exact
+    qHeadDelta.copy(qTmp).multiply(qTmp2.copy(this.head.bindWorldQuat).invert());
+    vTmp.set(0.015, 0.035, -0.22).applyQuaternion(qHeadDelta);
+    return out.add(vTmp);
   }
 
   /**
@@ -428,28 +474,37 @@ export class SkinnedBotRig {
     deltaQ: THREE.Quaternion,
     outWorldQ: THREE.Quaternion,
   ): void {
-    // Desired world orientation = deltaQ * bindWorldQuat
     outWorldQ.copy(deltaQ).multiply(rest.bindWorldQuat);
-    // Convert to parent bone's local space
     rest.bone.quaternion.copy(parentWorldQ).invert().multiply(outWorldQ);
   }
 
   /**
-   * Rotate a limb segment from its exact A-pose bind direction onto `targetDir`
-   * in character-root space, respecting parent orientation cleanly.
+   * Twist-free orthonormal limb segment alignment: maps `(rest.bindDir, rest.bindLateral)`
+   * cleanly onto `(targetDir, lateralHint)` in character-root space, eliminating forearm
+   * pretzel twists and upside-down knee pads across every pose & ragdoll fall.
    */
-  private aimBoneSegment(
+  private aimBoneTwistFree(
     rest: BoneRest,
     parentWorldQ: THREE.Quaternion,
     targetDir: THREE.Vector3,
+    lateralHint: THREE.Vector3,
     outWorldQ: THREE.Quaternion,
   ): void {
-    qSwing.setFromUnitVectors(rest.bindDir, targetDir);
-    outWorldQ.copy(qSwing).multiply(rest.bindWorldQuat);
+    vLat.copy(lateralHint).addScaledVector(targetDir, -lateralHint.dot(targetDir));
+    if (vLat.lengthSq() < 1e-5) {
+      qSwing.setFromUnitVectors(rest.bindDir, targetDir);
+      outWorldQ.copy(qSwing).multiply(rest.bindWorldQuat);
+    } else {
+      vLat.normalize();
+      vThird.crossVectors(targetDir, vLat).normalize();
+      m4.makeBasis(targetDir, vLat, vThird).multiply(rest.bindFrameInv);
+      qSwing.setFromRotationMatrix(m4);
+      outWorldQ.copy(qSwing).multiply(rest.bindWorldQuat);
+    }
     rest.bone.quaternion.copy(parentWorldQ).invert().multiply(outWorldQ);
   }
 
-  /** Drive the skinned mesh in living combat stance (walk, crouch, aim, IK rifle hold). */
+  /** Drive the skinned mesh in living combat stance (walk, crouch, aim, twist-free IK rifle hold). */
   applyLiving(s: SkinnedPoseInput): void {
     this.resetToBind();
 
@@ -487,7 +542,20 @@ export class SkinnedBotRig {
     qDelta4.setFromEuler(eTmp).premultiply(qDelta3);
     this.applyBoneWorldDelta(this.head, headParentQ, qDelta4, qHeadW);
 
-    // 4. Legs (hip pitch + spread, knee flexion, ankle dorsiflexion)
+    // 4. Gentle ergonomic clavicle roll-in toward the rifle (reduces combat-shirt armpit stretch)
+    const blind = s.blinded ?? 0;
+    if (this.clavicleL) {
+      eTmp.set(0.05 + blind * 0.14, 0.16, 0.06 + blind * 0.12, 'XYZ');
+      qDelta4.setFromEuler(eTmp).premultiply(qDelta3);
+      this.applyBoneWorldDelta(this.clavicleL, qChestW, qDelta4, qClavLW);
+    }
+    if (this.clavicleR) {
+      eTmp.set(0.05, -0.14, -0.05, 'XYZ');
+      qDelta4.setFromEuler(eTmp).premultiply(qDelta3);
+      this.applyBoneWorldDelta(this.clavicleR, qChestW, qDelta4, qClavRW);
+    }
+
+    // 5. Legs (hip pitch + spread, knee flexion, ankle dorsiflexion)
     this.applyLivingLeg(
       this.thighL, this.shinL, this.footL,
       qDelta, qHipsW,
@@ -499,10 +567,37 @@ export class SkinnedBotRig {
       s.legRHip, s.legRKnee, s.legRAnkle, s.legRSpread,
     );
 
-    // 5. Real-time 2-bone arm IK from A-pose shoulders straight onto the weapon grips!
+    // 6. Drive Astra's V2 knee-flexion corrective morph targets (skipped on far bots for extra speed)
+    if (!s.farDetail) {
+      this.operator.updateKneeCorrectives();
+    }
+
+    // 7. Real-time twist-free 2-bone arm IK from A-pose shoulders straight onto weapon grips / goggles!
     this.root.updateMatrixWorld(true);
-    this.solveSkinnedArmIK(this.armL, this.foreL, qChestW, s.gripLWorld, -0.88, -0.6, 0.35);
-    this.solveSkinnedArmIK(this.armR, this.foreR, qChestW, s.gripRWorld, 0.88, -0.6, 0.35);
+    this.solveSkinnedArmIK(
+      this.armL,
+      this.foreL,
+      this.handL,
+      this.clavicleL ? qClavLW : qChestW,
+      s.gripLWorld,
+      -0.88,
+      -0.6 + blind * 0.85,
+      0.35 - blind * 0.55,
+      -1,
+      blind,
+    );
+    this.solveSkinnedArmIK(
+      this.armR,
+      this.foreR,
+      this.handR,
+      this.clavicleR ? qClavRW : qChestW,
+      s.gripRWorld,
+      0.88,
+      -0.6,
+      0.35,
+      1,
+      0,
+    );
   }
 
   private applyLivingLeg(
@@ -516,54 +611,51 @@ export class SkinnedBotRig {
     ankleAngle: number,
     spreadRoll: number,
   ): void {
-    // Thigh rotates forward (+X in Three.js rotates −Y toward −Z) + outward spread
     eTmp.set(hipPitch, 0, spreadRoll, 'XYZ');
     qLeg1.copy(pelvisDeltaQ).multiply(qTmp.setFromEuler(eTmp));
     this.applyBoneWorldDelta(thigh, hipsWorldQ, qLeg1, qThighW);
 
-    // Shin bends backward (−kneeBend) relative to thigh
     eTmp.set(-kneeBend, 0, 0, 'XYZ');
     qLeg2.copy(qLeg1).multiply(qTmp.setFromEuler(eTmp));
     this.applyBoneWorldDelta(shin, qThighW, qLeg2, qShinW);
 
-    // Foot compensates shin pitch to stay flat on the floor
     eTmp.set(-ankleAngle, 0, 0, 'XYZ');
     qLeg3.copy(qLeg2).multiply(qTmp.setFromEuler(eTmp));
     this.applyBoneWorldDelta(foot, qShinW, qLeg3, qFootW);
   }
 
   /**
-   * 2-bone IK directly in model-root space that folds the A-pose skinned arms
-   * onto the rifle grip and foregrip seamlessly.
+   * Twist-free 2-bone arm IK in model-root space that folds the A-pose shoulders,
+   * elbows, and gloved wrists cleanly onto the weapon grips (or goggle shield).
    */
   private solveSkinnedArmIK(
     arm: BoneRest,
     fore: BoneRest,
-    chestWorldQ: THREE.Quaternion,
+    hand: BoneRest | null,
+    fallbackParentQ: THREE.Quaternion,
     targetWorld: THREE.Vector3,
     poleX: number,
     poleY: number,
     poleZ: number,
+    side: -1 | 1,
+    blinded: number,
   ): void {
-    // Convert target from world into model-root local space
     this.root.updateMatrixWorld(true);
     mInvRoot.copy(this.root.matrixWorld).invert();
     vTarget.copy(targetWorld).applyMatrix4(mInvRoot);
 
-    // Shoulder joint position in model-root space
     arm.bone.getWorldPosition(vShoulder).applyMatrix4(mInvRoot);
-    // Parent bone world orientation in model-root space
     const parentBone = arm.bone.parent;
     if (parentBone) {
       parentBone.getWorldQuaternion(qParentArm);
       this.root.getWorldQuaternion(qTmp).invert();
       qParentArm.premultiply(qTmp);
     } else {
-      qParentArm.copy(chestWorldQ);
+      qParentArm.copy(fallbackParentQ);
     }
 
     const a = arm.len;
-    const b = fore.len + 0.055; // wrist → palm grip centre
+    const b = fore.len + 0.055; // wrist -> gloved palm grip centre
 
     vTo.copy(vTarget).sub(vShoulder);
     const rawD = vTo.length();
@@ -585,8 +677,31 @@ export class SkinnedBotRig {
     if (vForeDir.lengthSq() < 1e-6) vForeDir.copy(vUpperDir);
     else vForeDir.normalize();
 
-    this.aimBoneSegment(arm, qParentArm, vUpperDir, qArmW);
-    this.aimBoneSegment(fore, qArmW, vForeDir, qForeW);
+    // Elbow outward hint points from elbow away from shoulder-to-target chord (= vPerp -> matches bind +Z elbow back!)
+    this.aimBoneTwistFree(arm, qParentArm, vUpperDir, vPerp, qArmW);
+    if (side === -1) {
+      // Natural anatomical forearm supination when cradling the rifle handguard (palm turns upward under rail),
+      // smoothly blending back to pronated palm-shield orientation when blinded by an M84 flashbang!
+      const supinateAngle = 1.05 * (1 - blinded);
+      qSupinate.setFromAxisAngle(vForeDir, supinateAngle);
+      vForeLat.copy(vPerp).applyQuaternion(qSupinate);
+      this.aimBoneTwistFree(fore, qArmW, vForeDir, vForeLat, qForeW);
+    } else {
+      this.aimBoneTwistFree(fore, qArmW, vForeDir, vPerp, qForeW);
+    }
+
+    // Subtle anatomical wrist pose so tactical gloves wrap naturally onto pistol grip & handguard
+    if (hand) {
+      if (side === 1) {
+        // Right trigger hand: natural inward trigger-finger alignment on pistol grip
+        eTmp.set(-0.12, 0.08, -0.06, 'XYZ');
+      } else {
+        // Left support hand: cradled palm under handguard (or flattened shield palm when blinded)
+        eTmp.set(0.06 - blinded * 0.22, 0.08 + blinded * 0.14, 0.16 - blinded * 0.28, 'XYZ');
+      }
+      qTmp.setFromEuler(eTmp);
+      hand.bone.quaternion.copy(hand.bindLocalQuat).multiply(qTmp);
+    }
   }
 
   /**
@@ -634,8 +749,8 @@ export class SkinnedBotRig {
   }
 
   /**
-   * Drive all 19 bones of the SkinnedMesh directly from our solved 15-particle
-   * Verlet `Ragdoll` (seamless realistic corpses, zero rigid seams!).
+   * Drive all 19 bones + V2 knee morphs of the SkinnedMesh directly from our
+   * solved 15-particle Verlet `Ragdoll` (seamless realistic corpses, zero twists!).
    */
   applyFromRagdoll(rag: Ragdoll, groupX: number, groupZ: number): void {
     this.resetToBind();
@@ -666,7 +781,6 @@ export class SkinnedBotRig {
     m4.makeBasis(vRight, vUp, vBack);
     qPelvisDelta.setFromRotationMatrix(m4);
 
-    // Move hips to ragdoll pelvis position (converted into hips parent bone space)
     vTmp.set(
       rag.x[RG_PELVIS] - groupX,
       rag.y[RG_PELVIS],
@@ -710,23 +824,32 @@ export class SkinnedBotRig {
     }
     this.applyBoneWorldDelta(this.head, headParent, qHeadDelta, qHeadW);
 
-    // Arms & Legs aim cleanly along solved ragdoll segments
+    // Arms & Legs aim with twist-free bend planes (zero flipped boots or backwards knees!)
     let armLParentQ = qChestW;
     if (this.clavicleL) {
       this.applyBoneWorldDelta(this.clavicleL, qChestW, qChestDelta, qShTmpW);
       armLParentQ = qShTmpW;
     }
-    this.aimRagdollLimb(rag, RG_SHOULDER_L, RG_ELBOW_L, RG_HAND_L, this.armL, this.foreL, armLParentQ);
+    this.aimRagdollLimb(rag, RG_SHOULDER_L, RG_ELBOW_L, RG_HAND_L, this.armL, this.foreL, armLParentQ, vBack2, false);
 
     let armRParentQ = qChestW;
     if (this.clavicleR) {
       this.applyBoneWorldDelta(this.clavicleR, qChestW, qChestDelta, qShTmpW);
       armRParentQ = qShTmpW;
     }
-    this.aimRagdollLimb(rag, RG_SHOULDER_R, RG_ELBOW_R, RG_HAND_R, this.armR, this.foreR, armRParentQ);
+    this.aimRagdollLimb(rag, RG_SHOULDER_R, RG_ELBOW_R, RG_HAND_R, this.armR, this.foreR, armRParentQ, vBack2, false);
 
-    this.aimRagdollLimb(rag, RG_HIP_L, RG_KNEE_L, RG_FOOT_L, this.thighL, this.shinL, qHipsW);
-    this.aimRagdollLimb(rag, RG_HIP_R, RG_KNEE_R, RG_FOOT_R, this.thighR, this.shinR, qHipsW);
+    this.aimRagdollLimb(rag, RG_HIP_L, RG_KNEE_L, RG_FOOT_L, this.thighL, this.shinL, qHipsW, vRight, true);
+    this.aimRagdollLimb(rag, RG_HIP_R, RG_KNEE_R, RG_FOOT_R, this.thighR, this.shinR, qHipsW, vRight, true);
+
+    // Relaxed natural ankle rest so boots lie cleanly with gravity
+    eTmp.set(-0.22, -0.14, 0.06, 'XYZ');
+    this.footL.bone.quaternion.copy(this.footL.bindLocalQuat).multiply(qTmp.setFromEuler(eTmp));
+    eTmp.set(-0.22, 0.14, -0.06, 'XYZ');
+    this.footR.bone.quaternion.copy(this.footR.bindLocalQuat).multiply(qTmp.setFromEuler(eTmp));
+
+    // Keep V2 knee pads deformed cleanly on fallen corpses too
+    this.operator.updateKneeCorrectives();
   }
 
   private aimRagdollLimb(
@@ -737,6 +860,8 @@ export class SkinnedBotRig {
     upper: BoneRest,
     lower: BoneRest,
     parentWorldQ: THREE.Quaternion,
+    fallbackLateral: THREE.Vector3,
+    isLeg: boolean,
   ): void {
     vDir1.set(rag.x[b] - rag.x[a], rag.y[b] - rag.y[a], rag.z[b] - rag.z[a]);
     if (vDir1.lengthSq() < 1e-6) vDir1.copy(upper.bindDir);
@@ -746,8 +871,38 @@ export class SkinnedBotRig {
     if (vDir2.lengthSq() < 1e-6) vDir2.copy(vDir1);
     else vDir2.normalize();
 
-    this.aimBoneSegment(upper, parentWorldQ, vDir1, qArmW);
-    this.aimBoneSegment(lower, qArmW, vDir2, qForeW);
+    if (isLeg) {
+      // Knee hinge axis (+Right) from thigh × shin, aligned with pelvis right
+      vBend.crossVectors(vDir1, vDir2);
+      const s = vBend.length();
+      if (s > 0.14) {
+        vBend.multiplyScalar(1 / s);
+        if (vBend.dot(fallbackLateral) < 0) vBend.negate();
+        const w = Math.min(1, (s - 0.14) / 0.35);
+        vLimbLat.copy(fallbackLateral).lerp(vBend, w).normalize();
+      } else {
+        vLimbLat.copy(fallbackLateral);
+      }
+    } else {
+      // Elbow outward axis (points behind elbow, matching bind +Z backHint)
+      vBend.copy(vDir1).sub(vDir2);
+      const s = vBend.length();
+      if (s > 0.14) {
+        vBend.multiplyScalar(1 / s);
+        const w = Math.min(1, (s - 0.14) / 0.35);
+        vLimbLat.copy(fallbackLateral).lerp(vBend, w).normalize();
+      } else {
+        vLimbLat.copy(fallbackLateral);
+      }
+    }
+
+    this.aimBoneTwistFree(upper, parentWorldQ, vDir1, vLimbLat, qArmW);
+    this.aimBoneTwistFree(lower, qArmW, vDir2, vLimbLat, qForeW);
+  }
+
+  dispose(): void {
+    this.operator.dispose();
+    this.root.removeFromParent();
   }
 }
 
@@ -757,6 +912,8 @@ const eTmp = new THREE.Euler();
 const m4 = new THREE.Matrix4();
 const mInvRoot = new THREE.Matrix4();
 const qTmp = new THREE.Quaternion();
+const qTmp2 = new THREE.Quaternion();
+const qSupinate = new THREE.Quaternion();
 const qSwing = new THREE.Quaternion();
 const qDelta = new THREE.Quaternion();
 const qDelta2 = new THREE.Quaternion();
@@ -767,6 +924,8 @@ const qSpineW = new THREE.Quaternion();
 const qChestW = new THREE.Quaternion();
 const qNeckW = new THREE.Quaternion();
 const qHeadW = new THREE.Quaternion();
+const qClavLW = new THREE.Quaternion();
+const qClavRW = new THREE.Quaternion();
 const qLeg1 = new THREE.Quaternion();
 const qLeg2 = new THREE.Quaternion();
 const qLeg3 = new THREE.Quaternion();
@@ -783,6 +942,11 @@ const qHeadDelta = new THREE.Quaternion();
 const qMidDelta = new THREE.Quaternion();
 
 const vTmp = new THREE.Vector3();
+const vLat = new THREE.Vector3();
+const vForeLat = new THREE.Vector3();
+const vThird = new THREE.Vector3();
+const vBend = new THREE.Vector3();
+const vLimbLat = new THREE.Vector3();
 const vTarget = new THREE.Vector3();
 const vShoulder = new THREE.Vector3();
 const vTo = new THREE.Vector3();
@@ -803,10 +967,11 @@ const vBack3 = new THREE.Vector3();
 const vDir1 = new THREE.Vector3();
 const vDir2 = new THREE.Vector3();
 
-/** Clear cached GLTF character and weapon templates. */
+/** Clear cached modular character & world weapon templates. */
 export function disposeSkinnedBots(): void {
   charCache.clear();
   charPromises.clear();
   weaponGlbCache.clear();
   weaponGlbPromises.clear();
+  disposeCharacterAssets();
 }

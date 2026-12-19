@@ -64,6 +64,7 @@ import {
 } from '../renderer/textures';
 import { buildStaticScene, type StaticScene } from '../renderer/scene-builder';
 import { BotModel, disposeBotMaterials, type BotPose } from '../renderer/bot-models';
+import { setCharacterAnisotropy } from '../renderer/character-assets';
 import { buildArenaEnvMap } from '../renderer/env-map';
 import { EffectsPool } from '../renderer/effects-pool';
 import { disposeGrenadeTemplates } from '../renderer/grenade-models';
@@ -404,6 +405,7 @@ export class GameEngine {
       this.renderer.capabilities.getMaxAnisotropy(),
     );
     setWeaponAnisotropy(aniso);
+    setCharacterAnisotropy(aniso);
 
     this.camera = new THREE.PerspectiveCamera(BASE_FOV, 1, 0.02, 140);
     this.camera.rotation.order = 'YXZ';
@@ -2750,9 +2752,14 @@ export class GameEngine {
       let skipDetail = false;
       if (b.alive) {
         this.botSphere.center.set(bx, 0.95, bz);
-        this.botSphere.radius = 1.35;
+        this.botSphere.radius = 1.55;
+        skipDetail = !this.frustum.intersectsSphere(this.botSphere);
+      } else {
+        this.botSphere.center.set(bx, 0.45, bz);
+        this.botSphere.radius = 2.25;
         skipDetail = !this.frustum.intersectsSphere(this.botSphere);
       }
+      const camDist = Math.hypot(bx - px, bz - pz);
 
       bp.x = bx;
       bp.z = bz;
@@ -2780,6 +2787,8 @@ export class GameEngine {
       bp.deathKickZ = b.deathKickZ;
       bp.firing = b.firing;
       bp.skipDetail = skipDetail;
+      bp.camDist = camDist;
+      bp.farDetailDist = this.perfProfile.botDetailDist;
       model.apply(bp);
     }
 
@@ -3094,6 +3103,7 @@ export class GameEngine {
     );
     applyTextureAnisotropy(this.textures, aniso);
     setWeaponAnisotropy(aniso);
+    setCharacterAnisotropy(aniso);
     this.staticScene.setProfile(this.perfProfile);
     this.grenades.setProfile(this.perfProfile);
 
