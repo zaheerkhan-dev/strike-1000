@@ -47,14 +47,14 @@ export const ACTIONS: Record<TouchActionId, ActionMeta> = {
     label: 'ZOOM',
     glyph: 'zoom',
     tone: 'zoom',
-    hint: 'Scope · AWP cycles 4× → 9× → off',
+    hint: 'Scope · AWP cycles 3× → 8× → off',
   },
   jump: { label: 'JUMP', glyph: 'chevronUp', tone: 'default', hint: 'Ceiling-clamped hop' },
   crouch: {
     label: 'CROUCH',
     glyph: 'chevronDown',
     tone: 'default',
-    hint: 'Duck below the 1.20 m brick',
+    hint: 'Duck below the 1.35 m brick',
   },
   reload: { label: 'RELOAD', glyph: 'rotate', tone: 'default', hint: 'Magazine change' },
   lastWeapon: {

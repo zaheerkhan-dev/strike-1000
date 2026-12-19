@@ -12,9 +12,11 @@ const BRICK = SOLIDS.filter((s) => s.kind === 'brick');
 const B = MAP_META.bounds;
 const VB = `${B.minX} ${B.minZ} ${B.maxX - B.minX} ${B.maxZ - B.minZ}`;
 
-/** 4 m floor grid, derived from the shell bounds (never a literal list). */
-const GRID: number[] = [];
-for (let g = Math.ceil(B.minX / 4) * 4; g <= B.maxX; g += 4) GRID.push(g);
+/** 4 m floor grid, derived independently from X and Z shell bounds. */
+const GRID_X: number[] = [];
+for (let g = Math.ceil(B.minX / 4) * 4; g <= B.maxX; g += 4) GRID_X.push(g);
+const GRID_Z: number[] = [];
+for (let g = Math.ceil(B.minZ / 4) * 4; g <= B.maxZ; g += 4) GRID_Z.push(g);
 
 /** Blip geometry keeps its on-screen size as the floorplan grows. */
 const S = MAP_META.width / 36;
@@ -42,12 +44,14 @@ export const Radar = memo(function Radar({ blips, ffa = false }: { blips: RadarB
           fill="#0d0b09"
         />
         {/* floor grid */}
-        {GRID.map((g) => (
-          <g key={g} stroke="rgba(120,140,170,0.09)" strokeWidth={0.08}>
-            <line x1={g} y1={B.minZ} x2={g} y2={B.maxZ} />
-            <line x1={B.minX} y1={g} x2={B.maxX} y2={g} />
-          </g>
-        ))}
+        <g stroke="rgba(120,140,170,0.09)" strokeWidth={0.08}>
+          {GRID_X.map((gx) => (
+            <line key={`x${gx}`} x1={gx} y1={B.minZ} x2={gx} y2={B.maxZ} />
+          ))}
+          {GRID_Z.map((gz) => (
+            <line key={`z${gz}`} x1={B.minX} y1={gz} x2={B.maxX} y2={gz} />
+          ))}
+        </g>
 
         {/* ashlar shell + pillars */}
         {STONE.map((s, i) => (

@@ -171,7 +171,7 @@ export class LightingDirector {
       0.11 * Math.sin(time * 8.7 + p) +
       0.05 * Math.sin(time * 19.3 + p * 1.9) +
       0.03 * Math.sin(time * 2.6 + p * 0.6);
-    return v.baseIntensity * flicker * (0.16 + 0.84 * aliveRatio);
+    return v.baseIntensity * flicker * aliveRatio;
   }
 
   update(

@@ -152,7 +152,11 @@ class GyroController {
     if (this.listening || typeof window === 'undefined') return;
     window.addEventListener('deviceorientation', this.onOrientation, { passive: true });
     this.listening = true;
-    if (this.status === 'idle') this.status = 'granted';
+    const ctor = (window as unknown as { DeviceOrientationEvent?: OrientationEventCtor })
+      .DeviceOrientationEvent;
+    if (this.status === 'idle' && typeof ctor?.requestPermission !== 'function') {
+      this.status = 'granted';
+    }
   }
 
   private onOrientation = (e: DeviceOrientationEvent): void => {
@@ -161,16 +165,15 @@ class GyroController {
     if (e.alpha == null || e.beta == null || e.gamma == null) return;
     if (this.config.mode === 'off') return;
     if (this.pausedFn?.()) {
-      // Re-baseline: otherwise the first event after unpausing applies every
-      // degree the phone picked up while the sim was frozen.
-      this.hasPrev = false;
+      // Re-baseline and flush residuals so unpausing never snaps the camera.
+      this.recenter();
       return;
     }
 
     const scoped = this.scopedFn?.() ?? false;
     if (this.config.mode === 'scope' && !scoped) {
-      // Re-baseline so scoping in never applies the rotation banked while hip.
-      this.hasPrev = false;
+      // Re-baseline and flush residuals so scoping in never applies banked rotation.
+      this.recenter();
       return;
     }
 
@@ -194,13 +197,16 @@ class GyroController {
     }
 
     this.qInv.copy(this.qPrev).invert();
+    // World-frame delta keeps horizon yaw stable; device-local delta keeps pitch consistent at all headings!
     this.qDelta.copy(this.q).multiply(this.qInv);
-    this.euler.setFromQuaternion(this.qDelta, 'YXZ');
+    const worldYaw = this.euler.setFromQuaternion(this.qDelta, 'YXZ').y;
+    this.qDelta.copy(this.qInv).multiply(this.q);
+    const localPitch = this.euler.setFromQuaternion(this.qDelta, 'YXZ').x;
     this.qPrev.copy(this.q);
 
     const sens = scoped ? this.config.scopeSens : this.config.sens;
-    const yaw = (INVERT_YAW ? 1 : -1) * this.euler.y * sens;
-    const pitch = (INVERT_PITCH ? 1 : -1) * this.euler.x * sens;
+    const yaw = (INVERT_YAW ? 1 : -1) * worldYaw * sens;
+    const pitch = (INVERT_PITCH ? 1 : -1) * localPitch * sens;
 
     this.samples++;
     this.emit(yaw, pitch, now);

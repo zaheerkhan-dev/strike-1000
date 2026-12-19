@@ -13,6 +13,7 @@
  * `hydrateAuthored()` swaps AK-47 / M4A1 pads onto their real LOD2 geometry.
  */
 import * as THREE from '../three';
+import { CEILING_Y } from '../constants';
 import type { AABB, WeaponId, WeaponPickupDef } from '../types';
 import { loadWeaponPickupGeometry } from './weapon-models';
 
@@ -135,7 +136,7 @@ function mergeBoxes(geos: THREE.BufferGeometry[]): THREE.BufferGeometry {
 
 /** Nearest flat pose: pitch and roll both snap to a multiple of π. */
 function nearestFlat(angle: number): number {
-  return Math.round(angle / Math.PI) * Math.PI;
+  return Math.round(angle / (Math.PI * 2)) * (Math.PI * 2);
 }
 
 /* ---------------------------------------------------------------- system */
@@ -475,7 +476,12 @@ export class PickupSystem {
     for (let i = 0; i < this.count; i++) {
       const b = this.bodies[i];
       if (b.sleeping) continue;
-      this.step(b, safeDt);
+      const spd = Math.hypot(b.vx, b.vy, b.vz);
+      const steps = spd * safeDt > 0.12 ? Math.min(4, Math.ceil((spd * safeDt) / 0.12)) : 1;
+      const subDt = safeDt / steps;
+      for (let s = 0; s < steps && !b.sleeping; s++) {
+        this.step(b, subDt);
+      }
       this.writeMatrix(i);
     }
   }
@@ -492,15 +498,31 @@ export class PickupSystem {
     b.ay *= spinAir;
     b.az *= spinAir;
 
+    const prevY = b.y;
     b.x += b.vx * dt;
     b.y += b.vy * dt;
     b.z += b.vz * dt;
     b.rx += b.ax * dt;
     b.ry += b.ay * dt;
     b.rz += b.az * dt;
+    if (b.y > CEILING_Y - REST_Y) {
+      b.y = CEILING_Y - REST_Y;
+      if (b.vy > 0) b.vy = -b.vy * BOUNCE;
+    }
     this.refreshRot(b);
 
-    /* ---- floor contact sampled at three points along the barrel ---- */
+    /* ---- support surface under the rifle (floor y=0 or low brick top) ---- */
+    let supportY = 0;
+    for (let k = 0; k < this.solids.length; k++) {
+      const box = this.solids[k];
+      if (box.maxY >= CEILING_Y - 0.25) continue;
+      if (b.x + 0.12 <= box.minX || b.x - 0.12 >= box.maxX || b.z + 0.12 <= box.minZ || b.z - 0.12 >= box.maxZ) continue;
+      if (prevY >= box.maxY + REST_Y - 0.08 && b.y <= box.maxY + REST_Y + 0.04) {
+        if (box.maxY > supportY) supportY = box.maxY;
+      }
+    }
+
+    /* ---- floor / brick-top contact sampled at three points along the barrel ---- */
     let lowest = Infinity;
     let lowArmX = 0;
     let lowArmZ = 0;
@@ -514,12 +536,13 @@ export class PickupSystem {
       }
     }
 
+    const restHeight = supportY + REST_Y;
     let onFloor = false;
     /** Signed gap to the nearest flat pose (0 = lying perfectly flat). */
     let dRx = 0;
     let dRz = 0;
-    if (lowest < REST_Y) {
-      b.y += REST_Y - lowest;
+    if (lowest < restHeight) {
+      b.y += restHeight - lowest;
       onFloor = true;
 
       const impact = b.vy;
@@ -562,6 +585,7 @@ export class PickupSystem {
 
       for (let k = 0; k < this.solids.length; k++) {
         const box = this.solids[k];
+        if (box.maxY < CEILING_Y - 0.25 && supportY >= box.maxY - 0.01) continue;
         if (py > box.maxY + REST_Y || py < box.minY - REST_Y) continue;
         if (px <= box.minX - REST_Y || px >= box.maxX + REST_Y) continue;
         if (pz <= box.minZ - REST_Y || pz >= box.maxZ + REST_Y) continue;
@@ -614,7 +638,7 @@ export class PickupSystem {
     ) {
       b.rx = nearestFlat(b.rx);
       b.rz = nearestFlat(b.rz);
-      b.y = REST_Y;
+      b.y = restHeight;
       b.vx = b.vy = b.vz = 0;
       b.ax = b.ay = b.az = 0;
       b.sleeping = true;
@@ -656,8 +680,8 @@ export class PickupSystem {
       this.procedural.instanceMatrix.needsUpdate = true;
     }
 
-    /* Floor glow follows the gun so the pad still reads as a pickup. */
-    sPos.set(b.x, 0.025, b.z);
+    /* Floor glow follows the gun at y = 0.008 (below LOD2 rifle, above contact AO). */
+    sPos.set(b.x, Math.max(0.008, b.y - REST_Y + 0.008), b.z);
     sMat.compose(sPos, Q_FLAT, ONE);
     this.glow.setMatrixAt(i, sMat);
     this.glow.instanceMatrix.needsUpdate = true;

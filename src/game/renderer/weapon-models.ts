@@ -483,20 +483,26 @@ function getOrSynthesizeSkinTexture(res: SharedWeaponResources, skinId: SkinId):
       let og = bg;
       let ob = bb;
 
-      if (wr > 0) {
-        or += wr * (c0[0] * f0 - br);
-        og += wr * (c0[1] * f0 - bg);
-        ob += wr * (c0[2] * f0 - bb);
+      const wSum = wr + wg + wb;
+      const wScale = wSum > 1 ? 1 / wSum : 1;
+      const nwr = wr * wScale;
+      const nwg = wg * wScale;
+      const nwb = wb * wScale;
+
+      if (nwr > 0) {
+        or += nwr * (c0[0] * f0 - br);
+        og += nwr * (c0[1] * f0 - bg);
+        ob += nwr * (c0[2] * f0 - bb);
       }
-      if (wg > 0) {
-        or += wg * (c1[0] * f1 - br);
-        og += wg * (c1[1] * f1 - bg);
-        ob += wg * (c1[2] * f1 - bb);
+      if (nwg > 0) {
+        or += nwg * (c1[0] * f1 - br);
+        og += nwg * (c1[1] * f1 - bg);
+        ob += nwg * (c1[2] * f1 - bb);
       }
-      if (wb > 0) {
-        or += wb * (c2[0] * f2 - br);
-        og += wb * (c2[1] * f2 - bg);
-        ob += wb * (c2[2] * f2 - bb);
+      if (nwb > 0) {
+        or += nwb * (c2[0] * f2 - br);
+        og += nwb * (c2[1] * f2 - bg);
+        ob += nwb * (c2[2] * f2 - bb);
       }
 
       dst[bi] = or < 0 ? 0 : or > 255 ? 255 : or | 0;
@@ -1106,6 +1112,8 @@ export function disposeAllWeaponAssets(): void {
   disposeParts(parsedLod2Cache);
   worldLodCache.clear();
   worldOpticNodes.clear();
+  worldOpticState.set(1, false);
+  worldOpticState.set(2, true);
   if (redDotTex) {
     redDotTex.dispose();
     redDotTex = null;

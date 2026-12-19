@@ -24,6 +24,11 @@ export interface GrenadeParts {
   bodyFuze: THREE.Object3D;
   pullPinRing: THREE.Object3D;
   safetySpoon: THREE.Object3D;
+  /** Original local rest positions (non-zero on procedural fallbacks!) */
+  pinRestPos: THREE.Vector3;
+  spoonRestPos: THREE.Vector3;
+  /** Ring grip point inside `root` local space (for exact left-hand pin extraction). */
+  pinGripLocal: THREE.Vector3;
   /** True once backed by the real Blender GLB (false while fallback is shown). */
   isGlb: boolean;
   /** Distance from local y=0 down to the lowest vertex (positive number). */
@@ -146,7 +151,8 @@ export function loadGrenadeTemplate(kind: GrenadeKind): Promise<CachedTemplate |
       const entry: CachedTemplate = { scene: gltf.scene, spoonMesh };
       templateCache.set(kind, entry);
       return entry;
-    } catch {
+    } catch (err) {
+      console.warn(`[grenade-models] Failed to load ${kind} GLB`, err);
       return null;
     } finally {
       pendingLoads.delete(kind);
@@ -189,12 +195,21 @@ export function cloneGrenadeGlb(kind: GrenadeKind): GrenadeParts | null {
     return g;
   };
 
+  const pinObj = pullPinRing ?? dummy();
+  const spoonObj = safetySpoon ?? dummy();
   const metrics = GRENADE_METRICS[kind];
+  const pinGripLocal =
+    kind === 'smoke'
+      ? new THREE.Vector3(-0.025, 0.068, 0.008)
+      : new THREE.Vector3(-0.024, 0.056, 0.006);
   return {
     root,
     bodyFuze: bodyFuze ?? dummy(),
-    pullPinRing: pullPinRing ?? dummy(),
-    safetySpoon: safetySpoon ?? dummy(),
+    pullPinRing: pinObj,
+    safetySpoon: spoonObj,
+    pinRestPos: pinObj.position.clone(),
+    spoonRestPos: spoonObj.position.clone(),
+    pinGripLocal,
     isGlb: true,
     bottomOffset: metrics.bottomOffset,
     height: metrics.height,
@@ -263,10 +278,27 @@ export function createFallbackGrenade(kind: GrenadeKind): GrenadeParts {
     bodyFuze,
     pullPinRing,
     safetySpoon,
+    pinRestPos: pullPinRing.position.clone(),
+    spoonRestPos: safetySpoon.position.clone(),
+    pinGripLocal: pullPinRing.position.clone(),
     isGlb: false,
     bottomOffset: metrics.bottomOffset,
     height: metrics.height,
   };
+}
+
+/** Dispose procedural fallback geometries & materials when swapped or torn down. */
+export function disposeFallbackGrenade(parts: GrenadeParts): void {
+  if (parts.isGlb) return;
+  const mats = new Set<THREE.Material>();
+  parts.root.traverse((obj) => {
+    const m = obj as THREE.Mesh;
+    if (!m.isMesh) return;
+    m.geometry?.dispose();
+    const list = Array.isArray(m.material) ? m.material : [m.material];
+    for (const mat of list) if (mat) mats.add(mat);
+  });
+  mats.forEach((mat) => mat.dispose());
 }
 
 /** Dispose cached GLB template geometries, materials, and textures on full teardown. */

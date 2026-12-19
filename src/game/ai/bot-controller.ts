@@ -272,6 +272,12 @@ export interface Bot {
   blindDirZ: number;
   /** panic blind-fire cooldown */
   blindFireT: number;
+  /* ---- AI pacing & fairness timers ---- */
+  hearingCooldown: number;
+  scopeSettleT: number;
+  coverPeekT: number;
+  lastTargetIsPlayer: boolean;
+  lastTargetBot: Bot | null;
 }
 
 export interface BotWorld {
@@ -282,6 +288,7 @@ export interface BotWorld {
   playerAlive: boolean;
   playerTeam: Team;
   playerCrouch: boolean;
+  playerYaw: number;
   mode: MatchMode;
   time: number;
   noiseX: number;
@@ -490,6 +497,11 @@ export function createBot(
     blindDirX: 0,
     blindDirZ: 1,
     blindFireT: 0,
+    hearingCooldown: 0,
+    scopeSettleT: 0,
+    coverPeekT: 0,
+    lastTargetIsPlayer: false,
+    lastTargetBot: null,
   };
 }
 
@@ -530,6 +542,11 @@ export class BotController {
       b.alerted = Math.max(b.alerted, 1.8);
       if (b.hasTarget) continue;
 
+      const curDist = Math.hypot(b.lastKnownX - b.pos.x, b.lastKnownZ - b.pos.z);
+      const noticeablyCloser = d < curDist * 0.6;
+      if (b.hearingCooldown > 0 && !noticeablyCloser) continue;
+      b.hearingCooldown = 1.0 + Math.random() * 0.4;
+
       const err = d * p.hearingErr;
       const a = Math.random() * Math.PI * 2;
       const r = Math.random() * err;
@@ -547,19 +564,23 @@ export class BotController {
 
   /**
    * Pain-turn / incoming-fire awareness when a bot takes damage.
-   * Unengaged bots immediately spin/flank toward the shooter's direction
-   * instead of walking obliviously while being shot from behind.
+   * Preserves full reaction time on unengaged bots while turning them toward
+   * the approximate threat direction instead of walking obliviously.
    */
   onBotDamaged(bot: Bot, fromX: number, fromZ: number): void {
     if (!bot.alive) return;
     bot.alerted = Math.max(bot.alerted, 2.5);
     if (!bot.hasTarget) {
-      bot.lastKnownX = fromX;
-      bot.lastKnownZ = fromZ;
-      bot.lastKnownT = 0;
-      bot.thinkT = Math.min(bot.thinkT, 0.02);
+      const p = this.params;
+      const d = Math.hypot(fromX - bot.pos.x, fromZ - bot.pos.z);
+      const err = d * p.hearingErr * 0.65;
+      const ang = Math.random() * Math.PI * 2;
+      bot.lastKnownX = fromX + Math.cos(ang) * err * Math.random();
+      bot.lastKnownZ = fromZ + Math.sin(ang) * err * Math.random();
+      bot.lastKnownT = Math.max(bot.lastKnownT, REACQUIRE_GRACE + 0.1);
+      bot.thinkT = Math.min(bot.thinkT, 0.04);
       if (bot.state !== 'RELOAD') {
-        this.repath(bot, nearestNode(fromX, fromZ));
+        this.repath(bot, nearestNode(bot.lastKnownX, bot.lastKnownZ));
         bot.state = 'FLANK';
         bot.stateT = 0;
       }
@@ -579,7 +600,9 @@ export class BotController {
     bot.hasTarget = false;
     bot.targetVisible = false;
     bot.targetBot = null;
+    bot.targetIsPlayer = false;
     bot.aimReady = false;
+    bot.scopeSettleT = 0;
     bot.blindFireT = 0.35 + Math.random() * 0.55;
     // Retreat / stumble away from the blast with slight lateral wobble
     const dx = bot.pos.x - fromX;
@@ -618,6 +641,7 @@ export class BotController {
       bot.hasTarget = false;
       bot.targetVisible = false;
       bot.targetBot = null;
+      bot.targetIsPlayer = false;
       return;
     }
     const p = this.params;
@@ -673,7 +697,7 @@ export class BotController {
       if (!isCurrent && dot < cosFov && !(bot.alerted > 0 && dist < 4.5)) return;
 
       // Check chest first; if brick cover hides the chest, still check standing head peeks
-      // (standing head @ ~1.58 m clears 1.20 m brick, while crouching @ ~0.99 m stays hidden).
+      // (standing head @ ~1.58 m clears 1.35 m brick, while crouching @ ~0.99 m stays hidden).
       const chestY = feetY + height * 0.62;
       const headY = feetY + height * 0.9;
       const chestVis = this.canSee(bot.pos.x, eyeY, bot.pos.z, x, chestY, z, world.solids, world);
@@ -714,16 +738,23 @@ export class BotController {
       bot.hasTarget = false;
       bot.targetVisible = false;
       bot.targetBot = null;
+      bot.targetIsPlayer = false;
+      bot.scopeSettleT = 0;
       bot.lostT += 0.1;
       return;
     }
 
     const wasTargeting = bot.hasTarget;
+    const samePrevTarget =
+      (best.isPlayer && bot.lastTargetIsPlayer) ||
+      (!best.isPlayer && best.bot !== null && best.bot === bot.lastTargetBot);
     // Read *before* the reset below — it is the gap since the last sighting.
     const gap = bot.lastKnownT;
     bot.hasTarget = true;
     bot.targetIsPlayer = best.isPlayer;
     bot.targetBot = best.bot;
+    bot.lastTargetIsPlayer = best.isPlayer;
+    bot.lastTargetBot = best.bot;
     bot.targetX = best.x;
     bot.targetY = best.y;
     bot.targetZ = best.z;
@@ -735,9 +766,11 @@ export class BotController {
     bot.lastKnownZ = best.z;
     bot.lastKnownT = 0;
     bot.lostT = 0;
-    // Re-acquiring a target that never really left does not re-charge the
-    // full reaction delay — that is what made flicker-in-cover feel like aimbot.
-    if (!wasTargeting && gap > REACQUIRE_GRACE) bot.reactionT = p.reaction;
+    // Charge full reaction time on new targets or contacts lost longer than REACQUIRE_GRACE.
+    if (!wasTargeting && (!samePrevTarget || gap > REACQUIRE_GRACE)) {
+      bot.reactionT = p.reaction;
+      bot.scopeSettleT = 0;
+    }
   }
 
   /* --------------------------------------------------------------- paths */
@@ -952,11 +985,19 @@ export class BotController {
             nx = dx / d;
             nz = dz / d;
           }
-          const half = (contact - (d < 1e-4 ? 0 : d)) * 0.5;
-          a.pos.x -= nx * half;
-          a.pos.z -= nz * half;
-          b.pos.x += nx * half;
-          b.pos.z += nz * half;
+          const gap = contact - (d < 1e-4 ? 0 : d);
+          const aHold =
+            (a.state === 'CROUCH_COVER' || a.state === 'ENGAGE') &&
+            Math.hypot(a.vel.x, a.vel.z) < 0.35;
+          const bHold =
+            (b.state === 'CROUCH_COVER' || b.state === 'ENGAGE') &&
+            Math.hypot(b.vel.x, b.vel.z) < 0.35;
+          const wA = aHold && !bHold ? 0.15 : !aHold && bHold ? 0.85 : 0.5;
+          const wB = 1 - wA;
+          a.pos.x -= nx * gap * wA;
+          a.pos.z -= nz * gap * wA;
+          b.pos.x += nx * gap * wB;
+          b.pos.z += nz * gap * wB;
         }
       }
 
@@ -1018,6 +1059,7 @@ export class BotController {
       bot.firing = Math.max(0, bot.firing - dt * 8);
       bot.hitFlinch = Math.max(0, bot.hitFlinch - dt * 6.5);
       bot.blindedT = Math.max(0, bot.blindedT - dt);
+      bot.hearingCooldown = Math.max(0, bot.hearingCooldown - dt);
 
       if (!bot.alive) {
         bot.blindedT = 0;
@@ -1027,10 +1069,24 @@ export class BotController {
 
       /* -------------------------------------------- flashed / blinded AI */
       if (bot.blindedT > 0.35) {
+        const specBlind = WEAPONS[bot.weapon];
         bot.hasTarget = false;
         bot.targetVisible = false;
         bot.targetBot = null;
+        bot.targetIsPlayer = false;
+        bot.scopeSettleT = 0;
         bot.crouchWanted = false;
+        if (bot.reloadT > 0) {
+          bot.reloadT -= dt;
+          if (bot.reloadT <= 0) {
+            const need = specBlind.mag - bot.mag;
+            const take = Math.min(need, bot.reserve);
+            bot.mag += take;
+            bot.reserve -= take;
+            bot.reloadT = 0;
+            bot.shotIndex = 0;
+          }
+        }
         // Stumble slowly away from flash with disoriented yaw wobble
         this.moveTowards(
           bot,
@@ -1039,15 +1095,19 @@ export class BotController {
           p.moveSpeed * 0.44,
           dt,
         );
+        if (bot.stepDist > 2.0) {
+          bot.stepDist = 0;
+          world.botStep(bot);
+        }
         bot.yaw += Math.sin(world.time * 4.2 + bot.id * 1.7) * 0.85 * dt;
         bot.pitch += (-0.12 - bot.pitch) * (1 - Math.exp(-6 * dt));
-        // Occasional panicked wild shot while blind (massive inaccuracy, harmless unless point-blank)
+        // Occasional panicked wild shot while blind (real hitscan — dangerous only point-blank!)
         bot.blindFireT -= dt;
-        const specBlind = WEAPONS[bot.weapon];
         if (bot.blindFireT <= 0 && bot.mag > 0 && bot.reloadT <= 0 && bot.blindedT > 0.9) {
           bot.blindFireT = 0.65 + Math.random() * 0.9;
           bot.mag--;
           bot.firing = 1;
+          bot.spawnProtect = 0;
           const wy = bot.yaw + (Math.random() - 0.5) * 0.65;
           const wp = (Math.random() - 0.5) * 0.25;
           const cp = Math.cos(wp);
@@ -1058,17 +1118,54 @@ export class BotController {
           const oy = bot.pos.y + bot.eye;
           const oz = bot.pos.z;
           const wh = raycastSolids(ox, oy, oz, dx0, dy0, dz0, 45, world.solids, scratchNormal);
+          let bt = wh.t;
+          let bZone = NO_HIT;
+          let bTarget: Bot | null = null;
+          let bPlayer = false;
+          if (world.playerAlive && (world.mode === 'FFA' || world.playerTeam !== bot.team)) {
+            const t = raycastHitboxes(
+              ox, oy, oz, dx0, dy0, dz0, bt,
+              world.playerPos.x, world.playerPos.y, world.playerPos.z,
+              world.playerHeight, world.playerYaw, zoneOut,
+            );
+            if (t >= 0 && t < bt) { bt = t; bZone = zoneOut.zone; bPlayer = true; }
+          }
+          for (let j = 0; j < this.bots.length; j++) {
+            const o = this.bots[j];
+            if (o === bot || !o.alive) continue;
+            if (world.mode !== 'FFA' && o.team === bot.team) continue;
+            const t = raycastHitboxes(
+              ox, oy, oz, dx0, dy0, dz0, bt,
+              o.pos.x, o.pos.y, o.pos.z, o.height, o.yaw, zoneOut,
+            );
+            if (t >= 0 && t < bt) { bt = t; bZone = zoneOut.zone; bTarget = o; bPlayer = false; }
+          }
+          const bFlesh = bZone >= 0 && bt <= wh.t;
           world.botFired(
             bot,
-            ox + dx0 * wh.t,
-            oy + dy0 * wh.t,
-            oz + dz0 * wh.t,
-            wh.surface !== 'none',
+            ox + dx0 * bt,
+            oy + dy0 * bt,
+            oz + dz0 * bt,
+            !bFlesh && wh.surface !== 'none',
             scratchNormal.x,
             scratchNormal.y,
             scratchNormal.z,
           );
-          void specBlind;
+          if (bFlesh) {
+            const zm = bZone === ZONE_HEAD ? specBlind.headMult : bZone === ZONE_LEGS ? specBlind.legMult : 1;
+            const dmg = specBlind.damage * zm * Math.pow(specBlind.rangeModifier, bt / 12.5);
+            if (bTarget) {
+              world.damageBot(bTarget, dmg, bZone === ZONE_HEAD, bZone === ZONE_LEGS, bot.weapon, bot.name, bot.team, bot.id, false, ox, oz);
+            } else if (bPlayer) {
+              world.damagePlayer(dmg, bZone === ZONE_HEAD, bZone === ZONE_LEGS, bot.weapon, bot.name, bot.team, bot.id, ox, oz);
+            }
+          }
+          const [pk, yk] = patternAt(specBlind, bot.shotIndex);
+          bot.recoilPitch += pk * DEG;
+          bot.recoilYaw += yk * DEG;
+          bot.recoilHeat = Math.min(1, bot.recoilHeat + 0.13);
+          bot.shotIndex++;
+          bot.lastShotAt = world.time;
         }
         bot.pos.x = Math.max(-BOUNDS_CLAMP.x, Math.min(BOUNDS_CLAMP.x, bot.pos.x));
         bot.pos.z = Math.max(-BOUNDS_CLAMP.z, Math.min(BOUNDS_CLAMP.z, bot.pos.z));
@@ -1095,6 +1192,7 @@ export class BotController {
           if (!world.playerAlive) {
             bot.hasTarget = false;
             bot.targetVisible = false;
+            bot.targetIsPlayer = false;
           } else {
             bot.targetX = world.playerPos.x;
             bot.targetY = world.playerPos.y;
@@ -1160,7 +1258,9 @@ export class BotController {
       /* The same function the player's shot goes through — so a strafing
          bot genuinely cannot hit, and has to stop to shoot. */
       const horizSpd = Math.hypot(bot.vel.x, bot.vel.z);
-      const botScoped = spec.id === 5 && bot.hasTarget && horizSpd < 0.8 && bot.reactionT <= 0;
+      const wantsScope = spec.id === 5 && bot.hasTarget && horizSpd < 0.8 && bot.reactionT <= 0;
+      bot.scopeSettleT = wantsScope ? bot.scopeSettleT + dt : 0;
+      const botScoped = wantsScope && bot.scopeSettleT >= 0.24;
       const coneNow = computeSpread(
         spec,
         horizSpd,
@@ -1186,7 +1286,9 @@ export class BotController {
           bot.stateT = 0;
         } else {
           bot.reserve = spec.reserve;
-          bot.mag = spec.mag;
+          bot.reloadT = spec.reloadTime;
+          bot.state = 'RELOAD';
+          bot.stateT = 0;
         }
       } else if (bot.hasTarget) {
         const lowHp = bot.health < p.crouchHp;
@@ -1205,6 +1307,9 @@ export class BotController {
           // Stay in cover state until cover cycle completes or target drops.
         } else if (bot.reactionT > 0) {
           bot.state = 'ENGAGE';
+        } else if (bot.state === 'STRAFE_DUEL' && bot.stateT > 2.2) {
+          bot.state = 'ENGAGE';
+          bot.stateT = 0;
         } else if (Math.random() < p.strafeChance * dt * 6 && bot.state !== 'STRAFE_DUEL') {
           bot.state = 'STRAFE_DUEL';
           bot.stateT = 0;
@@ -1288,8 +1393,10 @@ export class BotController {
           const d = Math.hypot(dx, dz) || 1;
           const px = -dz / d;
           const pz = dx / d;
-          // maintain ~9 m of spacing
-          const radial = d > 11 ? 0.9 : d < 6 ? -0.9 : 0;
+          // Weapon-aware engagement spacing (AWP long, rifles mid, MP5 close)
+          const minRng = spec.id === 5 ? 12 : spec.id === 3 ? 3.5 : 6;
+          const maxRng = spec.id === 5 ? 24 : spec.id === 3 ? 8.5 : 12;
+          const radial = d > maxRng ? 0.9 : d < minRng ? -0.9 : 0;
           const mx = px * bot.strafeDir + (dx / d) * radial;
           const mz = pz * bot.strafeDir + (dz / d) * radial;
           const ml = Math.hypot(mx, mz) || 1;
@@ -1312,8 +1419,15 @@ export class BotController {
           if (atCover) {
             bot.path.length = 0;
             this.brake(bot, dt, 9);
-            // Duck behind the 1.20 m brick wall during burst pauses; pop up to return fire!
-            bot.crouchWanted = bot.burstPause > 0 || bot.reloadT > 0 || !bot.hasTarget;
+            bot.coverPeekT = (bot.coverPeekT + dt) % 1.45;
+            // Timed crouch-peek rhythm behind 1.35 m brick cover (never stays pinned down forever!)
+            bot.crouchWanted =
+              bot.reloadT > 0 ||
+              bot.burstPause > 0 ||
+              (!bot.hasTarget && bot.coverPeekT < 0.8);
+          } else if (coverWp && coverWp.cover && bot.path.length === 0 && nearestNode(bot.pos.x, bot.pos.z) === bot.goalNode) {
+            // Close to cover node (pushed ~1 m outside arrival radius): walk straight onto it (no 60 Hz A* spam!)
+            this.moveTowards(bot, coverWp.x, coverWp.z, speed * 0.9, dt);
           } else {
             // Follow the computed A* path cleanly to the chosen shielded cover node.
             if (bot.path.length === 0 || bot.pathIdx >= bot.path.length) {
@@ -1482,7 +1596,7 @@ export class BotController {
             const t = raycastHitboxes(
               ox, oy, oz, dirX, dirY, dirZ, hitT,
               world.playerPos.x, world.playerPos.y, world.playerPos.z,
-              world.playerHeight, 0, zoneOut,
+              world.playerHeight, world.playerYaw, zoneOut,
             );
             if (t >= 0 && t < hitT) {
               hitT = t;
@@ -1491,26 +1605,34 @@ export class BotController {
               hitBot = null;
             }
           }
-          // other bots
+          // other bots (teammates physically shield/absorb shots instead of bullets ghosting through!)
+          let allyBlockedT = 70;
           for (let j = 0; j < this.bots.length; j++) {
             const o = this.bots[j];
             if (o === bot || !o.alive) continue;
-            if (world.mode !== 'FFA' && o.team === bot.team) continue;
+            const isAlly = world.mode !== 'FFA' && o.team === bot.team;
             const t = raycastHitboxes(
-              ox, oy, oz, dirX, dirY, dirZ, hitT,
+              ox, oy, oz, dirX, dirY, dirZ, Math.min(hitT, allyBlockedT),
               o.pos.x, o.pos.y, o.pos.z, o.height, o.yaw, zoneOut,
             );
-            if (t >= 0 && t < hitT) {
-              hitT = t;
-              hitZone = zoneOut.zone;
-              hitBot = o;
-              hitPlayer = false;
+            if (t >= 0 && t < Math.min(hitT, allyBlockedT)) {
+              if (isAlly) {
+                allyBlockedT = t;
+                hitZone = NO_HIT;
+                hitBot = null;
+                hitPlayer = false;
+              } else {
+                hitT = t;
+                hitZone = zoneOut.zone;
+                hitBot = o;
+                hitPlayer = false;
+              }
             }
           }
 
-          const hitFlesh = hitZone >= 0 && hitT <= wallT;
-          const endT = Math.min(wallT, hitT);
-          const hitWorld = !hitFlesh && wallHit.surface !== 'none';
+          const hitFlesh = hitZone >= 0 && hitT <= wallT && hitT <= allyBlockedT;
+          const endT = Math.min(wallT, hitT, allyBlockedT);
+          const hitWorld = !hitFlesh && allyBlockedT > wallT && wallHit.surface !== 'none';
           world.botFired(
             bot,
             ox + dirX * endT,

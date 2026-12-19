@@ -113,11 +113,13 @@ export function MobileSettings({
   settings,
   onChange,
   onCustomizeControls,
+  onSelectPreset,
   layoutPreset,
 }: {
   settings: MatchSettings;
   onChange: (s: MatchSettings) => void;
   onCustomizeControls?: () => void;
+  onSelectPreset?: (presetId: string) => void;
   layoutPreset?: string;
 }) {
   const set = <K extends keyof MatchSettings>(k: K, v: MatchSettings[K]): void =>
@@ -144,7 +146,11 @@ export function MobileSettings({
         >
           <MSeg<GyroMode>
             value={settings.gyro}
-            onChange={(v) => set('gyro', v)}
+            onChange={(v) => {
+              // Request iOS sensor permission synchronously inside the user gesture
+              if (settings.gyro === 'off' && v !== 'off') void gyro.requestPermission();
+              set('gyro', v);
+            }}
             options={[
               { label: 'OFF', value: 'off' },
               { label: 'ALWAYS', value: 'always' },
@@ -276,7 +282,7 @@ export function MobileSettings({
             ]}
           />
         </MRow>
-        <MRow label="Zoom Button" hint="AWP cycles 4× → 9× → off either way">
+        <MRow label="Zoom Button" hint="AWP cycles 3× → 8× → off either way">
           <MSeg<StanceMode>
             value={settings.zoomMode}
             onChange={(v) => set('zoomMode', v)}
@@ -321,7 +327,7 @@ export function MobileSettings({
               data-active={layoutPreset === id}
               className="tactical-btn px-2 py-1.5 text-[9.5px]"
               title={PRESETS[id].note}
-              onClick={() => onCustomizeControls?.()}
+              onClick={() => (onSelectPreset ? onSelectPreset(id) : onCustomizeControls?.())}
             >
               {PRESETS[id].label}
             </button>

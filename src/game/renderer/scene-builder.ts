@@ -102,6 +102,7 @@ function boxesToGeometry(boxes: AABB[], uvScale: number): THREE.BufferGeometry {
 
 export interface StaticScene {
   group: THREE.Group;
+  walls: DestructibleWallSystem;
   update: (
     time: number,
     dt?: number,
@@ -322,7 +323,9 @@ export function buildStaticScene(
   floorTex.repeat.set(1, 1);
   const floorGeo = new THREE.PlaneGeometry(MAP_META.width + 2, MAP_META.depth + 2, 1, 1);
   const fuv = floorGeo.attributes.uv as THREE.BufferAttribute;
-  for (let i = 0; i < fuv.count; i++) fuv.setXY(i, fuv.getX(i) * 19, fuv.getY(i) * 19);
+  const floorRepX = (MAP_META.width + 2) / 2;
+  const floorRepZ = (MAP_META.depth + 2) / 2;
+  for (let i = 0; i < fuv.count; i++) fuv.setXY(i, fuv.getX(i) * floorRepX, fuv.getY(i) * floorRepZ);
   const floorMat = new THREE.MeshStandardMaterial({
     map: floorTex,
     normalMap: textures.floorNormal,
@@ -345,7 +348,7 @@ export function buildStaticScene(
   const ceilTex = textures.ceiling;
   const ceilGeo = new THREE.PlaneGeometry(MAP_META.width + 2, MAP_META.depth + 2, 1, 1);
   const cuv = ceilGeo.attributes.uv as THREE.BufferAttribute;
-  for (let i = 0; i < cuv.count; i++) cuv.setXY(i, cuv.getX(i) * 19, cuv.getY(i) * 19);
+  for (let i = 0; i < cuv.count; i++) cuv.setXY(i, cuv.getX(i) * floorRepX, cuv.getY(i) * floorRepZ);
   const ceilMat = new THREE.MeshStandardMaterial({
     map: ceilTex,
     normalMap: textures.ceilingNormal,
@@ -489,6 +492,7 @@ export function buildStaticScene(
 
   return {
     group,
+    walls,
     update,
     setProfile,
     triggerBlastLight: (x, y, z, colorHex, peak, duration, distance) =>

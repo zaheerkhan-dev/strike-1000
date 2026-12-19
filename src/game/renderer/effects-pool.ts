@@ -82,6 +82,8 @@ export class EffectsPool {
   private decalQuat: THREE.Quaternion;
   private decalScale: THREE.Vector3;
   private decalPos: THREE.Vector3;
+  private decalCoords: Float32Array;
+  private decalActive: Uint8Array;
 
   private shellMesh: THREE.InstancedMesh;
   private shells: Shell[] = [];
@@ -152,6 +154,8 @@ export class EffectsPool {
     this.decalQuat = new THREE.Quaternion();
     this.decalScale = new THREE.Vector3(1, 1, 1);
     this.decalPos = new THREE.Vector3();
+    this.decalCoords = new Float32Array(MAX_DECALS * 3);
+    this.decalActive = new Uint8Array(MAX_DECALS);
     // hide all initially
     const zero = new THREE.Matrix4().makeScale(0, 0, 0);
     for (let i = 0; i < MAX_DECALS; i++) this.decalMesh.setMatrixAt(i, zero);
@@ -311,6 +315,37 @@ export class EffectsPool {
     this.decalMat.compose(this.decalPos, this.decalQuat, this.decalScale);
     this.decalMesh.setMatrixAt(i, this.decalMat);
     this.decalMesh.instanceMatrix.needsUpdate = true;
+    const i3 = i * 3;
+    this.decalCoords[i3] = this.decalPos.x;
+    this.decalCoords[i3 + 1] = this.decalPos.y;
+    this.decalCoords[i3 + 2] = this.decalPos.z;
+    this.decalActive[i] = 1;
+  }
+
+  /** Hide bullet decals inside a world-space box (called when sandstone cells break away). */
+  clearDecalsInBox(
+    minX: number,
+    minY: number,
+    minZ: number,
+    maxX: number,
+    maxY: number,
+    maxZ: number,
+  ): void {
+    let dirty = false;
+    for (let i = 0; i < MAX_DECALS; i++) {
+      if (!this.decalActive[i]) continue;
+      const i3 = i * 3;
+      const x = this.decalCoords[i3];
+      const y = this.decalCoords[i3 + 1];
+      const z = this.decalCoords[i3 + 2];
+      if (x >= minX && x <= maxX && y >= minY && y <= maxY && z >= minZ && z <= maxZ) {
+        this.decalActive[i] = 0;
+        scratchMatrix.makeScale(0, 0, 0);
+        this.decalMesh.setMatrixAt(i, scratchMatrix);
+        dirty = true;
+      }
+    }
+    if (dirty) this.decalMesh.instanceMatrix.needsUpdate = true;
   }
 
   /* ----------------------------------------------------------- update */
@@ -337,6 +372,9 @@ export class EffectsPool {
 
     /* sparks */
     let sparkDirty = false;
+    const sparkStep = dt * 60;
+    const decayR = Math.pow(0.985, sparkStep);
+    const decayB = Math.pow(0.96, sparkStep);
     for (let i = 0; i < MAX_SPARKS; i++) {
       const s = this.sparks[i];
       if (s.life <= 0) continue;
@@ -362,9 +400,9 @@ export class EffectsPool {
         this.sparkPos[i3] = s.x;
         this.sparkPos[i3 + 1] = s.y;
         this.sparkPos[i3 + 2] = s.z;
-        this.sparkCol[i3] *= 0.985;
-        this.sparkCol[i3 + 1] *= 0.97 + f * 0.02;
-        this.sparkCol[i3 + 2] *= 0.96;
+        this.sparkCol[i3] *= decayR;
+        this.sparkCol[i3 + 1] *= Math.pow(0.97 + f * 0.02, sparkStep);
+        this.sparkCol[i3 + 2] *= decayB;
       }
       sparkDirty = true;
     }
@@ -420,6 +458,7 @@ export class EffectsPool {
     this.sparkGeo.attributes.position.needsUpdate = true;
     const zero = scratchMatrix.makeScale(0, 0, 0);
     for (let i = 0; i < MAX_DECALS; i++) this.decalMesh.setMatrixAt(i, zero);
+    this.decalActive.fill(0);
     this.decalMesh.instanceMatrix.needsUpdate = true;
     for (let i = 0; i < MAX_SHELLS; i++) {
       this.shells[i].life = 0;

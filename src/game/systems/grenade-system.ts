@@ -2,7 +2,7 @@
  * STRIKE 1000 — Tactical Grenade Simulation & Volumetric VFX System.
  *
  * Handles all 3 custom Blender 5.3 detachable grenades (`he`, `flash`, `smoke`):
- *   - 12 symmetric floor pickup pads with 5.0 s visual radial recharge rings
+ *   - 18 symmetric floor pickup pads with 5.0 s visual radial recharge rings
  *   - Sub-stepped sphere-vs-SOLIDS projectile physics + bounce audio hooks
  *   - Pooled physically tumbling detached `SafetySpoon` meshes on throw
  *   - M67 HE: 6-layer volumetric GLSL fireball, dark rising blast plume,
@@ -70,7 +70,7 @@ export interface GrenadeCallbacks {
 
 /* ----------------------------------------------------------- GLSL VFX */
 
-/** Instanced radial floor pickup pad shader (1 single draw call for all 12 pads!):
+/** Instanced radial floor pickup pad shader (1 single draw call for all 18 pads!):
  *  crisp glowing tactical ring when ready, animated 5-second clockwise recharge arc. */
 const PAD_RING_VERT = /* glsl */ `
   attribute vec3 iOffset;
@@ -491,6 +491,7 @@ export class GrenadeSystem {
   private projectiles: ActiveProjectile[] = [];
   private spoons: DetachedSpoon[] = [];
   private spoonCursor = 0;
+  private spoonProtos = new Map<GrenadeKind, { geometry: THREE.BufferGeometry; material: THREE.Material }>();
 
   private fireballs: FireballSlot[] = [];
   private fireballCursor = 0;
@@ -873,7 +874,7 @@ export class GrenadeSystem {
     await preloadAllGrenadeModels();
     if (this.disposed) return;
 
-    // Hot-swap all 12 floor pickup pads from procedural fallback to real Blender GLBs
+    // Hot-swap all 18 floor pickup pads from procedural fallback to real Blender GLBs
     for (let i = 0; i < this.pickups.length; i++) {
       const slot = this.pickups[i];
       if (slot.parts.isGlb) continue;
@@ -888,16 +889,28 @@ export class GrenadeSystem {
       slot.parts = glb;
     }
 
-    // Upgrade pooled spoon meshes to real Blender geometry
-    const realSpoon = createDetachedSpoonMesh('he');
+    // Build per-kind detached spoon prototypes & retire initial fallback geometries/materials
+    const kinds: GrenadeKind[] = ['he', 'flash', 'smoke'];
+    for (const k of kinds) {
+      const realSpoon = createDetachedSpoonMesh(k);
+      this.spoonProtos.set(k, {
+        geometry: realSpoon.geometry.clone(),
+        material: realSpoon.material as THREE.Material,
+      });
+      realSpoon.geometry.dispose();
+    }
+    const heProto = this.spoonProtos.get('he');
+    const oldMats = new Set<THREE.Material>();
     for (let i = 0; i < this.spoons.length; i++) {
       const sp = this.spoons[i];
-      const oldGeo = sp.mesh.geometry;
-      sp.mesh.geometry = realSpoon.geometry.clone();
-      sp.mesh.material = realSpoon.material;
-      oldGeo.dispose();
+      oldMats.add(sp.mesh.material as THREE.Material);
+      sp.mesh.geometry.dispose();
+      if (heProto) {
+        sp.mesh.geometry = heProto.geometry;
+        sp.mesh.material = heProto.material;
+      }
     }
-    realSpoon.geometry.dispose();
+    oldMats.forEach((m) => m.dispose());
   }
 
   setProfile(profile: PerfProfile): void {
@@ -974,7 +987,14 @@ export class GrenadeSystem {
       }
     }
     if (!slot) {
-      slot = this.projectiles[0];
+      // Prefer evicting the oldest settled smoking canister instead of a live flying grenade
+      let bestSmoke: ActiveProjectile | null = null;
+      for (let i = 0; i < this.projectiles.length; i++) {
+        const p = this.projectiles[i];
+        if (!p.smokingCanister) continue;
+        if (!bestSmoke || p.canisterLife < bestSmoke.canisterLife) bestSmoke = p;
+      }
+      slot = bestSmoke ?? this.projectiles[0];
       if (slot.parts) {
         this.group.remove(slot.parts.root);
         slot.parts = null;
@@ -1029,6 +1049,11 @@ export class GrenadeSystem {
     sp.ay = (Math.random() - 0.5) * 14;
     sp.az = 12 + Math.random() * 10;
     sp.life = 4.2;
+    const spoonProto = this.spoonProtos.get(kind);
+    if (spoonProto) {
+      sp.mesh.geometry = spoonProto.geometry;
+      sp.mesh.material = spoonProto.material;
+    }
     sp.mesh.scale.setScalar(PROJECTILE_WORLD_SCALE);
     sp.mesh.position.set(sp.x, sp.y, sp.z);
     sp.mesh.visible = true;
@@ -1042,13 +1067,18 @@ export class GrenadeSystem {
   triggerHeVfx(x: number, y: number, z: number): void {
     const gy = Math.max(0.18, y);
 
-    // 1. Expanding floor concussive shockwave ring (seated low on stone floor for soft ground wave)
+    // Raycast down to find the real supporting surface (floor or brick top)
+    const downHit = raycastSolids(x, y + 0.08, z, 0, -1, 0, 1.8, this.solids, scratchNorm);
+    const hitFloorDist = downHit.surface !== 'none' ? downHit.t - 0.08 : y;
+    const surfY = downHit.surface !== 'none' ? y + 0.08 - downHit.t : 0;
+
+    // 1. Expanding concussive shockwave ring seated on the supporting surface
     const fb = this.fireballs[this.fireballCursor];
     this.fireballCursor = (this.fireballCursor + 1) % MAX_FIREBALLS;
     fb.active = true;
     fb.age = 0;
     fb.dur = 0.28;
-    fb.shockMesh.position.set(x, 0.045, z);
+    fb.shockMesh.position.set(x, surfY + 0.045, z);
     fb.shockMesh.scale.setScalar(0.35);
     fb.shockMat.opacity = 0.34;
     fb.shockMesh.visible = true;
@@ -1056,14 +1086,16 @@ export class GrenadeSystem {
     // 2. Dynamic warm blast PointLight
     this.spawnBlastLight(x, gy + 0.55, z, 0xff9238, 24, 0.44);
 
-    // 3. Persistent floor carbon scorch decal
-    const sc = this.scorchMeshes[this.scorchCursor];
-    this.scorchCursor = (this.scorchCursor + 1) % MAX_SCORCH_DECALS;
-    const scScale = 1.75 + Math.random() * 0.4;
-    sc.position.set(x, 0.013, z);
-    sc.rotation.y = Math.random() * Math.PI * 2;
-    sc.scale.setScalar(scScale);
-    sc.visible = true;
+    // 3. Persistent carbon scorch decal only if detonation occurred close to a real surface
+    if (hitFloorDist <= 0.6) {
+      const sc = this.scorchMeshes[this.scorchCursor];
+      this.scorchCursor = (this.scorchCursor + 1) % MAX_SCORCH_DECALS;
+      const scScale = 1.75 + Math.random() * 0.4;
+      sc.position.set(x, surfY + 0.013, z);
+      sc.rotation.y = Math.random() * Math.PI * 2;
+      sc.scale.setScalar(scScale);
+      sc.visible = true;
+    }
 
     // 4a. 22 dark billowing charcoal & warm-underlit detonation smoke clouds (outer mushroom collar!)
     for (let k = 0; k < 22; k++) {
@@ -1247,7 +1279,8 @@ export class GrenadeSystem {
       let oz = Math.sin(theta) * targetR;
       const oy = Math.min(CEILING_Y - 0.35 - baseY, targetY);
 
-      // Clamp puff radially against solid arena walls so smoke fills corridors cleanly!
+      // Clamp puff radially against solid arena walls accounting for puff radius
+      const puffPad = Math.min(0.85, baseScale * 0.35);
       const horizDist = Math.hypot(ox, oz);
       if (horizDist > 0.12) {
         const hit = raycastSolids(
@@ -1257,12 +1290,12 @@ export class GrenadeSystem {
           ox / horizDist,
           0,
           oz / horizDist,
-          horizDist + 0.45,
+          horizDist + puffPad,
           this.solids,
           scratchNorm,
         );
-        if (hit.surface !== 'none' && hit.t < horizDist + 0.35) {
-          const clampR = Math.max(0.18, hit.t - 0.38);
+        if (hit.surface !== 'none' && hit.t < horizDist + puffPad) {
+          const clampR = Math.max(0.18, hit.t - puffPad);
           ox = (ox / horizDist) * clampR;
           oz = (oz / horizDist) * clampR;
         }
@@ -1359,6 +1392,21 @@ export class GrenadeSystem {
       const cyD = (y1 + dy * t - cy) * 1.18;
       const cz = z1 + dz * t - c.z;
       if (cx * cx + cyD * cyD + cz * cz < r * r) {
+        // Verify smoke origin has clear LOS to closest point on sight segment (walls don't leak smoke occlusion!)
+        const sx = x1 + dx * t;
+        const sy = y1 + dy * t;
+        const sz = z1 + dz * t;
+        const ox = c.x;
+        const oy = c.y + 0.35;
+        const oz = c.z;
+        const vx = sx - ox;
+        const vy = sy - oy;
+        const vz = sz - oz;
+        const vDist = Math.hypot(vx, vy, vz);
+        if (vDist > 0.18) {
+          const hit = raycastSolids(ox, oy, oz, vx / vDist, vy / vDist, vz / vDist, vDist - 0.08, this.solids, scratchNorm);
+          if (hit.surface !== 'none') continue;
+        }
         return true;
       }
     }
@@ -1382,6 +1430,17 @@ export class GrenadeSystem {
       const radial = 1 - horiz / r;
       const d = Math.min(1, radial * 1.55) * (1 - vert * vert) * str * (1 - c.partAmt * 0.7);
       if (d > maxD) {
+        const ox = c.x;
+        const oy = c.y + 0.35;
+        const oz = c.z;
+        const vx = x - ox;
+        const vy = y - oy;
+        const vz = z - oz;
+        const vDist = Math.hypot(vx, vy, vz);
+        if (vDist > 0.18) {
+          const hit = raycastSolids(ox, oy, oz, vx / vDist, vy / vDist, vz / vDist, vDist - 0.08, this.solids, scratchNorm);
+          if (hit.surface !== 'none') continue;
+        }
         maxD = d;
         warm = c.warmth;
       }
@@ -1589,10 +1648,10 @@ export class GrenadeSystem {
             const pT = box.maxY - (g.y - r);
             const m = Math.min(pL, pR, pB, pF, pT);
             let impact = 0;
-            if (m === pT && g.vy < 0) {
+            if (m === pT) {
               impact = Math.abs(g.vy);
               g.y = box.maxY + r;
-              g.vy = impact * restitution;
+              if (g.vy < 0) g.vy = impact * restitution;
             } else if (m === pL) {
               impact = Math.abs(g.vx);
               g.x = box.minX - r;
@@ -1662,7 +1721,9 @@ export class GrenadeSystem {
           g.smokingCanister = true;
           g.canisterLife = SMOKE_JET_TIME + SMOKE_ACTIVE_TIME + SMOKE_FADE_TIME;
           if (g.parts) {
-            g.parts.root.position.set(g.x, 0.055, g.z);
+            const downHit = raycastSolids(g.x, g.y + 0.08, g.z, 0, -1, 0, 2.0, this.solids, scratchNorm);
+            const surfY = downHit.surface !== 'none' ? g.y + 0.08 - downHit.t : 0;
+            g.parts.root.position.set(g.x, surfY + 0.055, g.z);
             g.parts.root.rotation.set(0.22, g.ry, 0.14);
           }
         }
@@ -1679,6 +1740,7 @@ export class GrenadeSystem {
         sp.mesh.visible = false;
         continue;
       }
+      const prevY = sp.y;
       sp.vy -= 14.5 * safeDt;
       sp.x += sp.vx * safeDt;
       sp.y += sp.vy * safeDt;
@@ -1686,8 +1748,32 @@ export class GrenadeSystem {
       sp.rx += sp.ax * safeDt;
       sp.ry += sp.ay * safeDt;
       sp.rz += sp.az * safeDt;
-      if (sp.y < 0.014) {
-        sp.y = 0.014;
+      if (sp.y > CEILING_Y - 0.03) {
+        sp.y = CEILING_Y - 0.03;
+        if (sp.vy > 0) sp.vy = -sp.vy * 0.35;
+      }
+      let spFloor = 0.014;
+      const sr = 0.025;
+      for (let bi = 0; bi < this.solids.length; bi++) {
+        const box = this.solids[bi];
+        if (sp.x + sr <= box.minX || sp.x - sr >= box.maxX || sp.z + sr <= box.minZ || sp.z - sr >= box.maxZ) continue;
+        if (box.maxY < CEILING_Y - 0.25 && prevY >= box.maxY - 0.04 && sp.y <= box.maxY + 0.014) {
+          if (box.maxY + 0.014 > spFloor) spFloor = box.maxY + 0.014;
+          continue;
+        }
+        if (sp.y - sr > box.maxY || sp.y + sr < box.minY) continue;
+        const pL = sp.x + sr - box.minX;
+        const pR = box.maxX - (sp.x - sr);
+        const pB = sp.z + sr - box.minZ;
+        const pF = box.maxZ - (sp.z - sr);
+        const m = Math.min(pL, pR, pB, pF);
+        if (m === pL) { sp.x = box.minX - sr; sp.vx = -Math.abs(sp.vx) * 0.42; }
+        else if (m === pR) { sp.x = box.maxX + sr; sp.vx = Math.abs(sp.vx) * 0.42; }
+        else if (m === pB) { sp.z = box.minZ - sr; sp.vz = -Math.abs(sp.vz) * 0.42; }
+        else { sp.z = box.maxZ + sr; sp.vz = Math.abs(sp.vz) * 0.42; }
+      }
+      if (sp.y < spFloor) {
+        sp.y = spFloor;
         sp.vy = Math.abs(sp.vy) > 0.5 ? -sp.vy * 0.36 : 0;
         sp.vx *= 0.65;
         sp.vz *= 0.65;
@@ -1828,6 +1914,25 @@ export class GrenadeSystem {
           }
         }
 
+        // Re-clamp displaced smoke puffs (swirl, lift, HE parting) against walls & ceiling
+        py = Math.min(CEILING_Y - 0.12, Math.max(0.14, py));
+        const pPad = 0.35;
+        for (let bi = 0; bi < this.solids.length; bi++) {
+          const box = this.solids[bi];
+          if (py < box.minY || py > box.maxY) continue;
+          if (px + pPad > box.minX && px - pPad < box.maxX && pz + pPad > box.minZ && pz - pPad < box.maxZ) {
+            const pL = px + pPad - box.minX;
+            const pR = box.maxX - (px - pPad);
+            const pB = pz + pPad - box.minZ;
+            const pF = box.maxZ - (pz - pPad);
+            const m = Math.min(pL, pR, pB, pF);
+            if (m === pL) px = box.minX - pPad;
+            else if (m === pR) px = box.maxX + pPad;
+            else if (m === pB) pz = box.minZ - pPad;
+            else pz = box.maxZ + pPad;
+          }
+        }
+
         const i3 = instCount * 3;
         this.volPosArr[i3] = px;
         this.volPosArr[i3 + 1] = py;
@@ -1904,7 +2009,7 @@ export class GrenadeSystem {
   }
 
   /**
-   * Per-pad frustum + distance culling for the 12 detailed 3D floor grenade pickups.
+   * Per-pad frustum + distance culling for the 18 detailed 3D floor grenade pickups.
    * The instanced glowing pad rings (`padRingMesh`, 1 draw call) remain visible across
    * the entire arena so players can always read pad timers from afar, while high-poly
    * 3D grenade meshes outside the camera view or beyond `maxDist` skip GPU submission.
@@ -1931,7 +2036,7 @@ export class GrenadeSystem {
   /* --------------------------------------------------- reset & dispose */
 
   reset(): void {
-    // Restore all 12 floor pickup pads to ready
+    // Restore all 18 floor pickup pads to ready
     for (let i = 0; i < this.pickups.length; i++) {
       const p = this.pickups[i];
       p.respawnT = 0;
@@ -2002,6 +2107,11 @@ export class GrenadeSystem {
     }
     this.padRingMesh.geometry.dispose();
     this.padRingMat.dispose();
+    this.spoonProtos.forEach((p) => {
+      p.geometry.dispose();
+      p.material.dispose();
+    });
+    this.spoonProtos.clear();
     this.group.clear();
   }
 }

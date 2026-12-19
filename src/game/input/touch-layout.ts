@@ -114,10 +114,10 @@ export function clamp(v: number, lo: number, hi: number): number {
 /** Mutates in place — the editor calls this on every drag frame. */
 export function clampButton(b: TouchButtonDef): TouchButtonDef {
   /* Wide elements need a wider guard or their row hangs off the frame edge. */
-  const margin = HALF_WIDTH[b.id] ?? LIMITS.min;
+  b.size = clamp(b.size, LIMITS.sizeMin, LIMITS.sizeMax);
+  const margin = (HALF_WIDTH[b.id] ?? 0) * b.size;
   b.x = clamp(b.x, Math.max(LIMITS.min, margin), Math.min(LIMITS.max, 1 - margin));
   b.y = clamp(b.y, LIMITS.min, LIMITS.max);
-  b.size = clamp(b.size, LIMITS.sizeMin, LIMITS.sizeMax);
   b.opacity = clamp(b.opacity, LIMITS.opacityMin, LIMITS.opacityMax);
   return b;
 }
@@ -264,7 +264,9 @@ function sniper(): TouchLayout {
 /** `left-handed` — mirror of the default; stick lives on the right. */
 function leftHanded(): TouchLayout {
   const src = threeFinger();
-  const buttons = src.buttons.map((b) => clampButton({ ...b, x: 1 - b.x }));
+  const buttons = src.buttons.map((b) =>
+    b.id === 'pause' ? clampButton({ ...b }) : clampButton({ ...b, x: 1 - b.x }),
+  );
   return layout('left-handed', buttons, { x: 1 - src.stick.x, y: src.stick.y, size: 1 });
 }
 
@@ -317,12 +319,14 @@ export function applyPreset(id: string): TouchLayout {
   return entry.build();
 }
 
-export function saveLayout(l: TouchLayout): void {
+export function saveLayout(l: TouchLayout): TouchLayout {
+  const forced = forceCritical(cloneLayout(l));
   try {
-    localStorage.setItem(LAYOUT_KEY, JSON.stringify(forceCritical(cloneLayout(l))));
+    localStorage.setItem(LAYOUT_KEY, JSON.stringify(forced));
   } catch {
     /* storage may be unavailable */
   }
+  return forced;
 }
 
 /**
@@ -354,12 +358,13 @@ export function loadLayout(): TouchLayout {
     /* A saved layout from an older build may have hidden the pause button. */
     for (const b of buttons) if (b.id === 'pause') b.visible = true;
 
-    const stick: TouchStickDef = parsed.stick
+    const rawStick = parsed.stick && typeof parsed.stick === 'object' ? parsed.stick : null;
+    const stick: TouchStickDef = rawStick
       ? {
-          x: clamp(Number(parsed.stick.x) || 0.5, LIMITS.min, LIMITS.max),
-          y: clamp(Number(parsed.stick.y) || 0.5, LIMITS.min, LIMITS.max),
+          x: clamp(Number.isFinite(rawStick.x) ? rawStick.x : base.stick.x, LIMITS.min, LIMITS.max),
+          y: clamp(Number.isFinite(rawStick.y) ? rawStick.y : base.stick.y, LIMITS.min, LIMITS.max),
           size: clamp(
-            Number(parsed.stick.size) || 1,
+            Number.isFinite(rawStick.size) ? rawStick.size : base.stick.size,
             LIMITS.stickMin,
             LIMITS.stickMax,
           ),

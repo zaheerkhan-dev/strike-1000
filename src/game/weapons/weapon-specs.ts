@@ -269,8 +269,12 @@ export function computeSpread(
     (grounded ? 0 : spec.airSpread) +
     Math.min(recoilHeat, 1) * spec.burstSpread -
     (crouching ? spec.crouchBonus : 0);
-  if (spec.id === 5 && horizSpeed > 1.2) s += 0.09;
   if (scoped) s *= spec.scopeSpreadMult;
+  if (spec.id === 5) {
+    /* AWP is inaccurate hip-fired or while moving even when scoped. */
+    if (!scoped) s += 0.065;
+    if (horizSpeed > 1.2) s += 0.09;
+  }
   if (silenced) s *= spec.silencedSpreadMult;
   return Math.max(0.0004, s);
 }

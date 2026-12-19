@@ -174,6 +174,7 @@ export class GameEngine {
   private scoped: 0 | 1 | 2 = 0;
   private pendingRescope: 0 | 1 | 2 = 0;
   private zoomHeld = false;
+  private rmbHeld = false;
   private fireCooldown = 0;
   private boltTimer = 0;
   private reloadTimer = 0;
@@ -419,6 +420,9 @@ export class GameEngine {
 
     this.effects = new EffectsPool(this.textures);
     this.scene.add(this.effects.group);
+    this.staticScene.walls.onCellBroken = (x0, y0, z0, x1, y1, z1) => {
+      this.effects.clearDecalsInBox(x0, y0, z0, x1, y1, z1);
+    };
 
     this.grenades = new GrenadeSystem(
       SOLIDS,
@@ -463,6 +467,7 @@ export class GameEngine {
       playerAlive: true,
       playerTeam: 'CT',
       playerCrouch: false,
+      playerYaw: this.baseYaw,
       mode: this.settings.mode,
       time: 0,
       noiseX: 0,
@@ -503,6 +508,7 @@ export class GameEngine {
     this.weaponId = this.settings.startWeapon;
     this.lastWeapon = this.weaponId === 4 ? 1 : 4;
     this.mag = this.weapons[this.weaponId].mag;
+    this.silenced = false;
   }
 
   /** Fisher–Yates shuffle of `0..n-1` so round-start spawns never overlap. */
@@ -617,6 +623,8 @@ export class GameEngine {
     this.playerSpawnProtect = 0.85;
     this.scoped = 0;
     this.pendingRescope = 0;
+    this.zoomHeld = false;
+    this.rmbHeld = false;
     this.boltTimer = 0;
     this.reloadTimer = 0;
     this.fireCooldown = 0;
@@ -714,6 +722,7 @@ export class GameEngine {
       return;
     }
     this.keys.add(e.code);
+    if (!this.alive) return;
     if (e.code === 'Space') {
       e.preventDefault();
       this.jumpQueued = true;
@@ -742,6 +751,7 @@ export class GameEngine {
       this.requestLock();
       return;
     }
+    if (!this.alive) return;
     if (e.button === 0) {
       if (this.activeGrenade) {
         this.startGrenadePrime('over');
@@ -750,6 +760,7 @@ export class GameEngine {
         this.tryFire();
       }
     } else if (e.button === 2) {
+      this.rmbHeld = true;
       if (this.activeGrenade) {
         this.startGrenadePrime('under');
       } else {
@@ -760,6 +771,7 @@ export class GameEngine {
   };
 
   private onMouseUp = (e: MouseEvent): void => {
+    if (this.paused) return;
     if (e.button === 0) {
       this.fireHeld = false;
       if (this.activeGrenade && this.grenadePriming && this.grenadePrimeMode === 'over') {
@@ -767,6 +779,7 @@ export class GameEngine {
       }
     }
     if (e.button === 2) {
+      this.rmbHeld = false;
       if (this.activeGrenade && this.grenadePriming && this.grenadePrimeMode === 'under') {
         this.zoomHeld = false;
         this.releaseGrenadeThrow();
@@ -775,8 +788,7 @@ export class GameEngine {
         this.scoped = 0;
       } else {
         /* AWP scope is a click-toggle, not a hold: keeping the intent alive after
-           RMB is released is what lets the bolt cycle re-scope. Clearing it here
-           threw `pendingRescope` away and forced a re-click after every shot. */
+           RMB is released is what lets the bolt cycle re-scope. */
         this.zoomHeld = this.scoped > 0;
       }
     }
@@ -816,13 +828,16 @@ export class GameEngine {
   }
 
   private switchWeapon(id: WeaponId): void {
+    if (!this.alive || this.grenadeThrowing) return;
     const leavingGrenade = this.activeGrenade !== null;
     if (!leavingGrenade && id === this.weaponId) return;
     if (!this.canUse(id)) return;
     if (leavingGrenade) {
       this.activeGrenade = null;
       this.grenadePriming = false;
+      this.grenadePrimeT = 0;
       this.grenadeThrowing = false;
+      this.grenadeThrowT = 0;
       this.grenadeLaunched = false;
     } else {
       this.lastWeapon = this.weaponId;
@@ -830,6 +845,7 @@ export class GameEngine {
     this.weaponId = id;
     this.scoped = 0;
     this.pendingRescope = 0;
+    this.zoomHeld = false;
     this.boltTimer = 0;
     this.reloadTimer = 0;
     this.viewmodel.cancelReload();
@@ -885,6 +901,7 @@ export class GameEngine {
     this.screenFx.flashBlur = 0;
     this.screenFx.flashDriftX = 0;
     this.screenFx.flashDriftY = 0;
+    this.screenFx.smokeVeil = 0;
     this.sound.clearFlashStun();
     this.emitScreenFx();
   }
@@ -902,6 +919,7 @@ export class GameEngine {
     this.grenadeLaunched = false;
     this.scoped = 0;
     this.pendingRescope = 0;
+    this.zoomHeld = false;
     this.boltTimer = 0;
     this.reloadTimer = 0;
     this.fireHeld = false;
@@ -943,7 +961,7 @@ export class GameEngine {
   }
 
   private releaseGrenadeThrow(): void {
-    if (!this.alive || !this.activeGrenade || !this.grenadePriming || this.grenadeThrowing) return;
+    if (!this.alive || !this.combatLive || !this.activeGrenade || !this.grenadePriming || this.grenadeThrowing) return;
     this.grenadePriming = false;
     this.grenadeThrowing = true;
     this.grenadeThrowT = 0;
@@ -967,9 +985,21 @@ export class GameEngine {
     const rx = Math.cos(this.baseYaw);
     const rz = -Math.sin(this.baseYaw);
 
-    const ox = this.body.pos.x + fx * 0.36 + rx * 0.12;
-    const oy = Math.min(CEILING_Y - 0.16, this.body.pos.y + this.body.eye - 0.08 + fy * 0.25);
-    const oz = this.body.pos.z + fz * 0.36 + rz * 0.12;
+    const eyeX = this.body.pos.x;
+    const eyeY = this.body.pos.y + this.body.eye;
+    const eyeZ = this.body.pos.z;
+    const wantX = eyeX + fx * 0.36 + rx * 0.12;
+    const wantY = Math.min(CEILING_Y - 0.16, eyeY - 0.08 + fy * 0.25);
+    const wantZ = eyeZ + fz * 0.36 + rz * 0.12;
+    const sdX = wantX - eyeX;
+    const sdY = wantY - eyeY;
+    const sdZ = wantZ - eyeZ;
+    const sLen = Math.hypot(sdX, sdY, sdZ) || 1;
+    const sHit = raycastSolids(eyeX, eyeY, eyeZ, sdX / sLen, sdY / sLen, sdZ / sLen, sLen, SOLIDS, this.scratchNormal);
+    const pull = sHit.surface === 'solid' ? Math.max(0.06, sHit.t - 0.1) / sLen : 1;
+    const ox = eyeX + sdX * pull;
+    const oy = eyeY + sdY * pull;
+    const oz = eyeZ + sdZ * pull;
 
     const baseSpd = under ? GRENADE_THROW_SPEED_UNDER : GRENADE_THROW_SPEED_OVER;
     const loft = under ? 2.15 : 2.95;
@@ -1033,11 +1063,12 @@ export class GameEngine {
             false,
             1,
             ownerIsPlayer ? 'YOU' : 'HE',
-            'CT',
-            PLAYER_REF,
+            ownerIsPlayer ? 'CT' : 'T',
+            ownerIsPlayer ? PLAYER_REF : -2,
             x,
             z,
             'HE',
+            0.55,
           );
         }
       }
@@ -1054,8 +1085,22 @@ export class GameEngine {
       if (!this.hasBlastLos(x, by + 0.22, z, b.pos.x, b.pos.y + b.height * 0.58, b.pos.z)) continue;
       const dmg = blastFalloff(d);
       if (dmg < 2) continue;
-      hitEnemy = true;
-      this.damageBot(b, dmg, false, false, 1, 'YOU', 'CT', PLAYER_REF, ownerIsPlayer, x, z, 'HE');
+      const applied = this.damageBot(
+        b,
+        dmg,
+        false,
+        false,
+        1,
+        ownerIsPlayer ? 'YOU' : 'HE',
+        ownerIsPlayer ? 'CT' : 'T',
+        ownerIsPlayer ? PLAYER_REF : -2,
+        ownerIsPlayer,
+        x,
+        z,
+        'HE',
+        0.55,
+      );
+      if (applied) hitEnemy = true;
 
       /* A frag kill throws the body. The impulse rides the same falloff that
          dealt the damage, so a point-blank blast launches the corpse clear and
@@ -1114,15 +1159,26 @@ export class GameEngine {
         const dot = (dx * fwx + dy * fwy + dz * fwz) * inv;
         const distFactor = Math.max(0.25, 1 - (dist / FLASH_MAX_RANGE) * 0.72);
 
-        // Facing directly -> full burn-in; peripheral -> strong glare; turned away -> brief glare!
-        let angleMult: number;
-        if (dot > 0.35) angleMult = 1.0;
-        else if (dot > -0.15) angleMult = 0.48 + ((dot + 0.15) / 0.5) * 0.42;
-        else angleMult = 0.2;
-
-        const strength = Math.min(1, distFactor * angleMult);
-        const dur = Math.max(0.85, FLASH_FULL_DURATION * strength);
-        this.applyPlayerFlash(strength, dur);
+        // Facing directly -> full burn-in; peripheral -> glare; turned 180° away -> brief close bounce glare only!
+        let strength: number;
+        let dur: number;
+        if (dot > 0.35) {
+          strength = Math.min(1, distFactor);
+          dur = Math.max(0.85, FLASH_FULL_DURATION * strength);
+        } else if (dot > -0.15) {
+          const angleMult = 0.42 + ((dot + 0.15) / 0.5) * 0.48;
+          strength = Math.min(1, distFactor * angleMult);
+          dur = Math.max(0.45, FLASH_FULL_DURATION * strength);
+        } else if (dist < 6.5) {
+          // Turned away: subtle close-range room bounce glare, no blinding retinal snapshot
+          const near = 1 - dist / 6.5;
+          strength = 0.16 * near;
+          dur = 0.18 + 0.22 * near;
+        } else {
+          strength = 0;
+          dur = 0;
+        }
+        if (dur > 0) this.applyPlayerFlash(strength, dur, dot > -0.15);
       }
     }
 
@@ -1146,8 +1202,15 @@ export class GameEngine {
       const flat = Math.hypot(dx, dz) || 1;
       const dot = (dx / flat) * fx + (dz / flat) * fz;
       const distFactor = Math.max(0.32, 1 - (dist / FLASH_MAX_RANGE) * 0.65);
-      const angleMult = dot > 0.2 ? 1.0 : dot > -0.25 ? 0.65 : 0.38;
-      const dur = Math.max(1.1, FLASH_BOT_MAX_DURATION * distFactor * angleMult);
+      let dur = 0;
+      if (dot > 0.2) {
+        dur = Math.max(0.95, FLASH_BOT_MAX_DURATION * distFactor);
+      } else if (dot > -0.25) {
+        dur = Math.max(0.55, FLASH_BOT_MAX_DURATION * distFactor * 0.62);
+      } else if (dist < 6.0) {
+        dur = 0.25 + 0.35 * (1 - dist / 6.0);
+      }
+      if (dur <= 0) continue;
 
       this.bots.applyFlash(b, dur, x, z);
       const isEnemy = this.settings.mode === 'FFA' || b.team !== 'CT';
@@ -1163,36 +1226,40 @@ export class GameEngine {
   }
 
   /** Trigger the 5-layer AAA player stun (retinal capture, sway, muffling + tinnitus). */
-  applyPlayerFlash(strength: number, duration: number): void {
-    const s = Math.max(0.12, Math.min(1, strength));
-    const dur = Math.max(0.75, duration);
-    // Keep strongest active stun if stacked
+  applyPlayerFlash(strength: number, duration: number, fullBurn = true): void {
+    const s = Math.max(0.08, Math.min(1, strength));
+    const dur = Math.max(0.16, duration);
+    // Only override active stun & audio/capture when the new flash is stronger or longer
     const rem = Math.max(0, this.flashDur - this.flashAge);
     if (dur > rem || s > this.flashPeak * 0.8) {
       this.flashAge = 0;
       this.flashDur = dur;
       this.flashPeak = s;
+      this.flashCapturePending = fullBurn && s > 0.24;
+      this.flashPrevYaw = this.baseYaw;
+      this.flashPrevPitch = this.basePitch;
+      this.flashDriftX = 0;
+      this.flashDriftY = 0;
+      if (fullBurn && s > 0.22) {
+        this.hurtPunchPitch += 0.055 * s;
+        this.hurtPunchRoll += (Math.random() < 0.5 ? -1 : 1) * 0.065 * s;
+        this.sound.flashStun(s, dur);
+      }
+      this.vibrate(Math.round(20 + s * 45));
     }
-    this.flashCapturePending = true;
-    this.flashPrevYaw = this.baseYaw;
-    this.flashPrevPitch = this.basePitch;
-    this.flashDriftX = 0;
-    this.flashDriftY = 0;
-    this.hurtPunchPitch += 0.055 * s;
-    this.hurtPunchRoll += (Math.random() < 0.5 ? -1 : 1) * 0.065 * s;
-    this.sound.flashStun(s, dur);
-    this.vibrate(Math.round(25 + s * 45));
   }
 
   private toggleSilencer(): void {
+    if (!this.alive || this.activeGrenade) return;
     const spec = WEAPONS[this.weaponId];
     if (!spec.canSilence) return;
     this.silenced = !this.silenced;
     this.viewmodel.setSilenced(this.silenced);
-    this.sound.empty();
+    this.sound.suppressorToggle(this.silenced);
   }
 
   private toggleZoom(): void {
+    if (!this.alive || this.activeGrenade) return;
     const spec = WEAPONS[this.weaponId];
     if (this.reloadTimer > 0 || this.boltTimer > 0) return;
     if (spec.id === 5) {
@@ -1205,12 +1272,15 @@ export class GameEngine {
   }
 
   private startReload(): void {
+    if (!this.alive || this.activeGrenade !== null || this.grenadeThrowing) return;
     const spec = WEAPONS[this.weaponId];
     if (this.reloadTimer > 0) return;
     if (this.mag >= spec.mag || this.reserve <= 0) return;
     this.reloadTimer = spec.reloadTime;
     this.reloadTotal = spec.reloadTime;
     this.scoped = 0;
+    this.pendingRescope = 0;
+    this.boltTimer = 0;
     this.viewmodel.startReload(spec.reloadTime);
     this.sound.reload();
   }
@@ -1300,7 +1370,7 @@ export class GameEngine {
    * player backs off or turns away.
    */
   private muzzleJammed(): boolean {
-    if (!this.alive) return false;
+    if (!this.alive || this.activeGrenade !== null) return false;
     const ox = this.body.pos.x;
     const oy = this.body.pos.y + this.body.eye;
     const oz = this.body.pos.z;
@@ -1318,7 +1388,8 @@ export class GameEngine {
       SOLIDS,
       this.scratchNormal,
     );
-    return hit.surface === 'solid';
+    /* Horizontal brick tops / floors below the eye must not falsely jam the rifle. */
+    return hit.surface === 'solid' && hit.t > 0.02 && Math.abs(this.scratchNormal.y) < 0.7;
   }
 
   /* ------------------------------------------------------------- firing */
@@ -1329,7 +1400,19 @@ export class GameEngine {
     if (this.mag <= 0) {
       this.sound.empty();
       this.fireCooldown = 0.22;
-      this.startReload();
+      if (this.reserve > 0) {
+        window.setTimeout(() => {
+          if (!this.disposed && !this.paused && this.alive && this.reloadTimer > 0) {
+            this.sound.reload();
+          }
+        }, 110);
+        this.reloadTimer = spec.reloadTime;
+        this.reloadTotal = spec.reloadTime;
+        this.scoped = 0;
+        this.pendingRescope = 0;
+        this.boltTimer = 0;
+        this.viewmodel.startReload(spec.reloadTime);
+      }
       return;
     }
     /* Barrel buried in a wall: the weapon is lowered and the round cannot
@@ -1429,23 +1512,28 @@ export class GameEngine {
     const hy = oy + dy * bestT;
     const hz = oz + dz * bestT;
 
-    // muzzle origin offset for the tracer (centered under sightline when ADS)
-    const rightX = Math.cos(this.baseYaw);
-    const rightZ = -Math.sin(this.baseYaw);
+    // muzzle origin offset using live aim camera basis (prevents backward tracers at point-blank!)
+    const rightX = Math.cos(aimYaw);
+    const rightZ = -Math.sin(aimYaw);
+    const spPitch = Math.sin(aimPitch);
+    const upX = Math.sin(aimYaw) * spPitch;
+    const upY = cp;
+    const upZ = Math.cos(aimYaw) * spPitch;
+    const tracerFwd = Math.min(0.5, Math.max(0.05, bestT * 0.6));
     const tracerRight = this.scoped > 0 ? 0.0 : 0.14;
     const tracerDown = this.scoped > 0 ? 0.055 : 0.12;
-    const mx = ox + dx * 0.5 + rightX * tracerRight;
-    const my = oy + dy * 0.5 - tracerDown;
-    const mz = oz + dz * 0.5 + rightZ * tracerRight;
+    const mx = ox + dx * tracerFwd + rightX * tracerRight - upX * tracerDown;
+    const my = oy + dy * tracerFwd - upY * tracerDown;
+    const mz = oz + dz * tracerFwd + rightZ * tracerRight - upZ * tracerDown;
     this.effects.spawnTracer(mx, my, mz, hx, hy, hz, spec.tracerColor);
 
     /* Brass out of the ejection port, right of the bore. Suppressed weapons
        throw a shorter, slower casing, which is the only per-weapon difference. */
     const brassPower = isSuppressed ? 0.55 : 1;
     this.effects.spawnShell(
-      ox + dx * 0.24 + rightX * 0.15,
-      oy - 0.11,
-      oz + dz * 0.24 + rightZ * 0.15,
+      ox + dx * 0.24 + rightX * 0.15 - upX * 0.11,
+      oy + dy * 0.24 - upY * 0.11,
+      oz + dz * 0.24 + rightZ * 0.15 - upZ * 0.11,
       rightX * (1.7 + Math.random() * 0.5),
       1.9 + Math.random() * 0.6,
       rightZ * (1.7 + Math.random() * 0.5),
@@ -1634,13 +1722,15 @@ export class GameEngine {
     fromX: number,
     fromZ: number,
     weaponLabelOverride?: string,
+    armorPenOverride?: number,
   ): void {
     if (!this.alive || this.playerSpawnProtect > 0) return;
     /* A round that is already decided cannot be re-scored: kills landed during
        the break used to move the scoreboard — and could even end the match. */
     if (!this.combatLive) return;
     const spec = WEAPONS[weapon];
-    const { hpLoss, armorLoss } = computeArmorDamage(amount, this.armor, spec.armorPen, isLeg);
+    const pen = armorPenOverride ?? spec.armorPen;
+    const { hpLoss, armorLoss } = computeArmorDamage(amount, this.armor, pen, isLeg);
     this.armor = Math.max(0, this.armor - armorLoss);
     const before = this.health;
     this.health -= hpLoss;
@@ -1678,8 +1768,18 @@ export class GameEngine {
       this.vibrate(30);
       this.scoped = 0;
       this.pendingRescope = 0;
+      this.zoomHeld = false;
+      this.rmbHeld = false;
+      this.fireHeld = false;
+      this.reloadTimer = 0;
+      this.boltTimer = 0;
+      this.activeGrenade = null;
       this.grenadePriming = false;
+      this.grenadePrimeT = 0;
       this.grenadeThrowing = false;
+      this.grenadeThrowT = 0;
+      this.grenadeLaunched = false;
+      this.viewmodel.cancelReload();
       this.clearPlayerFlash();
       this.sound.death();
       const killer = this.botById(attackerId);
@@ -1693,9 +1793,8 @@ export class GameEngine {
         attackerTeam,
         'CT',
       );
-      if (this.settings.mode !== 'FFA') {
-        /* A suicide feeds the opposing side — the blast is attributed to CT, so
-           this used to hand your own team the point. */
+      /* Only TDM scores per kill — ELIMINATION scores strictly at round end. */
+      if (this.settings.mode === 'TDM') {
         if (selfInflicted || attackerTeam === 'T') this.scoreT++;
         else this.scoreCT++;
       }
@@ -1716,11 +1815,13 @@ export class GameEngine {
     fromX: number,
     fromZ: number,
     weaponLabelOverride?: string,
-  ): void {
-    if (!target.alive || target.spawnProtect > 0) return;
-    if (!this.combatLive) return;
+    armorPenOverride?: number,
+  ): boolean {
+    if (!target.alive || target.spawnProtect > 0) return false;
+    if (!this.combatLive) return false;
     const spec = WEAPONS[weapon];
-    const { hpLoss, armorLoss } = computeArmorDamage(amount, target.armor, spec.armorPen, isLeg);
+    const pen = armorPenOverride ?? spec.armorPen;
+    const { hpLoss, armorLoss } = computeArmorDamage(amount, target.armor, pen, isLeg);
     target.armor = Math.max(0, target.armor - armorLoss);
     const before = target.health;
     target.health -= hpLoss;
@@ -1766,10 +1867,13 @@ export class GameEngine {
       );
       if (this.settings.mode === 'FFA') {
         if (attackerIsPlayer) this.scoreCT = this.playerKills;
-      } else if (attackerTeam === 'CT') this.scoreCT++;
-      else this.scoreT++;
+      } else if (this.settings.mode === 'TDM') {
+        if (attackerTeam === 'CT') this.scoreCT++;
+        else this.scoreT++;
+      }
       this.checkMatchEnd();
     }
+    return true;
   }
 
   private pushFeed(
@@ -1866,7 +1970,9 @@ export class GameEngine {
       oy = this.scratchMuzzle.y;
       oz = this.scratchMuzzle.z;
     }
-    this.effects.spawnTracer(ox, oy, oz, tx, ty, tz, spec.tracerColor);
+    let endX = tx;
+    let endY = ty;
+    let endZ = tz;
     if (hitWorld) {
       const bdx = tx - ox;
       const bdy = ty - oy;
@@ -1881,6 +1987,9 @@ export class GameEngine {
       const pHit =
         blen > 0.2 && !bHit ? this.staticScene.raycastPickup(ox, oy, oz, bx, by, bz, blen) : null;
       if (bHit) {
+        endX = bHit.x;
+        endY = bHit.y;
+        endZ = bHit.z;
         if (bHit.intact) {
           if (this.staticScene.destroyBrazier(bHit.index, bx, by, bz)) {
             this.effects.spawnImpact(bHit.x, bHit.y, bHit.z, -bx, -by, -bz, 'stone');
@@ -1895,6 +2004,9 @@ export class GameEngine {
           this.sound.stoneChip(bsp.dist, bsp.pan);
         }
       } else if (pHit) {
+        endX = pHit.x;
+        endY = pHit.y;
+        endZ = pHit.z;
         this.staticScene.kickPickup(pHit.index, bx, by, bz, spec.damage, pHit.x, pHit.y, pHit.z);
         this.effects.spawnImpact(pHit.x, pHit.y, pHit.z, -bx, -by, -bz, 'metal');
         const psp = this.spatialOf(pHit.x, pHit.z);
@@ -1935,6 +2047,8 @@ export class GameEngine {
           } else {
             this.effects.spawnImpact(tx, ty, tz, nx, ny, nz, 'stone');
             this.effects.spawnDecal(tx, ty, tz, nx, ny, nz);
+            const wsp = this.spatialOf(tx, tz);
+            this.sound.stoneChip(wsp.dist, wsp.pan);
           }
         } else {
           const bKind =
@@ -1946,6 +2060,7 @@ export class GameEngine {
         }
       }
     }
+    this.effects.spawnTracer(ox, oy, oz, endX, endY, endZ, spec.tracerColor);
     const sp = this.spatialOf(ox, oz);
     this.sound.shotAt(bot.weapon, false, sp.dist, sp.pan);
     this.spottedUntil.set(bot.id, this.time + 1.5);
@@ -1959,11 +2074,23 @@ export class GameEngine {
   }
 
   /* -------------------------------------------------------------- match */
-  private getFfaLeader(): { name: string; kills: number; tied: boolean } {
+  private getFfaLeader(): {
+    name: string;
+    kills: number;
+    tied: boolean;
+    runnerUpName: string;
+    runnerUpKills: number;
+  } {
     let topName = 'YOU';
     let topKills = this.playerKills;
     let tied = false;
+    let botTopName = '—';
+    let botTopKills = -1;
     for (const b of this.bots.bots) {
+      if (b.kills > botTopKills) {
+        botTopKills = b.kills;
+        botTopName = b.name;
+      }
       if (b.kills > topKills) {
         topKills = b.kills;
         topName = b.name;
@@ -1972,7 +2099,13 @@ export class GameEngine {
         tied = true;
       }
     }
-    return { name: topName, kills: topKills, tied };
+    return {
+      name: topName,
+      kills: topKills,
+      tied,
+      runnerUpName: botTopName,
+      runnerUpKills: Math.max(0, botTopKills),
+    };
   }
 
   private checkMatchEnd(): void {
@@ -2000,6 +2133,8 @@ export class GameEngine {
     this.roundBanner = '';
     this.paused = true;
     this.clearTouchState();
+    this.clearPlayerFlash();
+    this.sound.setAmbience(false);
     if (document.pointerLockElement === this.canvas) document.exitPointerLock();
     this.onMatchOver(winner);
   }
@@ -2176,6 +2311,7 @@ export class GameEngine {
     this.killfeed.length = 0;
     this.damageArcs.length = 0;
     this.hurtLog.clear();
+    this.spottedUntil.clear();
     this.effects.reset();
     this.grenades.reset();
     this.staticScene.reset();
@@ -2261,7 +2397,7 @@ export class GameEngine {
       this.grenadeThrowT += dt;
       if (!this.grenadeLaunched && this.grenadeThrowT >= 0.08) {
         this.grenadeLaunched = true;
-        this.launchHeldGrenade();
+        if (this.combatLive && this.alive) this.launchHeldGrenade();
       }
       if (this.grenadeThrowT >= 0.36) {
         this.grenadeThrowing = false;
@@ -2305,8 +2441,8 @@ export class GameEngine {
         this.reserve -= take;
         this.reloadTimer = 0;
         this.shotIndex = 0;
-        /* Seamlessly raise back into ADS if right-click is still held after reload. */
-        if (this.zoomHeld && !this.touchMode && this.alive && !this.activeGrenade && this.weaponId !== 5) {
+        /* Seamlessly raise back into ADS if physical RMB is still held after reload. */
+        if (this.rmbHeld && !this.touchMode && this.alive && !this.activeGrenade && this.weaponId !== 5) {
           this.scoped = 1;
         }
       }
@@ -2418,32 +2554,39 @@ export class GameEngine {
        once the round is decided so a late frag cannot fight for a dead round. */
     if (this.combatLive) this.grenades.update(dt);
 
-    /* pickups — refill ammo OR unlock & equip floor weapons when allWeapons is OFF */
+    /* pickups — pick closest eligible weapon in overlapping armory racks */
     if (this.alive && this.pickupCooldown <= 0) {
+      let bestIdx = -1;
+      let bestDist = WEAPON_PICKUP_RADIUS;
+      let bestUnlock = false;
       for (let i = 0; i < PICKUPS.length; i++) {
         const p = PICKUPS[i];
-        /* Pads are shootable rigid bodies now — read where the rifle actually is. */
         const px = this.staticScene.pickupX(i);
         const pz = this.staticScene.pickupZ(i);
         const d = Math.hypot(px - this.body.pos.x, pz - this.body.pos.z);
-        if (d < WEAPON_PICKUP_RADIUS) {
-          const st = this.weapons[p.weapon];
-          const full = WEAPONS[p.weapon];
-          const newlyUnlocked = !this.canUse(p.weapon);
-          if (newlyUnlocked) {
-            this.unlockedWeapons.add(p.weapon);
-            st.mag = full.mag;
-            st.reserve = full.reserve;
-            this.pickupCooldown = 0.9;
-            this.switchWeapon(p.weapon);
-            this.sound.reload();
-          } else if (st.mag < full.mag || st.reserve < full.reserve) {
-            st.mag = full.mag;
-            st.reserve = full.reserve;
-            this.pickupCooldown = 0.9;
-            this.sound.reload();
-          }
-          break;
+        if (d >= bestDist) continue;
+        const st = this.weapons[p.weapon];
+        const full = WEAPONS[p.weapon];
+        const newlyUnlocked = !this.canUse(p.weapon);
+        const needsAmmo = st.mag < full.mag || st.reserve < full.reserve;
+        if (!newlyUnlocked && !needsAmmo) continue;
+        bestIdx = i;
+        bestDist = d;
+        bestUnlock = newlyUnlocked;
+      }
+      if (bestIdx >= 0) {
+        const p = PICKUPS[bestIdx];
+        const st = this.weapons[p.weapon];
+        const full = WEAPONS[p.weapon];
+        this.unlockedWeapons.add(p.weapon);
+        st.mag = full.mag;
+        st.reserve = full.reserve;
+        this.pickupCooldown = 0.9;
+        if (bestUnlock) {
+          this.switchWeapon(p.weapon);
+          this.sound.weaponDraw();
+        } else {
+          this.sound.ammoPickup();
         }
       }
     }
@@ -2454,6 +2597,8 @@ export class GameEngine {
     w.playerHeight = this.body.height;
     w.playerEye = this.body.eye;
     w.playerAlive = this.alive;
+    w.playerCrouch = this.body.crouching;
+    w.playerYaw = this.baseYaw;
     w.mode = this.settings.mode;
     w.time = this.time;
     if (this.combatLive) {
@@ -2502,8 +2647,13 @@ export class GameEngine {
     const deathDrop = deathEase * 1.15;
     this.camera.position.set(px, Math.max(0.24, py + eye - deathDrop), pz);
     this.camera.rotation.y = this.baseYaw + this.recoilYaw;
-    this.camera.rotation.x =
-      this.basePitch + this.recoilPitch + (this.alive ? this.hurtPunchPitch + this.flashSwayPitch : 0);
+    this.camera.rotation.x = Math.max(
+      -PITCH_LIMIT,
+      Math.min(
+        PITCH_LIMIT,
+        this.basePitch + this.recoilPitch + (this.alive ? this.hurtPunchPitch + this.flashSwayPitch : 0),
+      ),
+    );
     this.camera.rotation.z =
       deathEase * 0.42 + (this.alive ? this.hurtPunchRoll + this.flashSwayRoll : 0);
 
@@ -2819,6 +2969,7 @@ export class GameEngine {
     this.clearTouchState();
     this.resetLookAccumulator();
     this.sound.setAmbience(false);
+    this.sound.suspend();
     if (document.pointerLockElement === this.canvas) document.exitPointerLock();
     this.onPause();
   }
@@ -2830,6 +2981,7 @@ export class GameEngine {
     this.accumulator = 0;
     this.resetLookAccumulator();
     this.sound.init();
+    this.sound.resume();
     this.sound.setAmbience(true);
     // Touch play has no pointer to lock; requesting it would only throw.
     if (!this.touchMode) this.requestLock();
@@ -2855,7 +3007,7 @@ export class GameEngine {
     this.requestLock();
   }
 
-  restart(): void {
+  private resetMatchState(): void {
     this.matchOver = false;
     this.winner = '';
     this.scoreCT = 0;
@@ -2867,12 +3019,20 @@ export class GameEngine {
     this.roundBanner = '';
     this.killfeed.length = 0;
     this.damageArcs.length = 0;
+    this.hitmarkerT = 0;
+    this.headshotT = 0;
+    this.killConfirmT = 0;
+    this.hurtFlashT = 0;
+    this.pickupCooldown = 0;
+    this.grenadePickupT = 0;
+    this.flashedConfirmT = 0;
     this.playerKills = 0;
     this.playerDeaths = 0;
     this.playerAssists = 0;
     this.playerDamage = 0;
     this.hurtLog.clear();
     this.spottedUntil.clear();
+    this.clearTouchState();
     this.resetWeapons();
     this.effects.reset();
     this.grenades.reset();
@@ -2880,11 +3040,16 @@ export class GameEngine {
     this.spawnPlayer(true);
     this.buildBots();
     this.viewmodel.setWeapon(this.weaponId, this.silenced);
+  }
+
+  restart(): void {
+    this.resetMatchState();
     this.paused = false;
     this.lastTime = 0;
     this.accumulator = 0;
-    this.clearTouchMove();
     this.sound.init();
+    this.sound.resume();
+    this.sound.setAmbience(true);
     if (!this.touchMode) this.requestLock();
   }
 
@@ -2918,7 +3083,9 @@ export class GameEngine {
     const needsRebuild =
       next.difficulty !== this.settings.difficulty ||
       next.botCount !== this.settings.botCount ||
-      next.mode !== this.settings.mode;
+      next.mode !== this.settings.mode ||
+      next.allWeapons !== this.settings.allWeapons ||
+      next.startWeapon !== this.settings.startWeapon;
     this.settings = { ...next };
     this.perfProfile = resolvePerfProfile(next.graphics);
     const aniso = Math.min(
@@ -2940,31 +3107,8 @@ export class GameEngine {
     this.viewmodel.setSkin(next.skin);
     this.applyAudioSettings();
     if (needsRebuild) {
-      /* A rebuild restarts the match, so a finished one must not stay latched —
-         `matchOver` blocks resume() and left the new match frozen on its result. */
-      this.matchOver = false;
-      this.winner = '';
-      this.scoreCT = 0;
-      this.scoreT = 0;
-      this.round = 1;
-      this.roundState = 'LIVE';
-      this.roundTime = ROUND_SECONDS;
-      this.roundOverT = 0;
-      this.roundBanner = '';
-      this.playerKills = 0;
-      this.playerDeaths = 0;
-      this.playerAssists = 0;
-      this.playerDamage = 0;
-      this.hurtLog.clear();
-      this.spottedUntil.clear();
-      this.killfeed.length = 0;
-      this.resetWeapons();
-      this.effects.reset();
-      this.grenades.reset();
-      this.staticScene.reset();
-      this.spawnPlayer(true);
-      this.buildBots();
-      this.viewmodel.setWeapon(this.weaponId, this.silenced);
+      /* A rebuild restarts the match cleanly, clearing all stale HUD/combat state. */
+      this.resetMatchState();
     }
     this.resize();
   }
@@ -2992,7 +3136,11 @@ export class GameEngine {
   private clearTouchState(): void {
     this.fireHeld = false;
     this.zoomHeld = false;
+    this.rmbHeld = false;
+    this.scoped = 0;
     this.pendingRescope = 0;
+    this.grenadePriming = false;
+    this.grenadePrimeT = 0;
     this.touchCrouch = false;
     this.touchWalk = false;
     this.jumpQueued = false;
@@ -3040,7 +3188,7 @@ export class GameEngine {
   }
 
   touchFireDown(): void {
-    if (this.paused) return;
+    if (this.paused || !this.alive) return;
     if (this.activeGrenade) {
       this.startGrenadePrime('over');
       return;
@@ -3050,6 +3198,7 @@ export class GameEngine {
   }
 
   touchFireUp(): void {
+    if (this.paused) return;
     this.fireHeld = false;
     if (this.activeGrenade && this.grenadePriming && this.grenadePrimeMode === 'over') {
       this.releaseGrenadeThrow();
@@ -3057,11 +3206,11 @@ export class GameEngine {
   }
 
   /**
-   * Tap-to-toggle zoom. AWP cycles 4× → 9× → off; tapping during the bolt
+   * Tap-to-toggle zoom. AWP cycles 3× → 8× → off; tapping during the bolt
    * cycle cancels the pending re-scope instead of queueing another.
    */
   touchToggleZoom(): void {
-    if (this.paused) return;
+    if (this.paused || !this.alive) return;
     if (this.pendingRescope > 0) {
       this.pendingRescope = 0;
       this.zoomHeld = false;
@@ -3073,12 +3222,12 @@ export class GameEngine {
 
   /** `zoomMode: 'hold'` keeps the scope only while the button is down. */
   touchZoomDown(): void {
-    if (this.paused) return;
+    if (this.paused || !this.alive) return;
     if (this.activeGrenade) {
       this.startGrenadePrime('under');
       return;
     }
-    // The AWP's 4× → 9× ladder needs discrete taps, and a hold would unscope
+    // The AWP's 3× → 8× ladder needs discrete taps, and a hold would unscope
     // on release, so it always cycles regardless of the stance setting.
     if (this.settings.zoomMode === 'toggle' || this.weaponId === 5) {
       this.touchToggleZoom();
@@ -3094,6 +3243,7 @@ export class GameEngine {
   }
 
   touchZoomUp(): void {
+    if (this.paused) return;
     if (this.activeGrenade && this.grenadePriming && this.grenadePrimeMode === 'under') {
       this.releaseGrenadeThrow();
       return;
@@ -3110,12 +3260,12 @@ export class GameEngine {
   }
 
   touchReload(): void {
-    if (this.paused) return;
+    if (this.paused || !this.alive) return;
     this.startReload();
   }
 
   touchJump(): void {
-    if (this.paused) return;
+    if (this.paused || !this.alive) return;
     this.jumpQueued = true;
   }
 
@@ -3124,22 +3274,22 @@ export class GameEngine {
   }
 
   touchQuickSwitch(): void {
-    if (this.paused) return;
+    if (this.paused || !this.alive) return;
     this.quickSwitch();
   }
 
   touchSelectWeapon(id: WeaponId): void {
-    if (this.paused) return;
+    if (this.paused || !this.alive) return;
     this.switchWeapon(id);
   }
 
   touchToggleSuppressor(): void {
-    if (this.paused) return;
+    if (this.paused || !this.alive) return;
     this.toggleSilencer();
   }
 
   touchCycleGrenade(): void {
-    if (this.paused) return;
+    if (this.paused || !this.alive) return;
     this.cycleGrenade();
   }
 
@@ -3163,7 +3313,7 @@ export class GameEngine {
     const t = this.touchState;
     t.weapon = this.weaponId;
     t.scoped = this.scoped;
-    t.silenced = this.silenced;
+    t.silenced = this.silenced && WEAPONS[this.weaponId].canSilence;
     t.crouching = this.touchCrouch;
     t.walking = this.touchWalk;
     t.reloading = this.reloadTimer > 0;
@@ -3274,7 +3424,7 @@ export class GameEngine {
       weaponName: spec.name,
       mag: this.mag,
       reserve: this.reserve,
-      silenced: this.silenced,
+      silenced: this.silenced && spec.canSilence,
       reloading: this.reloadTimer > 0,
       reloadProgress: this.reloadTimer > 0 ? 1 - this.reloadTimer / this.reloadTotal : 0,
       scoped: this.scoped,
@@ -3287,6 +3437,8 @@ export class GameEngine {
       playerKills: this.playerKills,
       leaderKills: leader.kills,
       leaderName: leader.name,
+      runnerUpKills: leader.runnerUpKills,
+      runnerUpName: leader.runnerUpName,
       round: this.round,
       roundLimit: this.settings.roundLimit,
       roundTime: Math.max(0, this.roundTime),

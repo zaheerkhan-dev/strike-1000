@@ -225,14 +225,17 @@ export function stepPlayer(
 
   /* ------------------------------------------------------------- jump */
   body.jumpCooldown = Math.max(0, body.jumpCooldown - dt);
+  let jumpedThisStep = false;
   if (input.jump && body.grounded && body.jumpCooldown <= 0) {
     v.y = JUMP_VEL;
     body.grounded = false;
     body.jumpCooldown = 0.12;
+    jumpedThisStep = true;
   }
 
   /* ----------------------------------------------------------- gravity */
-  if (!body.grounded) v.y -= GRAVITY * dt;
+  /* Skip gravity on the launch tick so jump apex matches JUMP_HEIGHT. */
+  if (!body.grounded && !jumpedThisStep) v.y -= GRAVITY * dt;
   else if (v.y < 0) v.y = 0;
 
   /* -------------------------------------------------- swept collision */

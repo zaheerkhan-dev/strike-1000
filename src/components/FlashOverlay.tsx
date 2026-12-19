@@ -92,12 +92,14 @@ export function FlashOverlay({ engine }: { engine: GameEngine }) {
 
       // 1. Retinal Afterimage Burn-In (drifts gently behind player yaw/pitch turns!)
       const main = afterCanvasRef.current;
+      const clampDx = Math.max(-38, Math.min(38, fx.flashDriftX));
+      const clampDy = Math.max(-38, Math.min(38, fx.flashDriftY));
       if (main) {
         if (fx.flashAfterimage > 0.005) {
           main.style.display = 'block';
           main.style.opacity = fx.flashAfterimage.toFixed(3);
-          const scale = 1.04 + fx.flashBlur * 0.035;
-          main.style.transform = `translate3d(${fx.flashDriftX.toFixed(1)}px, ${fx.flashDriftY.toFixed(1)}px, 0) scale(${scale.toFixed(4)})`;
+          const scale = 1.12 + fx.flashBlur * 0.035;
+          main.style.transform = `translate3d(${clampDx.toFixed(1)}px, ${clampDy.toFixed(1)}px, 0) scale(${scale.toFixed(4)})`;
         } else {
           main.style.display = 'none';
         }
@@ -110,9 +112,9 @@ export function FlashOverlay({ engine }: { engine: GameEngine }) {
         if (gOp > 0.006) {
           ghost.style.display = 'block';
           ghost.style.opacity = gOp.toFixed(3);
-          const gx = -fx.flashDriftX * 0.85 + (8 + fx.flashBlur * 12);
-          const gy = -fx.flashDriftY * 0.65 + fx.flashBlur * 5;
-          ghost.style.transform = `translate3d(${gx.toFixed(1)}px, ${gy.toFixed(1)}px, 0) scale(1.06)`;
+          const gx = Math.max(-44, Math.min(44, -clampDx * 0.85 + (8 + fx.flashBlur * 12)));
+          const gy = Math.max(-44, Math.min(44, -clampDy * 0.65 + fx.flashBlur * 5));
+          ghost.style.transform = `translate3d(${gx.toFixed(1)}px, ${gy.toFixed(1)}px, 0) scale(1.14)`;
         } else {
           ghost.style.display = 'none';
         }

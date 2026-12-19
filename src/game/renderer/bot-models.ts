@@ -11,8 +11,9 @@
  * ragdoll deaths.
  */
 import * as THREE from '../three';
+import { CEILING_Y } from '../constants';
 import { SOLIDS } from '../map/map-1000';
-import type { AABB, Team, WeaponId } from '../types';
+import type { Team, WeaponId } from '../types';
 import { disposeBotTextures, getBotTextures } from './bot-textures';
 import { disposeBotWeapons, getBotWeapon, type BotWeaponSpec } from './bot-weapons';
 import {
@@ -1414,7 +1415,10 @@ function gaitLeg(
     : crouch * 2.32;
 
   const h = hipSwing * gaitW + crouchHip;
-  const k = 0.08 + (kneeSwing - 0.08) * gaitW + crouchKnee;
+  const k = Math.min(
+    2.35,
+    Math.max(0.08, 0.08 + (kneeSwing - 0.08) * gaitW * (1 - crouch * 0.65) + crouchKnee),
+  );
 
   const swing = u < STANCE_DUTY ? 0 : Math.min(1, (u - STANCE_DUTY) / 0.2);
   const grounded = 1 - swing * swing * (3 - 2 * swing) * gaitW;
@@ -1514,12 +1518,12 @@ export class BotModel {
   readonly ready: Promise<void>;
 
   private prevYaw = 0;
+  private lastSkipDetail = false;
   private wasDead = false;
   private prevDeathT = 0;
 
   /* Ragdoll & dropped-weapon physics */
   private rag = new Ragdoll();
-  private deathSolids: AABB[] = [];
   private gunAttached = true;
   private gunPos = new THREE.Vector3();
   private gunVel = new THREE.Vector3();
@@ -1735,12 +1739,20 @@ export class BotModel {
     this.weaponSpec = getBotWeapon(id);
     this.gunProcMesh.geometry = this.weaponSpec.geo;
     this.flash.position.copy(this.weaponSpec.muzzle);
+    this.refreshWeaponVisual();
     void this.ensureWeaponGlb(id);
   }
 
   /** World-space position of the rifle barrel tip, for accurate tracer spawn. */
   getMuzzleWorldPos(out: { x: number; y: number; z: number }): boolean {
     if (!this.gunAttached || !this.group.visible) return false;
+    if (this.lastSkipDetail) {
+      const yaw = this.root.rotation.y;
+      out.x = this.group.position.x - Math.sin(yaw) * 0.55;
+      out.y = this.group.position.y + 1.32;
+      out.z = this.group.position.z - Math.cos(yaw) * 0.55;
+      return true;
+    }
     this.group.updateMatrixWorld(true);
     tmpV1.copy(this.weaponSpec.muzzle).applyMatrix4(this.gun.matrixWorld);
     out.x = tmpV1.x;
@@ -1799,9 +1811,12 @@ export class BotModel {
     this.group.visible = true;
 
     if (p.skipDetail) {
+      this.prevYaw = p.yaw;
+      this.lastSkipDetail = true;
       this.flash.visible = false;
       return;
     }
+    this.lastSkipDetail = false;
 
     const crouch = Math.max(0, Math.min(1, p.crouch));
     const move = Math.max(0, Math.min(1, p.move));
@@ -1931,8 +1946,8 @@ export class BotModel {
         .lerp(this.weaponSpec.mag, reloadArc * 0.92)
         .applyMatrix4(this.gun.matrixWorld);
       if (blindEase > 0.01) {
-        // Shield visor/eyes with left hand while blinded by M84 flashbang!
-        tmpV1.set(0.03, HEAD_Y + 0.03, -0.175).applyMatrix4(this.torso.matrixWorld);
+        // Shield actual crouched/leaning visor/eyes using head bone transform!
+        tmpV1.set(0.02, 0.03, -0.175).applyMatrix4(this.head.matrixWorld);
         vGripLWorld.lerp(tmpV1, blindEase);
       }
 
@@ -1975,8 +1990,10 @@ export class BotModel {
         .lerp(this.weaponSpec.mag, reloadArc * 0.92)
         .applyMatrix4(this.gun.matrix);
       if (blindEase > 0.01) {
-        // Smoothly lift left gloved hand straight in front of visor/eyes while blinded!
-        tmpV1.set(0.03, HEAD_Y + 0.03, -0.175);
+        // Smoothly lift left gloved hand straight in front of actual visor/eyes while blinded!
+        this.group.updateMatrixWorld(true);
+        tmpV1.set(0.02, 0.03, -0.175).applyMatrix4(this.head.matrixWorld);
+        this.torso.worldToLocal(tmpV1);
         vIkGripL.lerp(tmpV1, blindEase);
       }
 
@@ -2032,12 +2049,12 @@ export class BotModel {
 
     this.root.position.set(0, 0, 0);
     this.root.quaternion.identity();
-    this.rag.advance(dt, this.deathSolids);
+    this.rag.advance(dt, SOLIDS);
     this.poseFromRagdoll();
 
     /* Exact visible-body floor clearance (excludes dropped gun & flash), gently
-       damped and capped so the fallen body rests flush on the dirt without hovering. */
-    const targetLift = Math.min(0.055, Math.max(0, -this.bodyFloorDepth()));
+       damped and capped so fallen boots never sink through the arena floor. */
+    const targetLift = Math.min(0.11, Math.max(0, -this.bodyFloorDepth()));
     this.floorLift += (targetLift - this.floorLift) * (dt > 0 ? 1 - Math.exp(-16 * dt) : 1);
     this.root.position.y = this.floorLift;
 
@@ -2111,28 +2128,44 @@ export class BotModel {
 
   private stepDroppedGun(dt: number): void {
     const restY = this.weaponSpec.restHalfWidth;
+    const prevY = this.gunPos.y;
     this.gunVel.y -= 13.8 * dt;
     this.gunPos.x += this.gunVel.x * dt;
     this.gunPos.y += this.gunVel.y * dt;
     this.gunPos.z += this.gunVel.z * dt;
 
-    // Keep dropped rifle out of nearby walls
-    const wx = this.group.position.x + this.gunPos.x;
-    const wz = this.group.position.z + this.gunPos.z;
-    for (let i = 0; i < this.deathSolids.length; i++) {
-      const s = this.deathSolids[i];
-      if (this.gunPos.y > s.maxY || this.gunPos.y < s.minY) continue;
-      const r = 0.14;
-      if (wx + r > s.minX && wx - r < s.maxX && wz + r > s.minZ && wz - r < s.maxZ) {
-        this.gunVel.x *= -0.35;
-        this.gunVel.z *= -0.35;
-        this.gunPos.x += this.gunVel.x * dt * 2;
-        this.gunPos.z += this.gunVel.z * dt * 2;
-      }
+    if (this.gunPos.y > CEILING_Y - restY) {
+      this.gunPos.y = CEILING_Y - restY;
+      if (this.gunVel.y > 0) this.gunVel.y *= -0.35;
     }
 
-    if (this.gunPos.y <= restY) {
-      this.gunPos.y = restY;
+    // Keep dropped rifle out of walls with shortest-axis push-out + brick-top support
+    const wx = this.group.position.x + this.gunPos.x;
+    const wz = this.group.position.z + this.gunPos.z;
+    const r = 0.14;
+    let supportY = 0;
+    for (let i = 0; i < SOLIDS.length; i++) {
+      const s = SOLIDS[i];
+      if (wx + r <= s.minX || wx - r >= s.maxX || wz + r <= s.minZ || wz - r >= s.maxZ) continue;
+      if (s.maxY < CEILING_Y - 0.25 && prevY - restY >= s.maxY - 0.08 && this.gunPos.y - restY <= s.maxY) {
+        if (s.maxY > supportY) supportY = s.maxY;
+        continue;
+      }
+      if (this.gunPos.y - restY > s.maxY || this.gunPos.y + restY < s.minY) continue;
+      const pL = wx + r - s.minX;
+      const pR = s.maxX - (wx - r);
+      const pB = wz + r - s.minZ;
+      const pF = s.maxZ - (wz - r);
+      const m = Math.min(pL, pR, pB, pF);
+      if (m === pL) { this.gunPos.x -= pL; this.gunVel.x = -Math.abs(this.gunVel.x) * 0.35; }
+      else if (m === pR) { this.gunPos.x += pR; this.gunVel.x = Math.abs(this.gunVel.x) * 0.35; }
+      else if (m === pB) { this.gunPos.z -= pB; this.gunVel.z = -Math.abs(this.gunVel.z) * 0.35; }
+      else { this.gunPos.z += pF; this.gunVel.z = Math.abs(this.gunVel.z) * 0.35; }
+    }
+
+    const floorY = supportY + restY;
+    if (this.gunPos.y <= floorY) {
+      this.gunPos.y = floorY;
       if (Math.abs(this.gunVel.y) > 0.6) {
         this.gunVel.y *= -0.22;
       } else {
@@ -2371,15 +2404,6 @@ export class BotModel {
       // The solver force-freezes at MAX_SIM_AGE; a body still airborne at 1.95 s
       // must not be cut out of the sky.
       this.rag.wake(2.6);
-    }
-
-    // Filter nearby arena solids once per death
-    this.deathSolids.length = 0;
-    for (let i = 0; i < SOLIDS.length; i++) {
-      const s = SOLIDS[i];
-      if (s.maxX < p.x - 2.8 || s.minX > p.x + 2.8) continue;
-      if (s.maxZ < p.z - 2.8 || s.minZ > p.z + 2.8) continue;
-      this.deathSolids.push(s);
     }
   }
 

@@ -8,6 +8,7 @@
 export class SoundEngine {
   private ctx: AudioContext | null = null;
   private master: GainNode | null = null;
+  private compressor: DynamicsCompressorNode | null = null;
   private worldBus: GainNode | null = null;
   private deafFilter: BiquadFilterNode | null = null;
   private tinnitusOsc1: OscillatorNode | null = null;
@@ -16,6 +17,8 @@ export class SoundEngine {
   private noise: AudioBuffer | null = null;
   private ambienceGain: GainNode | null = null;
   private ambienceSource: AudioBufferSourceNode | null = null;
+  private ambienceLfo: OscillatorNode | null = null;
+  private lastShotAtMs = 0;
   private volume = 0.6;
   private muted = false;
   private started = false;
@@ -23,7 +26,7 @@ export class SoundEngine {
 
   init(): void {
     if (this.started) {
-      if (this.ctx && this.ctx.state === 'suspended') void this.ctx.resume();
+      if (this.ctx && this.ctx.state === 'suspended') void this.ctx.resume().catch(() => {});
       return;
     }
     const Ctor =
@@ -34,8 +37,15 @@ export class SoundEngine {
     this.ctx = ctx;
     const master = ctx.createGain();
     master.gain.value = this.muted ? 0 : this.volume;
-    master.connect(ctx.destination);
+    const comp = ctx.createDynamicsCompressor();
+    comp.threshold.value = -8;
+    comp.knee.value = 12;
+    comp.ratio.value = 10;
+    comp.attack.value = 0.003;
+    comp.release.value = 0.12;
+    master.connect(comp).connect(ctx.destination);
     this.master = master;
+    this.compressor = comp;
 
     // Acoustic trauma low-pass bus: normally wide open (22 kHz); slammed down on M84 flash stun!
     const deafFilter = ctx.createBiquadFilter();
@@ -60,28 +70,41 @@ export class SoundEngine {
     this.startAmbience();
   }
 
+  suspend(): void {
+    if (this.ctx && this.ctx.state === 'running') void this.ctx.suspend().catch(() => {});
+  }
+
+  resume(): void {
+    if (this.ctx && this.ctx.state === 'suspended') void this.ctx.resume().catch(() => {});
+  }
+
   setVolume(v: number): void {
-    this.volume = v;
-    if (this.master && !this.muted) this.master.gain.value = v;
+    this.volume = Math.max(0, Math.min(1, v));
+    if (this.master && this.ctx && !this.muted) {
+      this.master.gain.setTargetAtTime(this.volume, this.ctx.currentTime, 0.015);
+    }
   }
 
   setMuted(m: boolean): void {
     this.muted = m;
-    if (this.master) this.master.gain.value = m ? 0 : this.volume;
+    if (this.master && this.ctx) {
+      this.master.gain.setTargetAtTime(m ? 0 : this.volume, this.ctx.currentTime, 0.015);
+    }
   }
 
   /* ------------------------------------------------------------- voices */
-  private connectOut(node: AudioNode, pan = 0): void {
+  private connectOut(node: AudioNode, pan = 0): AudioNode | null {
     const ctx = this.ctx;
     const dest = this.worldBus ?? this.master;
-    if (!ctx || !dest) return;
+    if (!ctx || !dest) return null;
     if (Math.abs(pan) > 0.02 && typeof ctx.createStereoPanner === 'function') {
       const p = ctx.createStereoPanner();
       p.pan.value = Math.max(-1, Math.min(1, pan));
       node.connect(p).connect(dest);
-    } else {
-      node.connect(dest);
+      return p;
     }
+    node.connect(dest);
+    return null;
   }
 
   private noiseVoice(
@@ -97,6 +120,7 @@ export class SoundEngine {
     if (!ctx || !this.master || !this.noise || gain <= 0.0005) return;
     const src = ctx.createBufferSource();
     src.buffer = this.noise;
+    src.loop = true;
     src.playbackRate.value = rate;
     const filter = ctx.createBiquadFilter();
     filter.type = type;
@@ -108,9 +132,15 @@ export class SoundEngine {
     g.gain.exponentialRampToValueAtTime(Math.max(0.0002, gain), now + 0.004);
     g.gain.exponentialRampToValueAtTime(0.0001, now + dur);
     src.connect(filter).connect(g);
-    this.connectOut(g, pan);
-    src.start(now, Math.random() * 1.5, dur + 0.05);
-    src.stop(now + dur + 0.06);
+    const panner = this.connectOut(g, pan);
+    src.onended = () => {
+      src.disconnect();
+      filter.disconnect();
+      g.disconnect();
+      panner?.disconnect();
+    };
+    src.start(now, Math.random() * 1.5);
+    src.stop(now + dur + 0.05);
   }
 
   private tone(
@@ -134,7 +164,12 @@ export class SoundEngine {
     g.gain.exponentialRampToValueAtTime(Math.max(0.0002, gain), now + 0.006);
     g.gain.exponentialRampToValueAtTime(0.0001, now + dur);
     osc.connect(g);
-    this.connectOut(g, pan);
+    const panner = this.connectOut(g, pan);
+    osc.onended = () => {
+      osc.disconnect();
+      g.disconnect();
+      panner?.disconnect();
+    };
     osc.start(now);
     osc.stop(now + dur + 0.03);
   }
@@ -188,8 +223,11 @@ export class SoundEngine {
 
   /** Spatialized gunshot from another combatant (distance rolloff + stereo pan + air dulling). */
   shotAt(weapon: number, silenced: boolean, dist: number, pan: number): void {
+    const nowMs = typeof performance !== 'undefined' ? performance.now() : 0;
+    if (nowMs - this.lastShotAtMs < 24 && dist > 8) return;
+    this.lastShotAtMs = nowMs;
     const maxDist = weapon === 5 ? 48 : silenced ? 22 : 38;
-    const gain = this.atten(dist, weapon === 5 ? 11 : 7.5, maxDist) * 0.78;
+    const gain = this.atten(dist, weapon === 5 ? 11 : 7.5, maxDist) * 0.72;
     if (gain <= 0.015) return;
     const freqScale = Math.max(0.48, 1 - (dist / maxDist) * 0.45);
     this.shot(weapon, silenced, gain, pan, freqScale);
@@ -216,6 +254,18 @@ export class SoundEngine {
 
   empty(): void {
     this.noiseVoice(0.03, 2600, 4, 0.14, 'bandpass', 1.3);
+  }
+
+  /** Metallic thread twist when attaching or removing the M4A1 suppressor. */
+  suppressorToggle(attached: boolean): void {
+    this.noiseVoice(0.09, attached ? 1450 : 1950, 2.8, 0.11, 'bandpass', attached ? 0.9 : 1.15);
+    this.tone(attached ? 420 : 620, attached ? 280 : 410, 0.06, 0.07, 'triangle', 0.03);
+  }
+
+  /** Crisp magazine/ammo refill click when crossing a weapon pad. */
+  ammoPickup(): void {
+    this.noiseVoice(0.055, 2100, 2.2, 0.12, 'bandpass', 1.1);
+    this.tone(520, 760, 0.065, 0.08, 'triangle', 0.02);
   }
 
   /** Dull clack when the muzzle is jammed against a wall. */
@@ -432,11 +482,11 @@ export class SoundEngine {
     const now = ctx.currentTime;
     const df = this.deafFilter.frequency;
     df.cancelScheduledValues(now);
-    df.value = Math.min(df.value, minCut);
-    df.setValueAtTime(Math.min(df.value, minCut), now);
+    const startCut = Math.max(200, Math.min(df.value, minCut));
+    df.setValueAtTime(startCut, now);
     // Hold muffled peak briefly, then organically open hearing back up
     const hold = dur * 0.28;
-    df.setValueAtTime(minCut, now + hold);
+    df.setValueAtTime(startCut, now + hold);
     df.exponentialRampToValueAtTime(22000, now + dur);
 
     // Replace any previous tinnitus oscillator cleanly
@@ -540,22 +590,25 @@ export class SoundEngine {
     lp.Q.value = 0.6;
     const g = ctx.createGain();
     g.gain.value = 0.035;
-    // slow breathing LFO so the cavern feels alive
+    // Gate node downstream of LFO modulation so pausing silences ambience to true 0.0!
+    const lfoAmp = ctx.createGain();
+    lfoAmp.gain.value = 1.0;
     const lfo = ctx.createOscillator();
     lfo.frequency.value = 0.11;
     const lfoGain = ctx.createGain();
-    lfoGain.gain.value = 0.014;
-    lfo.connect(lfoGain).connect(g.gain);
-    src.connect(lp).connect(g).connect(dest);
+    lfoGain.gain.value = 0.35;
+    lfo.connect(lfoGain).connect(lfoAmp.gain);
+    src.connect(lp).connect(lfoAmp).connect(g).connect(dest);
     src.start();
     lfo.start();
     this.ambienceSource = src;
+    this.ambienceLfo = lfo;
     this.ambienceGain = g;
   }
 
   setAmbience(on: boolean): void {
     if (this.ambienceGain && this.ctx) {
-      this.ambienceGain.gain.setTargetAtTime(on ? 0.035 : 0.0, this.ctx.currentTime, 0.3);
+      this.ambienceGain.gain.setTargetAtTime(on ? 0.035 : 0.0, this.ctx.currentTime, 0.25);
     }
   }
 
@@ -566,12 +619,25 @@ export class SoundEngine {
     } catch {
       /* already stopped */
     }
+    try {
+      this.ambienceLfo?.stop();
+    } catch {
+      /* already stopped */
+    }
+    this.ambienceSource?.disconnect();
+    this.ambienceLfo?.disconnect();
+    this.ambienceGain?.disconnect();
     this.ambienceSource = null;
+    this.ambienceLfo = null;
     this.ambienceGain = null;
+    this.worldBus?.disconnect();
+    this.deafFilter?.disconnect();
+    this.compressor?.disconnect();
     this.worldBus = null;
     this.deafFilter = null;
+    this.compressor = null;
     if (this.ctx) {
-      void this.ctx.close();
+      if (this.ctx.state !== 'closed') void this.ctx.close().catch(() => {});
       this.ctx = null;
     }
     this.master = null;

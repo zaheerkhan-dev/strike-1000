@@ -137,10 +137,10 @@ export function MatchResult({
             }}
           >
             <span className="hud-caption" style={{ color: TEAM_COLOR.T }}>
-              {teamMode ? 'T' : snap.leaderName}
+              {teamMode ? 'T' : snap.leaderName === 'YOU' ? snap.runnerUpName : snap.leaderName}
             </span>
             <span className="hud-value text-2xl font-bold" style={{ color: '#f7d0c6' }}>
-              {teamMode ? snap.scoreT : snap.leaderKills}
+              {teamMode ? snap.scoreT : snap.leaderName === 'YOU' ? snap.runnerUpKills : snap.leaderKills}
             </span>
           </div>
         </div>

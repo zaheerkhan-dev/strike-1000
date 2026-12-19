@@ -12,6 +12,7 @@ import { isPortrait, isTouchDevice, requestImmersive } from '../game/input/touch
 import { gyro } from '../game/input/gyro';
 import {
   LAYOUT_KEY,
+  PRESETS,
   loadLayout,
   saveLayout as persistLayout,
   type TouchLayout,
@@ -108,9 +109,14 @@ export default function Home() {
   }, [settings, touchOverride]);
 
   const saveLayoutAndClose = (next: TouchLayout): void => {
-    persistLayout(next);
-    setLayout(next);
+    setLayout(persistLayout(next));
     setEditing(false);
+  };
+
+  const selectPreset = (presetId: string): void => {
+    const entry = PRESETS[presetId];
+    if (!entry) return;
+    setLayout(persistLayout(entry.build()));
   };
 
   const openEditor = (): void => setEditing(true);
@@ -123,6 +129,7 @@ export default function Home() {
           onChange={setSettings}
           onDeploy={() => setPhase('match')}
           onCustomizeControls={openEditor}
+          onSelectPreset={selectPreset}
           layoutPreset={layout.preset}
         />
         {editing && (
@@ -144,6 +151,7 @@ export default function Home() {
       onOpenEditor={openEditor}
       onCloseEditor={() => setEditing(false)}
       onSaveLayout={saveLayoutAndClose}
+      onSelectPreset={selectPreset}
       onSettingsChange={setSettings}
       onQuit={() => setPhase('lobby')}
     />
@@ -157,6 +165,7 @@ function GameScreen({
   onOpenEditor,
   onCloseEditor,
   onSaveLayout,
+  onSelectPreset,
   onSettingsChange,
   onQuit,
 }: {
@@ -166,6 +175,7 @@ function GameScreen({
   onOpenEditor: () => void;
   onCloseEditor: () => void;
   onSaveLayout: (l: TouchLayout) => void;
+  onSelectPreset: (presetId: string) => void;
   onSettingsChange: (s: MatchSettings) => void;
   onQuit: () => void;
 }) {
@@ -385,6 +395,7 @@ function GameScreen({
           onRestart={restart}
           onQuit={onQuit}
           onCustomizeControls={openEditor}
+          onSelectPreset={onSelectPreset}
           layoutPreset={layout.preset}
         />
       )}

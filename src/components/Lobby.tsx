@@ -145,11 +145,13 @@ export function SettingsPanel({
   settings,
   onChange,
   onCustomizeControls,
+  onSelectPreset,
   layoutPreset,
 }: {
   settings: MatchSettings;
   onChange: (s: MatchSettings) => void;
   onCustomizeControls?: () => void;
+  onSelectPreset?: (presetId: string) => void;
   layoutPreset?: string;
 }) {
   const set = <K extends keyof MatchSettings>(k: K, v: MatchSettings[K]): void =>
@@ -382,6 +384,7 @@ export function SettingsPanel({
               settings={settings}
               onChange={onChange}
               onCustomizeControls={onCustomizeControls}
+              onSelectPreset={onSelectPreset}
               layoutPreset={layoutPreset}
             />
           </div>
@@ -409,7 +412,7 @@ const TOUCH_CONTROLS: [string, string][] = [
   ['LEFT STICK', 'Move — analog speed, counter-strafe'],
   ['DRAG', 'Aim / look around'],
   ['FIRE', 'Hold for auto · tap for semi'],
-  ['ZOOM', 'Tap to scope (AWP cycles 4× → 9×)'],
+  ['ZOOM', 'Tap to scope (AWP cycles 3× → 8×)'],
   ['CROUCH', `Toggle — duck below ${MAP_META.brickHeight.toFixed(2)} m brick`],
   ['JUMP', 'Ceiling-clamped hop'],
   ['RELOAD', 'Magazine change'],
@@ -423,12 +426,14 @@ export function Lobby({
   onChange,
   onDeploy,
   onCustomizeControls,
+  onSelectPreset,
   layoutPreset,
 }: {
   settings: MatchSettings;
   onChange: (s: MatchSettings) => void;
   onDeploy: () => void;
   onCustomizeControls?: () => void;
+  onSelectPreset?: (presetId: string) => void;
   layoutPreset?: string;
 }) {
   return (
@@ -581,6 +586,7 @@ export function Lobby({
               settings={settings}
               onChange={onChange}
               onCustomizeControls={onCustomizeControls}
+              onSelectPreset={onSelectPreset}
               layoutPreset={layoutPreset}
             />
             <button onClick={onDeploy} className="deploy-btn mt-4 w-full py-2.5 text-[13px]">
@@ -600,7 +606,7 @@ export function Lobby({
             CEILING {MAP_META.ceiling.toFixed(2)} m SECTION A-A
           </span>
           <span className="hud-caption">
-            PROCEDURAL GEOMETRY · PROCEDURAL TEXTURES · PROCEDURAL AUDIO
+            WEBGL PBR · BREAKABLE MASONRY · VERLET RAGDOLLS · SYNTH AUDIO
           </span>
         </div>
       </div>

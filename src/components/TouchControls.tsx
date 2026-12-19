@@ -92,6 +92,7 @@ function Pad({ def, active = false, dim = false, onDown, onUp, onTap, onDrag }: 
         touchAction: 'none',
       }}
       onPointerDown={(e) => {
+        if (pointer.current !== -1) return;
         e.preventDefault();
         e.stopPropagation();
         try {
@@ -135,6 +136,12 @@ function Pad({ def, active = false, dim = false, onDown, onUp, onTap, onDrag }: 
         setHeld(false);
         onUp?.();
       }}
+      onLostPointerCapture={(e) => {
+        if (e.pointerId !== pointer.current) return;
+        pointer.current = -1;
+        setHeld(false);
+        onUp?.();
+      }}
       onContextMenu={(e) => e.preventDefault()}
     >
       <span className="touch-pad-glyph">
@@ -154,9 +161,10 @@ function WeaponStrip({
 }: {
   def: TouchButtonDef;
   engine: GameEngine;
-  current: WeaponId;
+  current: WeaponId | null;
   allWeapons: boolean;
 }) {
+  const tapStart = useRef({ id: -1, x: 0, y: 0 });
   return (
     <div
       className="absolute flex items-center gap-1"
@@ -180,10 +188,17 @@ function WeaponStrip({
             onPointerDown={(e) => {
               e.preventDefault();
               e.stopPropagation();
+              tapStart.current = { id: e.pointerId, x: e.clientX, y: e.clientY };
             }}
             onPointerUp={(e) => {
               e.stopPropagation();
-              engine.touchSelectWeapon(id);
+              if (tapStart.current.id !== e.pointerId) return;
+              const d = Math.hypot(e.clientX - tapStart.current.x, e.clientY - tapStart.current.y);
+              tapStart.current.id = -1;
+              if (d <= TOUCH_TAP_SLOP) engine.touchSelectWeapon(id);
+            }}
+            onPointerCancel={() => {
+              tapStart.current.id = -1;
             }}
             onContextMenu={(e) => e.preventDefault()}
           >
@@ -246,6 +261,10 @@ export function TouchControls({
   useEffect(() => {
     const id = window.setInterval(() => {
       const s = engine.getTouchState();
+      if (crouchRef.current !== s.crouching) {
+        crouchRef.current = s.crouching;
+        setCrouch(s.crouching);
+      }
       setTs((prev) =>
         prev.weapon === s.weapon &&
         prev.scoped === s.scoped &&
@@ -281,6 +300,7 @@ export function TouchControls({
       engine.setTouchCrouch(false);
       engine.setTouchWalk(false);
       engine.touchFireUp();
+      engine.touchZoomUp();
     };
   }, [engine]);
 
@@ -582,7 +602,7 @@ export function TouchControls({
               key={def.id}
               def={def}
               engine={engine}
-              current={ts.weapon}
+              current={ts.activeGrenade ? null : ts.weapon}
               allWeapons={settings.allWeapons}
             />
           );
@@ -611,7 +631,11 @@ export function TouchControls({
           style={{ bottom: '54%', pointerEvents: 'none' }}
         >
           <span className="hud-caption">
-            {floating ? 'TOUCH LEFT SIDE TO MOVE · DRAG RIGHT TO AIM' : 'DRAG TO AIM · STICK TO MOVE'}
+            {floating
+              ? stickOnRight
+                ? 'TOUCH RIGHT SIDE TO MOVE · DRAG LEFT TO AIM'
+                : 'TOUCH LEFT SIDE TO MOVE · DRAG RIGHT TO AIM'
+              : 'DRAG TO AIM · STICK TO MOVE'}
             {' · FIRE BUTTONS BOTH SIDES'}
           </span>
         </div>

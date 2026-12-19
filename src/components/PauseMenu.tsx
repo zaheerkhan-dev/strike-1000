@@ -10,6 +10,7 @@ export function PauseMenu({
   onRestart,
   onQuit,
   onCustomizeControls,
+  onSelectPreset,
   layoutPreset,
 }: {
   settings: MatchSettings;
@@ -18,6 +19,7 @@ export function PauseMenu({
   onRestart: () => void;
   onQuit: () => void;
   onCustomizeControls?: () => void;
+  onSelectPreset?: (presetId: string) => void;
   layoutPreset?: string;
 }) {  const [tab, setTab] = useState<'menu' | 'settings'>('menu');
 
@@ -96,6 +98,7 @@ export function PauseMenu({
               settings={settings}
               onChange={onChange}
               onCustomizeControls={onCustomizeControls}
+              onSelectPreset={onSelectPreset}
               layoutPreset={layoutPreset}
             />
             <button

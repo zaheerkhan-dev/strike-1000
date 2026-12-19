@@ -14,6 +14,7 @@
 import * as THREE from '../three';
 import { CEILING_Y } from '../constants';
 import { isReachableFloor } from '../map/map-validate';
+import { raycastSolids } from '../weapons/ballistics';
 import type { AABB, TorchMount, WeaponId } from '../types';
 import type { TextureSet } from './textures';
 import { WALL_DEBRIS_GLB_BASE64 } from '../assets/wall-debris-glb-data';
@@ -62,6 +63,7 @@ interface BreakCell {
   skirtDataLen: number;
   /** Runtime slot inside the dynamic active-skirt tail (-1 while hidden) */
   skirtTailStart: number;
+  skirtTailLen: number;
   skirtActive: boolean;
   /** True for cells behind bolted WallBracket torch mounts (never float!) */
   protected: boolean;
@@ -106,6 +108,7 @@ const sPos = new THREE.Vector3();
 const sEuler = new THREE.Euler();
 const sQuat = new THREE.Quaternion();
 const sScale = new THREE.Vector3();
+const sBlastNorm = { x: 0, y: 0, z: 0 };
 const ZERO_MAT = new THREE.Matrix4().makeScale(0, 0, 0);
 
 function decodeBase64(b64: string): ArrayBuffer {
@@ -191,6 +194,16 @@ export class DestructibleWallSystem {
   private skirtIndexData: Uint32Array = new Uint32Array(0);
   private skirtTailCapacity = 0;
   private activeSkirtIndices = 0;
+  private skirtFreeSlots: { start: number; len: number }[] = [];
+  /** Optional callback to clear floating bullet decals when a sandstone cell breaks away. */
+  onCellBroken?: (
+    minX: number,
+    minY: number,
+    minZ: number,
+    maxX: number,
+    maxY: number,
+    maxZ: number,
+  ) => void;
 
   private debrisMeshes: THREE.InstancedMesh[] = [];
   private debrisPool: RubbleChunk[] = [];
@@ -548,6 +561,7 @@ export class DestructibleWallSystem {
               skirtDataOffset,
               skirtDataLen,
               skirtTailStart: -1,
+              skirtTailLen: 0,
               skirtActive: false,
               protected: isProtected,
               preBroken: false,
@@ -570,8 +584,8 @@ export class DestructibleWallSystem {
 
     const frontIndexEnd = outerFrontIdx.length;
     const skirtIndexData = new Uint32Array(skirtIdx);
-    // Reserve dynamic skirt tail for up to ~1,500 skirt-active boundary cells (zero GPU draw cost while unused!)
-    const skirtTailCapacity = Math.min(skirtIndexData.length, 48 * 1500);
+    // Size tail to full skirt capacity so heavy destruction never loses beveled crater edges
+    const skirtTailCapacity = skirtIndexData.length;
     const combinedIdx = new Uint32Array(frontIndexEnd + skirtTailCapacity);
     combinedIdx.set(outerFrontIdx, 0);
 
@@ -645,15 +659,31 @@ export class DestructibleWallSystem {
       ) {
         continue;
       }
-      if (this.activeSkirtIndices + n.skirtDataLen > this.skirtTailCapacity) break;
-      const dst = this.frontIndexEnd + this.activeSkirtIndices;
+      let dst = -1;
+      let allocLen = n.skirtDataLen;
+      for (let f = 0; f < this.skirtFreeSlots.length; f++) {
+        const slot = this.skirtFreeSlots[f];
+        if (slot.len >= n.skirtDataLen) {
+          dst = slot.start;
+          allocLen = slot.len;
+          this.skirtFreeSlots[f] = this.skirtFreeSlots[this.skirtFreeSlots.length - 1];
+          this.skirtFreeSlots.pop();
+          arr.fill(0, dst, dst + allocLen);
+          break;
+        }
+      }
+      if (dst < 0) {
+        if (this.activeSkirtIndices + n.skirtDataLen > this.skirtTailCapacity) break;
+        dst = this.frontIndexEnd + this.activeSkirtIndices;
+        this.activeSkirtIndices += n.skirtDataLen;
+      }
       arr.set(
         this.skirtIndexData.subarray(n.skirtDataOffset, n.skirtDataOffset + n.skirtDataLen),
         dst,
       );
       n.skirtTailStart = dst;
+      n.skirtTailLen = allocLen;
       n.skirtActive = true;
-      this.activeSkirtIndices += n.skirtDataLen;
     }
     this.outerSandstoneMesh.geometry.setDrawRange(0, this.frontIndexEnd + this.activeSkirtIndices);
   }
@@ -662,12 +692,39 @@ export class DestructibleWallSystem {
     const arr = this.outerIndexAttr.array as Uint32Array;
     arr.fill(0, cell.idxStart, cell.idxStart + cell.idxCount);
     if (cell.skirtActive && cell.skirtTailStart >= 0) {
-      arr.fill(0, cell.skirtTailStart, cell.skirtTailStart + cell.skirtDataLen);
+      const len = cell.skirtTailLen > 0 ? cell.skirtTailLen : cell.skirtDataLen;
+      arr.fill(0, cell.skirtTailStart, cell.skirtTailStart + len);
+      this.skirtFreeSlots.push({ start: cell.skirtTailStart, len });
       cell.skirtActive = false;
       cell.skirtTailStart = -1;
+      cell.skirtTailLen = 0;
     }
     this.activateNeighborSkirts(cell);
     this.outerIndexAttr.needsUpdate = true;
+
+    if (this.onCellBroken) {
+      const b = this.stoneSolids[cell.solidIdx];
+      const padN = 0.08;
+      const padT = 0.025;
+      let minX = cell.cx - padN;
+      let maxX = cell.cx + padN;
+      let minZ = cell.cz - padN;
+      let maxZ = cell.cz + padN;
+      if (cell.faceDir === 0) {
+        minX = b.minX + cell.s0 - padT;
+        maxX = b.minX + cell.s1 + padT;
+      } else if (cell.faceDir === 1) {
+        minX = b.maxX - cell.s1 - padT;
+        maxX = b.maxX - cell.s0 + padT;
+      } else if (cell.faceDir === 2) {
+        minZ = b.maxZ - cell.s1 - padT;
+        maxZ = b.maxZ - cell.s0 + padT;
+      } else {
+        minZ = b.minZ + cell.s0 - padT;
+        maxZ = b.minZ + cell.s1 + padT;
+      }
+      this.onCellBroken(minX, cell.y0 - padT, minZ, maxX, cell.y1 + padT, maxZ);
+    }
   }
 
   private applyPreBrokenState(): void {
@@ -937,10 +994,10 @@ export class DestructibleWallSystem {
    */
   blastAt(cx: number, cy: number, cz: number, radius: number): number {
     const r2 = radius * radius;
-    let brokenNow = 0;
     const maxBreak = 12;
+    const candidates: { cell: BreakCell; d: number; d2: number; dx: number; dy: number; dz: number }[] = [];
 
-    for (let i = 0; i < this.cells.length && brokenNow < maxBreak; i++) {
+    for (let i = 0; i < this.cells.length; i++) {
       const c = this.cells[i];
       if (c.broken || c.protected) continue;
       const dx = c.cx - cx;
@@ -948,10 +1005,29 @@ export class DestructibleWallSystem {
       const dz = c.cz - cz;
       const d2 = dx * dx + dy * dy + dz * dz;
       if (d2 > r2) continue;
-      // Only blast faces facing toward (or tangential to) the explosion
       const d = Math.sqrt(d2) || 0.01;
+      // Strictly blast faces oriented toward the explosion center
       const facing = -(dx * c.nx + dz * c.nz) / d;
-      if (facing < -0.2) continue;
+      if (facing <= 0.05) continue;
+      candidates.push({ cell: c, d, d2, dx, dy, dz });
+    }
+
+    candidates.sort((a, b) => a.d2 - b.d2);
+
+    let brokenNow = 0;
+    for (let i = 0; i < candidates.length && brokenNow < maxBreak; i++) {
+      const { cell: c, d, dx, dy, dz } = candidates[i];
+      // Verify clear line of sight so explosions never punch through solid pillars/walls behind cover
+      const tx = c.cx + c.nx * 0.06;
+      const tz = c.cz + c.nz * 0.06;
+      const ldx = tx - cx;
+      const ldy = c.cy - cy;
+      const ldz = tz - cz;
+      const lDist = Math.hypot(ldx, ldy, ldz);
+      if (lDist > 0.12) {
+        const hit = raycastSolids(cx, cy, cz, ldx / lDist, ldy / lDist, ldz / lDist, lDist - 0.05, this.solids, sBlastNorm);
+        if (hit.surface !== 'none') continue;
+      }
 
       const falloff = 1 - d / radius;
       const blastDmg = 145 * falloff * (0.78 + Math.random() * 0.42);
@@ -960,7 +1036,6 @@ export class DestructibleWallSystem {
         c.broken = true;
         c.hp = 0;
         this.hideCellGeometry(c);
-        // Launch sculpted rubble chunks outward from the blast centre
         this.spawnRubbleBurst(c, -dx / d, -dy / d, -dz / d, brokenNow < 5);
         brokenNow++;
       }
@@ -980,6 +1055,7 @@ export class DestructibleWallSystem {
       const c = this.debrisPool[i];
       if (!c.active || c.sleeping) continue;
 
+      const prevY = c.y;
       c.vy -= GRAVITY * safeDt;
       c.x += c.vx * safeDt;
       c.y += c.vy * safeDt;
@@ -988,26 +1064,36 @@ export class DestructibleWallSystem {
       c.ry += c.ay * safeDt;
       c.rz += c.az * safeDt;
 
-      // Simple wall bounce so rubble never clips through pillars/walls
-      const r = 0.07 * c.scale;
-      for (let s = 0; s < this.solids.length; s++) {
-        const box = this.solids[s];
-        if (c.y - r > box.maxY || c.y + r < box.minY) continue;
-        if (c.x + r > box.minX && c.x - r < box.maxX && c.z + r > box.minZ && c.z - r < box.maxZ) {
-          const pxL = c.x + r - box.minX;
-          const pxR = box.maxX - (c.x - r);
-          const pzF = c.z + r - box.minZ;
-          const pzB = box.maxZ - (c.z - r);
-          const m = Math.min(pxL, pxR, pzF, pzB);
-          if (m === pxL) { c.x = box.minX - r; c.vx = -Math.abs(c.vx) * 0.42; }
-          else if (m === pxR) { c.x = box.maxX + r; c.vx = Math.abs(c.vx) * 0.42; }
-          else if (m === pzF) { c.z = box.minZ - r; c.vz = -Math.abs(c.vz) * 0.42; }
-          else { c.z = box.maxZ + r; c.vz = Math.abs(c.vz) * 0.42; }
-        }
+      if (c.y > CEILING_Y - c.restY) {
+        c.y = CEILING_Y - c.restY;
+        if (c.vy > 0) c.vy = -c.vy * 0.35;
       }
 
-      if (c.y <= c.restY) {
-        c.y = c.restY;
+      // Wall bounce + top-of-brick support so rubble settles naturally on low cover
+      const r = 0.07 * c.scale;
+      let supportY = 0;
+      for (let s = 0; s < this.solids.length; s++) {
+        const box = this.solids[s];
+        if (c.x + r <= box.minX || c.x - r >= box.maxX || c.z + r <= box.minZ || c.z - r >= box.maxZ) continue;
+        if (box.maxY < CEILING_Y - 0.25 && prevY - c.restY >= box.maxY - 0.06 && c.y - c.restY <= box.maxY) {
+          if (box.maxY > supportY) supportY = box.maxY;
+          continue;
+        }
+        if (c.y - r > box.maxY || c.y + r < box.minY) continue;
+        const pxL = c.x + r - box.minX;
+        const pxR = box.maxX - (c.x - r);
+        const pzF = c.z + r - box.minZ;
+        const pzB = box.maxZ - (c.z - r);
+        const m = Math.min(pxL, pxR, pzF, pzB);
+        if (m === pxL) { c.x = box.minX - r; c.vx = -Math.abs(c.vx) * 0.42; }
+        else if (m === pxR) { c.x = box.maxX + r; c.vx = Math.abs(c.vx) * 0.42; }
+        else if (m === pzF) { c.z = box.minZ - r; c.vz = -Math.abs(c.vz) * 0.42; }
+        else { c.z = box.maxZ + r; c.vz = Math.abs(c.vz) * 0.42; }
+      }
+
+      const floorY = supportY + c.restY;
+      if (c.y <= floorY) {
+        c.y = floorY;
         if (c.vy < -0.55) {
           c.vy = -c.vy * 0.34;
         } else {
@@ -1041,12 +1127,14 @@ export class DestructibleWallSystem {
     // Restore intact front index buffer in one memcpy, clear dynamic skirt tail, then re-apply weathered patches
     (this.outerIndexAttr.array as Uint32Array).set(this.frontOrigIndices, 0);
     this.activeSkirtIndices = 0;
+    this.skirtFreeSlots.length = 0;
     for (let i = 0; i < this.cells.length; i++) {
       const cell = this.cells[i];
       cell.hp = CELL_MAX_HP;
       cell.broken = false;
       cell.skirtActive = false;
       cell.skirtTailStart = -1;
+      cell.skirtTailLen = 0;
     }
     this.outerSandstoneMesh.geometry.setDrawRange(0, this.frontIndexEnd);
     this.applyPreBrokenState();

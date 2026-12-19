@@ -15,6 +15,7 @@
  *      (0.95–2.2 s) delivers subtle secondary motion and locks dead still with
  *      zero dancing or late jitter.
  */
+import { CEILING_Y } from '../constants';
 import type { AABB } from '../types';
 
 export const RG_COUNT = 15;
@@ -583,6 +584,9 @@ export class Ragdoll {
       if (this.y[i] < r) {
         this.y[i] = r;
         if (this.oy[i] < r) this.oy[i] = r;
+      } else if (this.y[i] > CEILING_Y - r) {
+        this.y[i] = CEILING_Y - r;
+        if (this.oy[i] > CEILING_Y - r) this.oy[i] = CEILING_Y - r;
       }
     }
   }
@@ -591,6 +595,10 @@ export class Ragdoll {
     for (let i = 0; i < RG_COUNT; i++) {
       const r = RG_RAD[i];
 
+      if (this.y[i] > CEILING_Y - r) {
+        this.y[i] = CEILING_Y - r;
+        if (this.oy[i] > CEILING_Y - r) this.oy[i] = CEILING_Y - r;
+      }
       if (this.y[i] <= r + 1e-4) {
         this.y[i] = r;
         if (this.oy[i] < r) this.oy[i] = r;
@@ -666,9 +674,10 @@ export class Ragdoll {
           rvy -= ny * vn;
           rvz -= nz * vn;
         }
-        this.ox[i] = this.x[i] - rvx * 0.72;
+        const tangDrag = ny > 0.7 ? floorSlide : 0.72;
+        this.ox[i] = this.x[i] - rvx * tangDrag;
         this.oy[i] = this.y[i] - rvy * 0.72;
-        this.oz[i] = this.z[i] - rvz * 0.72;
+        this.oz[i] = this.z[i] - rvz * tangDrag;
       }
     }
   }

@@ -9,6 +9,7 @@
  * trajectories while `WallBracket` remains bolted to the stone wall.
  */
 import * as THREE from '../three';
+import { CEILING_Y } from '../constants';
 import type { AABB, TorchMount } from '../types';
 import type { TextureSet } from './textures';
 import type { PerfProfile } from './perf-config';
@@ -980,7 +981,11 @@ export class BrazierSystem {
     if (c > 0 && b > 0) return -1;
     const disc = b * b - c;
     if (disc < 0) return -1;
-    return Math.max(0.05, -b - Math.sqrt(disc));
+    const s = Math.sqrt(disc);
+    const t0 = -b - s;
+    const t1 = -b + s;
+    if (t1 < 0) return -1;
+    return t0 >= 0 ? Math.max(0.05, t0) : Math.max(0.05, t1);
   }
 
   /**
@@ -1218,6 +1223,7 @@ export class BrazierSystem {
   private stepDebrisBody(b: DebrisBody, dt: number): boolean {
     if (b.sleeping) return false;
 
+    const prevY = b.y;
     b.vy -= GRAVITY * dt;
     b.x += b.vx * dt;
     b.y += b.vy * dt;
@@ -1226,38 +1232,48 @@ export class BrazierSystem {
     b.ry += b.ay * dt;
     b.rz += b.az * dt;
 
-    // Bounce off arena stone/brick walls cleanly (zero clipping into solids)
-    const r = b.radius;
-    for (let i = 0; i < this.solids.length; i++) {
-      const box = this.solids[i];
-      if (b.y - r > box.maxY || b.y + r < box.minY) continue;
-      if (b.x + r > box.minX && b.x - r < box.maxX && b.z + r > box.minZ && b.z - r < box.maxZ) {
-        const pxL = b.x + r - box.minX;
-        const pxR = box.maxX - (b.x - r);
-        const pzF = b.z + r - box.minZ;
-        const pzB = box.maxZ - (b.z - r);
-        const m = Math.min(pxL, pxR, pzF, pzB);
-        if (m === pxL) {
-          b.x = box.minX - r;
-          b.vx = -Math.abs(b.vx) * 0.45;
-        } else if (m === pxR) {
-          b.x = box.maxX + r;
-          b.vx = Math.abs(b.vx) * 0.45;
-        } else if (m === pzF) {
-          b.z = box.minZ - r;
-          b.vz = -Math.abs(b.vz) * 0.45;
-        } else {
-          b.z = box.maxZ + r;
-          b.vz = Math.abs(b.vz) * 0.45;
-        }
-        b.ax *= 0.7;
-        b.az *= 0.7;
-      }
+    if (b.y > CEILING_Y - b.radius) {
+      b.y = CEILING_Y - b.radius;
+      if (b.vy > 0) b.vy = -b.vy * 0.35;
     }
 
-    // Floor bounce & natural settling
-    if (b.y <= b.restY) {
-      b.y = b.restY;
+    // Bounce off arena stone/brick walls cleanly + support landing on top of brick cover
+    const r = b.radius;
+    let supportY = 0;
+    for (let i = 0; i < this.solids.length; i++) {
+      const box = this.solids[i];
+      if (b.x + r <= box.minX || b.x - r >= box.maxX || b.z + r <= box.minZ || b.z - r >= box.maxZ) continue;
+      if (box.maxY < CEILING_Y - 0.25 && prevY - b.restY >= box.maxY - 0.06 && b.y - b.restY <= box.maxY) {
+        if (box.maxY > supportY) supportY = box.maxY;
+        continue;
+      }
+      if (b.y - r > box.maxY || b.y + r < box.minY) continue;
+      const pxL = b.x + r - box.minX;
+      const pxR = box.maxX - (b.x - r);
+      const pzF = b.z + r - box.minZ;
+      const pzB = box.maxZ - (b.z - r);
+      const m = Math.min(pxL, pxR, pzF, pzB);
+      if (m === pxL) {
+        b.x = box.minX - r;
+        b.vx = -Math.abs(b.vx) * 0.45;
+      } else if (m === pxR) {
+        b.x = box.maxX + r;
+        b.vx = Math.abs(b.vx) * 0.45;
+      } else if (m === pzF) {
+        b.z = box.minZ - r;
+        b.vz = -Math.abs(b.vz) * 0.45;
+      } else {
+        b.z = box.maxZ + r;
+        b.vz = Math.abs(b.vz) * 0.45;
+      }
+      b.ax *= 0.7;
+      b.az *= 0.7;
+    }
+
+    // Floor / brick-top bounce & natural settling
+    const floorY = supportY + b.restY;
+    if (b.y <= floorY) {
+      b.y = floorY;
       if (b.vy < -0.65) {
         b.vy = -b.vy * 0.34;
         // Impact scrub on the tumble only — sliding keeps its roll.
@@ -1335,12 +1351,15 @@ export class BrazierSystem {
           this.updateBodyMatrixCache(this.logsMats[i], st.logs, st.mount.scale);
         }
 
-        // Flame flashes briefly while logs start falling, then extinguishes cleanly
+        // Flame & halo follow falling logs then extinguish cleanly (zero floating bracket halo!)
         if (st.flameIntensity > 0) {
-          st.flameIntensity = Math.max(0, st.flameIntensity - safeDt * 3.4);
+          st.flameIntensity = Math.max(0, st.flameIntensity - safeDt * 3.8);
           this.srcFlameOff[i * 3] = st.logs.x;
           this.srcFlameOff[i * 3 + 1] = st.logs.y - 0.04;
           this.srcFlameOff[i * 3 + 2] = st.logs.z;
+          this.srcHaloOff[i * 3] = st.logs.x;
+          this.srcHaloOff[i * 3 + 1] = st.logs.y + 0.06;
+          this.srcHaloOff[i * 3 + 2] = st.logs.z;
         }
 
         // Smoothly dim light factor to 0
@@ -1402,7 +1421,7 @@ export class BrazierSystem {
           );
           this.haloScaleAttr.setXY(visFlame, 1.18 * s, 1.28 * s);
           this.haloPhaseAttr.setX(visFlame, this.srcPhase[i]);
-          this.haloIntensityAttr.setX(visFlame, st.flameIntensity);
+          this.haloIntensityAttr.setX(visFlame, st.flameIntensity * (st.intact ? 1.0 : 0.32));
           visFlame++;
         }
       }

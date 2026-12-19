@@ -424,6 +424,7 @@ twin(3.8, -7.8);
 twin(7.7, -7.8);
 twin(12.6, -6.9, { cover: true }); // B2 west face
 twin(15.1, -6.9, { cover: true }); // B2 east face
+twin(15.6, -7.9); // connects NE/SW brick-cover east/west pocket to outer wing lane
 
 /* core ↔ flank lane and flank ↔ hall lane (lane centre = 8.0) */
 twin(-8.0, -4.0);

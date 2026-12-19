@@ -24,6 +24,7 @@ import {
 import {
   cloneGrenadeGlb,
   createFallbackGrenade,
+  disposeFallbackGrenade,
   loadGrenadeTemplate,
   type GrenadeParts,
 } from './grenade-models';
@@ -228,7 +229,8 @@ export class ViewModel {
   private current: Build | null = null;
   private weaponId: WeaponId = 1;
   private skinId: SkinId = 'factory';
-  private flash: THREE.Mesh;
+  private flash: THREE.Group;
+  private flashMat: THREE.MeshBasicMaterial;
   private flashLife = 0;
   private bobT = 0;
   private breathT = 0;
@@ -262,7 +264,12 @@ export class ViewModel {
   private vmEuler = new THREE.Euler();
   private vmQuat = new THREE.Quaternion();
   private vmCounter = new THREE.Quaternion();
+  private vmInvQuat = new THREE.Quaternion();
+  private vmPinPos = new THREE.Vector3();
+  private vmAdsOff = new THREE.Vector3();
   private silencerMesh: THREE.Mesh | null = null;
+  private m4ProcUnsuppressedTip = new THREE.Vector3(0, 0.014, -0.65);
+  private m4ProcSuppressedTip = new THREE.Vector3(0, 0.014, -0.84);
   private silencedState = false;
   private opticPrefs: Partial<Record<WeaponId, boolean>> = { 1: false, 2: true };
   private authoredRigs = new Map<WeaponId, WeaponViewModelRig>();
@@ -282,13 +289,11 @@ export class ViewModel {
   private grenadeBase = new THREE.Vector3(0.095, -0.128, -0.35);
 
   private mats = {
-    // NOTE: keep metalness well under ~0.5. There is no environment map in the
-    // viewmodel scene, so high-metalness surfaces have nothing to reflect and
-    // render as flat black silhouettes.
-    metal: new THREE.MeshStandardMaterial({ color: 0x4a4642, roughness: 0.4, metalness: 0.4 }),
-    dark: new THREE.MeshStandardMaterial({ color: 0x2e2e34, roughness: 0.74, metalness: 0.14 }),
+    // EnvMap is attached via `setEnvironment(envMap)`, so steel/metal can gleam naturally.
+    metal: new THREE.MeshStandardMaterial({ color: 0x524e4a, roughness: 0.38, metalness: 0.62 }),
+    dark: new THREE.MeshStandardMaterial({ color: 0x2e2e34, roughness: 0.72, metalness: 0.18 }),
     wood: new THREE.MeshStandardMaterial({ color: 0x7c4f2b, roughness: 0.68, metalness: 0.04 }),
-    steel: new THREE.MeshStandardMaterial({ color: 0xb6bcc4, roughness: 0.28, metalness: 0.5 }),
+    steel: new THREE.MeshStandardMaterial({ color: 0xbec4cc, roughness: 0.26, metalness: 0.76 }),
     olive: new THREE.MeshStandardMaterial({ color: 0x535d3a, roughness: 0.7, metalness: 0.18 }),
     glass: new THREE.MeshStandardMaterial({
       color: 0x22343e,
@@ -327,11 +332,25 @@ export class ViewModel {
       opacity: 0.95,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
+      side: THREE.DoubleSide,
     });
-    const flashGeo = new THREE.PlaneGeometry(0.26, 0.26);
+    const flashGeo = new THREE.PlaneGeometry(0.28, 0.28);
     this.geometries.push(flashGeo);
-    this.flash = new THREE.Mesh(flashGeo, flashMat);
-    this.flash.visible = false;
+    const flashGroup = new THREE.Group();
+    const fFront = new THREE.Mesh(flashGeo, flashMat);
+    const fSideA = new THREE.Mesh(flashGeo, flashMat);
+    fSideA.rotation.y = Math.PI / 2;
+    fSideA.position.z = -0.05;
+    fSideA.scale.set(0.95, 0.62, 1);
+    const fSideB = new THREE.Mesh(flashGeo, flashMat);
+    fSideB.rotation.x = Math.PI / 2;
+    fSideB.position.z = -0.05;
+    fSideB.scale.set(0.62, 0.95, 1);
+    flashGroup.add(fFront, fSideA, fSideB);
+    flashGroup.renderOrder = 4;
+    flashGroup.visible = false;
+    this.flashMat = flashMat;
+    this.flash = flashGroup;
     this.scene.add(this.flash);
 
     this.hands = { right: this.makeHand(1, 'grip'), left: this.makeHand(-1, 'support') };
@@ -453,24 +472,23 @@ export class ViewModel {
      * from the gun instead of curling around it.
      */
     const arm = new THREE.Group();
+    /* Steeply angled shoulder-to-wrist forearm vectors keep sleeves exiting cleanly
+       through the bottom of the frame instead of cutting diagonally like rods. */
     const backDir =
       mode === 'support'
-        ? new THREE.Vector3(side * 0.64, -0.46, 0.61).normalize()
-        : new THREE.Vector3(side * FOREARM_BACK.x, FOREARM_BACK.y, FOREARM_BACK.z).normalize();
+        ? new THREE.Vector3(side * 0.62, -0.58, 0.53).normalize()
+        : new THREE.Vector3(side * 0.48, -0.60, 0.64).normalize();
     arm.quaternion.setFromUnitVectors(DOWN, backDir);
-    /* The support sleeve runs further than the trigger-side one: it points left
-       and down, so a 34 cm arm ended in view as a floating pipe end whenever the
-       rifle lifted near a wall. The elbow has to leave the frame, as it does at
-       rest. The trigger arm points back at the camera, so it stays short. */
-    const armLen = mode === 'support' ? 0.62 : 0.34;
-    arm.add(this.yCyl(0.025, 0.038, armLen, sleeve, -armLen / 2));
-    arm.add(this.yCyl(0.029, 0.029, 0.042, sleeve, -0.015));
+    const armLen = mode === 'support' ? 0.52 : 0.44;
+    arm.add(this.yCyl(0.036, mode === 'support' ? 0.062 : 0.06, armLen, sleeve, -armLen / 2));
+    // Flush tactical glove gauntlet cuff seamlessly joins sleeve into wrist joint
+    arm.add(this.yCyl(0.033, 0.037, 0.058, glove, -0.024));
     g.add(arm);
 
-    /* wrist — its own pivot, so the hand can deviate from the forearm */
+    /* wrist — its own pivot, palm seated closely so rotation never detaches the glove */
     const wrist = new THREE.Group();
     g.add(wrist);
-    wrist.add(this.ball(0.029, glove, 0, 0, 0.006));
+    wrist.add(this.ball(0.031, glove, 0, -0.004, 0.004));
 
     /* two-segment phalanx with a rounded joint at the bend */
     const seg = (a: [number, number, number], b: [number, number, number], r: number): void => {
@@ -483,27 +501,27 @@ export class ViewModel {
        * Trigger hand. The pistol grip is a near-vertical block, so the fingers
        * stack **along Y** and wrap around its front face in the XZ plane.
        */
-      wrist.add(this.part(0.07, 0.088, 0.026, glove, 0, 0.004, 0.03));
+      wrist.add(this.part(0.068, 0.084, 0.028, glove, 0, 0.002, 0.02));
       for (let i = 0; i < 4; i++) {
-        const y = 0.034 - i * 0.022;
-        seg([side * 0.022, y, 0.018], [side * 0.02, y, -0.024], 0.0105);
-        seg([side * 0.02, y, -0.024], [0, y, -0.04], 0.0095);
+        const y = 0.032 - i * 0.021;
+        seg([side * 0.022, y, 0.014], [side * 0.02, y, -0.024], 0.0105);
+        seg([side * 0.02, y, -0.024], [0, y, -0.038], 0.0095);
       }
-      seg([-side * 0.028, 0.03, 0.026], [-side * 0.042, 0.05, -0.004], 0.0135);
-      seg([-side * 0.042, 0.05, -0.004], [-side * 0.026, 0.056, -0.032], 0.0118);
+      seg([-side * 0.026, 0.028, 0.02], [-side * 0.04, 0.048, -0.006], 0.013);
+      seg([-side * 0.04, 0.048, -0.006], [-side * 0.024, 0.054, -0.03], 0.0115);
     } else {
       /*
        * Support hand. The handguard is a horizontal tube running along Z, so the
        * fingers stack **along Z** and wrap up and over it in the XY plane.
        */
-      wrist.add(this.part(0.07, 0.026, 0.09, glove, 0, -0.038, 0));
+      wrist.add(this.part(0.068, 0.028, 0.086, glove, 0, -0.018, -0.004));
       for (let i = 0; i < 4; i++) {
-        const z = 0.034 - i * 0.022;
-        seg([side * 0.022, -0.026, z], [side * 0.02, 0.014, z], 0.0105);
-        seg([side * 0.02, 0.014, z], [0, 0.03, z], 0.0095);
+        const z = 0.03 - i * 0.021;
+        seg([side * 0.022, -0.012, z], [side * 0.02, 0.022, z], 0.0105);
+        seg([side * 0.02, 0.022, z], [0, 0.034, z], 0.0095);
       }
-      seg([-side * 0.03, -0.028, 0.012], [-side * 0.042, 0.0, -0.012], 0.0135);
-      seg([-side * 0.042, 0.0, -0.012], [-side * 0.028, 0.018, -0.034], 0.0118);
+      seg([-side * 0.028, -0.014, 0.012], [-side * 0.04, 0.012, -0.012], 0.013);
+      seg([-side * 0.04, 0.012, -0.012], [-side * 0.026, 0.026, -0.032], 0.0115);
     }
 
     return { group: g, wrist, arm, armBase: arm.quaternion.clone() };
@@ -640,7 +658,7 @@ export class ViewModel {
     sil.visible = false;
     g.add(sil);
     this.silencerMesh = sil;
-    return this.finish(g, base, new THREE.Vector3(0, 0.014, -0.84), 2);
+    return this.finish(g, base, this.m4ProcUnsuppressedTip.clone(), 2);
   }
 
   private buildMP5(): Build {
@@ -657,7 +675,11 @@ export class ViewModel {
     g.add(grip);
     g.add(this.part(0.042, 0.042, 0.22, this.mats.metal, 0, 0.022, 0.2));
     g.add(this.part(0.036, 0.05, 0.03, this.mats.dark, 0, 0.026, 0.32));
-    return this.finish(g, base, new THREE.Vector3(0, 0.008, -0.4), 3);
+    const b = this.finish(g, base, new THREE.Vector3(0, 0.008, -0.4), 3);
+    b.grip.set(-0.008, -0.1, 0.1);
+    b.support.set(-0.008, -0.032, -0.19);
+    b.mag.set(-0.008, -0.15, -0.02);
+    return b;
   }
 
   private buildDeagle(): Build {
@@ -671,7 +693,11 @@ export class ViewModel {
     g.add(grip);
     g.add(this.part(0.012, 0.014, 0.02, this.mats.dark, 0, 0.064, -0.24));
     g.add(this.part(0.036, 0.03, 0.04, this.mats.dark, 0, 0.052, 0.02));
-    return this.finish(g, base, new THREE.Vector3(0, 0.024, -0.37), 4);
+    const b = this.finish(g, base, new THREE.Vector3(0, 0.024, -0.37), 4);
+    b.grip.set(0.008, -0.095, 0.075);
+    b.support.set(-0.022, -0.11, 0.062);
+    b.mag.set(-0.008, -0.16, 0.06);
+    return b;
   }
 
   private buildAWP(): Build {
@@ -681,6 +707,9 @@ export class ViewModel {
     g.add(this.cyl(0.014, 0.014, 0.52, this.mats.metal, 0, 0.026, -0.6));
     const stock = this.part(0.052, 0.11, 0.3, this.mats.olive, 0, -0.014, 0.3);
     g.add(stock);
+    const grip = this.part(0.042, 0.12, 0.068, this.mats.dark, 0, -0.09, 0.12);
+    grip.rotation.x = -0.2;
+    g.add(grip);
     // scope
     const scope = this.cyl(0.034, 0.034, 0.32, this.mats.dark, 0, 0.1, -0.14, 12);
     g.add(scope);
@@ -694,7 +723,11 @@ export class ViewModel {
     // mag
     const mag = this.part(0.042, 0.12, 0.08, this.mats.dark, 0, -0.1, -0.02);
     g.add(mag);
-    return this.finish(g, base, new THREE.Vector3(0, 0.026, -0.9), 5);
+    const b = this.finish(g, base, new THREE.Vector3(0, 0.026, -0.9), 5);
+    b.grip.set(-0.008, -0.092, 0.125);
+    b.support.set(-0.008, -0.042, -0.25);
+    b.mag.set(-0.008, -0.13, -0.02);
+    return b;
   }
 
   /**
@@ -800,7 +833,7 @@ export class ViewModel {
       right.group.position.set(0.022, -0.048, 0.032);
       right.group.rotation.set(0.32, -0.25, 0.22);
       // Left hand rests lower-left and sweeps across to hook & pull `PullPinRing`!
-      left.group.position.set(-0.22, -0.11, 0.05);
+      left.group.position.set(-0.175, -0.095, 0.045);
       left.group.rotation.set(0.18, 0.45, -0.28);
       this.grenadeRoot.add(right.group, left.group);
       this.grenadeHands = { left, right };
@@ -825,6 +858,7 @@ export class ViewModel {
 
     if (!parts.isGlb) {
       void loadGrenadeTemplate(kind).then(() => {
+        if (this.disposed) return;
         const cur = this.grenadeRigs.get(kind);
         if (!cur || cur.isGlb) return;
         const glb = cloneGrenadeGlb(kind);
@@ -846,6 +880,7 @@ export class ViewModel {
   private swapGrenadeRig(kind: GrenadeKind, oldRig: GrenadeParts, newRig: GrenadeParts): void {
     const wasVis = oldRig.root.visible;
     this.grenadeRoot.remove(oldRig.root);
+    disposeFallbackGrenade(oldRig);
     this.styleGrenadeRig(newRig, kind);
     newRig.root.visible = wasVis;
     this.grenadeRoot.add(newRig.root);
@@ -862,10 +897,10 @@ export class ViewModel {
     this.grenadeRigs.forEach((r, k) => {
       r.root.visible = k === kind;
     });
-    rig.pullPinRing.position.set(0, 0, 0);
+    rig.pullPinRing.position.copy(rig.pinRestPos);
     rig.pullPinRing.rotation.set(0, 0, 0);
     rig.pullPinRing.visible = true;
-    rig.safetySpoon.position.set(0, 0, 0);
+    rig.safetySpoon.position.copy(rig.spoonRestPos);
     rig.safetySpoon.rotation.set(0, 0, 0);
     rig.safetySpoon.visible = true;
 
@@ -877,6 +912,7 @@ export class ViewModel {
     this.drawT = 0;
     this.drawDur = 0.28;
     this.reloadT = 0;
+    this.flashLife = 0;
     this.flash.visible = false;
   }
 
@@ -916,6 +952,9 @@ export class ViewModel {
     this.drawT = 0;
     this.drawDur = WEAPONS[id].drawTime;
     this.reloadT = 0;
+    this.vmAdsOff.set(0, 0, 0);
+    this.flashLife = 0;
+    this.flash.visible = false;
     this.recoilZ = 0;
     this.recoilZVel = 0;
     this.recoilPitch = 0;
@@ -933,10 +972,13 @@ export class ViewModel {
     const m4Build = this.builds.get(2);
     if (m4Rig && m4Build) {
       m4Build.tip.copy(m4Rig.setSilenced(silenced));
+    } else if (m4Build) {
+      m4Build.tip.copy(silenced ? this.m4ProcSuppressedTip : this.m4ProcUnsuppressedTip);
     }
   }
 
   trigger(ads = false, suppressed = false): void {
+    if (this.grenadeMode || !this.current) return;
     const prof = VM_RECOIL_PROFILES[this.weaponId];
     const adsMix = ads ? Math.max(0.7, this.adsBlend) : this.adsBlend;
     const supMult = suppressed ? 0.82 : 1.0;
@@ -955,16 +997,16 @@ export class ViewModel {
     this.recoilRollVel += (Math.random() - 0.5) * 2 * rVel;
 
     /* Scale muzzle flash cleanly for ADS sight clarity & M4A1 suppressor flash hiding */
-    const fm = this.flash.material as THREE.MeshBasicMaterial;
+    const fm = this.flashMat;
     if (suppressed) {
       this.flashLife = 0.024;
       fm.opacity = 0.22;
-      const s = (adsMix > 0.4 ? 0.16 : 0.22) + Math.random() * 0.08;
+      const s = (adsMix > 0.4 ? 0.18 : 0.24) + Math.random() * 0.08;
       this.flash.scale.set(s, s, s);
     } else if (adsMix > 0.4) {
       this.flashLife = 0.032;
-      fm.opacity = 0.42;
-      const s = 0.34 + Math.random() * 0.14;
+      fm.opacity = 0.62;
+      const s = 0.58 + Math.random() * 0.14;
       this.flash.scale.set(s, s, s);
     } else {
       this.flashLife = 0.045;
@@ -1160,24 +1202,28 @@ export class ViewModel {
         reloadPitch = env * 0.24;
         reloadRoll = -env * 0.58;
 
-        /* Tactile upward impulse when fresh magazine locks into receiver (0.74..0.85) */
-        if (p > 0.73 && p < 0.86) {
-          const sp = (p - 0.73) / 0.13;
+        /* Tactile upward impulse when fresh magazine locks into receiver (0.76..0.88) */
+        if (p >= 0.76 && p < 0.88) {
+          const sp = (p - 0.76) / 0.12;
           seatKickY = Math.sin(sp * Math.PI) * 0.015;
           reloadPitch += Math.sin(sp * Math.PI) * 0.04;
         }
 
         const isAk = rig.reloadStyle === 'rock-ak';
         const mag = rig.magazine;
+        const magScale = mag.parent ? mag.parent.scale.x : 1;
+        const maxDrop = isAk ? 0.19 : 0.175;
+        const maxFwd = isAk ? -0.065 : -0.018;
+        const maxSide = isAk ? -0.024 : -0.014;
         if (p < 0.20) {
           mag.visible = true;
           mag.position.copy(rig.magazineRestPos);
           mag.rotation.copy(rig.magazineRestRot);
-        } else if (p < 0.48) {
+        } else if (p < 0.46) {
           const tOut = smoothstep(0.20, 0.46, p);
-          const drop = tOut * (isAk ? 0.19 : 0.175);
-          const fwd = tOut * (isAk ? -0.065 : -0.018);
-          const side = tOut * (isAk ? -0.024 : -0.014);
+          const drop = tOut * maxDrop;
+          const fwd = tOut * maxFwd;
+          const side = tOut * maxSide;
           mag.visible = true;
           mag.position.set(
             rig.magazineRestPos.x + side,
@@ -1189,20 +1235,34 @@ export class ViewModel {
             rig.magazineRestRot.y,
             rig.magazineRestRot.z + tOut * (isAk ? 0.12 : 0.04),
           );
-          magHandX = side * 0.75;
-          magHandY = -drop * 0.78;
-          magHandZ = fwd * 0.75;
-        } else if (p < 0.54) {
-          /* Off-screen fresh magazine swap */
-          mag.visible = false;
-          magHandX = -0.02;
-          magHandY = -0.22;
-          magHandZ = -0.03;
-        } else if (p < 0.78) {
-          const tIn = 1 - smoothstep(0.54, 0.76, p);
-          const drop = tIn * (isAk ? 0.18 : 0.17);
-          const fwd = tIn * (isAk ? -0.058 : -0.016);
-          const side = tIn * (isAk ? -0.022 : -0.012);
+          magHandX = side * magScale;
+          magHandY = -drop * magScale;
+          magHandZ = fwd * magScale;
+        } else if (p < 0.56) {
+          /* Continuous smoothstep dip off-screen for the fresh magazine swap (zero 1-frame snap) */
+          const dip = Math.sin(((p - 0.46) / 0.10) * Math.PI);
+          const outX = maxSide * magScale;
+          const outY = -maxDrop * magScale;
+          const outZ = maxFwd * magScale;
+          mag.visible = p < 0.49 || p > 0.53;
+          mag.position.set(
+            rig.magazineRestPos.x + maxSide,
+            rig.magazineRestPos.y - maxDrop - dip * 0.045,
+            rig.magazineRestPos.z + maxFwd,
+          );
+          mag.rotation.set(
+            rig.magazineRestRot.x + (isAk ? 0.48 : 0.08),
+            rig.magazineRestRot.y,
+            rig.magazineRestRot.z + (isAk ? 0.12 : 0.04),
+          );
+          magHandX = outX;
+          magHandY = outY - dip * 0.045 * magScale;
+          magHandZ = outZ;
+        } else if (p < 0.76) {
+          const tIn = 1 - smoothstep(0.56, 0.76, p);
+          const drop = tIn * maxDrop;
+          const fwd = tIn * maxFwd;
+          const side = tIn * maxSide;
           mag.visible = true;
           mag.position.set(
             rig.magazineRestPos.x + side,
@@ -1214,9 +1274,9 @@ export class ViewModel {
             rig.magazineRestRot.y,
             rig.magazineRestRot.z + tIn * (isAk ? 0.10 : 0.03),
           );
-          magHandX = side * 0.75;
-          magHandY = -drop * 0.78;
-          magHandZ = fwd * 0.75;
+          magHandX = side * magScale;
+          magHandY = -drop * magScale;
+          magHandZ = fwd * magScale;
         } else {
           mag.visible = true;
           mag.position.copy(rig.magazineRestPos);
@@ -1281,16 +1341,24 @@ export class ViewModel {
     /* Never drop the weapon off the eye-line when crouching in ADS */
     const crouchDrop = s.crouching ? 0.012 * (1 - this.adsBlend) : 0;
     const dipAmt = this.landDip * (1 - 0.72 * this.adsBlend);
-    let adsX = -b.base.x * 0.52 * this.adsBlend;
-    let adsY = 0.032 * this.adsBlend;
-    let adsZ = 0.042 * this.adsBlend;
+    let targetAdsX = -b.base.x * 0.52 * this.adsBlend;
+    let targetAdsY = 0.032 * this.adsBlend;
+    let targetAdsZ = 0.042 * this.adsBlend;
     let activeSight: THREE.Vector3 | null = null;
     if (rig) {
       activeSight = rig.opticVisible ? rig.opticSightLocal : rig.ironSightLocal;
-      adsX = -(b.base.x + activeSight.x) * this.adsBlend;
-      adsY = -(b.base.y + activeSight.y) * this.adsBlend;
-      adsZ = (rig.opticVisible ? 0.095 : 0.055) * this.adsBlend;
+      targetAdsX = -(b.base.x + activeSight.x) * this.adsBlend;
+      targetAdsY = -(b.base.y + activeSight.y) * this.adsBlend;
+      targetAdsZ = (rig.opticVisible ? 0.095 : 0.055) * this.adsBlend;
     }
+    /* Smoothly damp ADS offset so toggling M4 DOT / AK DOT live in ADS never snaps 4 cm in 1 frame */
+    const adsOffEase = dt > 0 ? 1 - Math.exp(-26 * dt) : 1;
+    this.vmAdsOff.x += (targetAdsX - this.vmAdsOff.x) * adsOffEase;
+    this.vmAdsOff.y += (targetAdsY - this.vmAdsOff.y) * adsOffEase;
+    this.vmAdsOff.z += (targetAdsZ - this.vmAdsOff.z) * adsOffEase;
+    const adsX = this.vmAdsOff.x;
+    const adsY = this.vmAdsOff.y;
+    const adsZ = this.vmAdsOff.z;
 
     /* keep the muzzle out of any wall the camera is pressed against (ADS pushes
        the weapon forward, so the clearance has to measure from the ADS offset) */
@@ -1318,11 +1386,11 @@ export class ViewModel {
       this.vmPos.add(this.vmRecoilPivot).sub(this.vmTmp);
     }
 
-    /* Wall pose rotates about the stock anchor: pin that point where the normal
-       pose would put it, then pitch the whole rifle around it. Aiming down the
-       sights pulls the rifle to screen centre, where a full lift would swing the
-       rear sight off the crosshair — damp it while scoped. */
-    const wallPitch = this.wallTuck * (1 - 0.6 * this.adsBlend);
+    /* Wall pose rotates about the stock anchor in hipfire, while full ADS locks
+       sight alignment (zero tilt drift) and substitutes subtle axial shoulder pullback. */
+    const invAds = 1 - this.adsBlend;
+    const wallPitch = this.wallTuck * invAds * invAds;
+    this.vmPos.z += Math.min(0.045, this.wallTuck * 0.08) * this.adsBlend;
     this.vmAnchor.copy(b.pivot).applyQuaternion(this.vmQuat).add(this.vmPos);
 
     this.vmEuler.set(rx + wallPitch, ry, rz - wallPitch * 0.12);
@@ -1331,35 +1399,36 @@ export class ViewModel {
     this.vmTmp.copy(b.pivot).applyQuaternion(this.vmQuat);
     b.group.position.copy(this.vmAnchor).sub(this.vmTmp);
 
-    /* The sleeve hangs from the elbow, not the barrel. Counter-rotate the
-       forearm by the lift so it keeps pointing at the floor instead of swinging
-       up across the frame with the muzzle. */
-    this.vmCounter.setFromAxisAngle(X_AXIS, -wallPitch);
+    /* Counter-rotate sleeves by the full inverse rifle orientation so elbows stay
+       anchored toward the torso across reload cants, recoil kicks, and wall lifts. */
+    this.vmInvQuat.copy(this.vmQuat).invert();
     if (this.hands) {
-      this.hands.left.arm.quaternion.copy(this.vmCounter).multiply(this.hands.left.armBase);
-      this.hands.right.arm.quaternion.copy(this.vmCounter).multiply(this.hands.right.armBase);
+      this.hands.left.arm.quaternion.copy(this.vmInvQuat).multiply(this.hands.left.armBase);
+      this.hands.right.arm.quaternion.copy(this.vmInvQuat).multiply(this.hands.right.armBase);
     }
 
     /* the support hand tracks the detachable magazine out & back in during reload */
     if (this.hands) {
-      this.hands.left.group.position.copy(b.support).lerp(b.mag, reloadArc * 0.94);
+      this.hands.left.group.position.copy(b.support).lerp(b.mag, reloadArc);
       this.hands.left.group.position.x += magHandX;
       this.hands.left.group.position.y += magHandY;
       this.hands.left.group.position.z += magHandZ;
 
       const rw = this.hands.right.wrist;
       const lw = this.hands.left.wrist;
-      rw.rotation.x = -reloadArc * 0.32 + this.recoilPitch * (0.85 - 0.45 * this.adsBlend);
-      rw.rotation.z = this.recoilYaw * 1.4;
-      lw.rotation.x = -reloadArc * 0.72;
-      lw.rotation.z = reloadArc * 0.28;
+      rw.rotation.x = Math.max(-0.55, Math.min(0.45, -reloadArc * 0.32 + this.recoilPitch * (0.85 - 0.45 * this.adsBlend)));
+      rw.rotation.z = Math.max(-0.35, Math.min(0.35, this.recoilYaw * 1.4));
+      lw.rotation.x = Math.max(-0.6, Math.min(0.35, -reloadArc * 0.55));
+      lw.rotation.z = Math.max(-0.35, Math.min(0.35, reloadArc * 0.25));
     }
 
-    /* muzzle flash follows the rotated & recoiling barrel tip */
+    /* muzzle flash follows the rotated & recoiling barrel tip (+3 cm forward in ADS for clean sight clarity) */
     if (this.flashLife > 0) {
       this.flashLife -= dt;
       b.group.updateMatrixWorld(true);
-      this.flash.position.copy(b.tip).applyMatrix4(b.group.matrixWorld);
+      this.vmTmp.copy(b.tip);
+      if (this.adsBlend > 0.35) this.vmTmp.z -= 0.05;
+      this.flash.position.copy(this.vmTmp).applyMatrix4(b.group.matrixWorld);
       this.flash.rotation.z = Math.random() * Math.PI;
       if (this.flashLife <= 0) this.flash.visible = false;
     }
@@ -1417,20 +1486,31 @@ export class ViewModel {
       throwZ = -0.24 * whip;
       throwPitch = (under ? 0.62 : -0.88) * whip;
 
-      // SafetySpoon visibly flips off at the moment of launch!
-      const spoonPop = Math.min(1, th * 4.5);
-      rig.safetySpoon.position.set(spoonPop * 0.035, spoonPop * 0.025, 0);
+      // SafetySpoon visibly flips off at the actual moment of launch (th >= 0.22)!
+      const spoonPop = Math.max(0, Math.min(1, (th - 0.22) * 5.2));
+      rig.safetySpoon.position.set(
+        rig.spoonRestPos.x + spoonPop * 0.035,
+        rig.spoonRestPos.y + spoonPop * 0.025,
+        rig.spoonRestPos.z,
+      );
       rig.safetySpoon.rotation.z = -spoonPop * 1.1;
       rig.root.visible = th < 0.28;
       this.grenadeHiddenAfterThrow = th >= 0.28;
     } else {
       rig.root.visible = !this.grenadeHiddenAfterThrow;
-      rig.safetySpoon.position.set(0, 0, 0);
+      rig.safetySpoon.position.copy(rig.spoonRestPos);
       rig.safetySpoon.rotation.set(0, 0, 0);
     }
 
-    // Physical PullPinRing extraction straight out of the M213/M201A1 fuze along -X!
-    rig.pullPinRing.position.set(-pullEase * 0.036, pullEase * 0.005, pullEase * 0.006);
+    // Physical PullPinRing extraction straight out of the M213/M201A1 fuze shaft along -X!
+    const pinOffX = -pullEase * 0.056;
+    const pinOffY = pullEase * 0.005;
+    const pinOffZ = pullEase * 0.006;
+    rig.pullPinRing.position.set(
+      rig.pinRestPos.x + pinOffX,
+      rig.pinRestPos.y + pinOffY,
+      rig.pinRestPos.z + pinOffZ,
+    );
     rig.pullPinRing.rotation.set(0, 0, pullEase * 0.32);
     rig.pullPinRing.visible = !this.grenadeThrowing;
 
@@ -1455,18 +1535,40 @@ export class ViewModel {
     if (this.grenadeHands) {
       const lh = this.grenadeHands.left;
       const rh = this.grenadeHands.right;
-      // Left gloved hand sweeps right onto PullPinRing, grips & pulls it straight out (-X)!
-      const lx = -0.175 + approach * 0.118 - pullEase * 0.062 - cockEase * 0.035;
-      const ly = -0.095 + approach * 0.132 - cockEase * 0.045;
-      const lz = 0.045 - approach * 0.042 + cockEase * 0.03;
-      lh.group.position.set(lx, ly, lz);
-      lh.wrist.rotation.set(approach * 0.28 - pullEase * 0.18, 0, pullEase * 0.32);
-      rh.wrist.rotation.set(cockPitch * 0.4 + throwPitch * 0.4, 0, 0);
-      /* Same forearm rule as the rifle: the sleeve stays down while the wall
-         lift tilts the held grenade. */
-      this.vmCounter.setFromAxisAngle(X_AXIS, -this.wallTuck * 0.85);
-      lh.arm.quaternion.copy(this.vmCounter).multiply(lh.armBase);
-      rh.arm.quaternion.copy(this.vmCounter).multiply(rh.armBase);
+      // Compute exact world-equivalent pin grip target inside grenadeRoot local space
+      this.vmPinPos
+        .copy(rig.pinGripLocal)
+        .multiply(rig.root.scale)
+        .applyEuler(rig.root.rotation)
+        .add(rig.root.position);
+      this.vmTmp
+        .set(pinOffX, pinOffY, pinOffZ)
+        .multiply(rig.root.scale)
+        .applyEuler(rig.root.rotation);
+      this.vmPinPos.add(this.vmTmp);
+      const gripBlend = approach * (1 - cockEase);
+      const restLx = -0.175;
+      const restLy = -0.095;
+      const restLz = 0.045;
+      lh.group.position.set(
+        restLx + (this.vmPinPos.x - 0.014 - restLx) * gripBlend,
+        restLy + (this.vmPinPos.y - 0.008 - restLy) * gripBlend,
+        restLz + (this.vmPinPos.z + 0.022 - restLz) * gripBlend,
+      );
+      lh.wrist.rotation.set(
+        Math.max(-0.5, Math.min(0.45, approach * 0.28 - pullEase * 0.18)),
+        0,
+        Math.max(-0.35, Math.min(0.35, pullEase * 0.32)),
+      );
+      rh.wrist.rotation.set(
+        Math.max(-0.5, Math.min(0.45, cockPitch * 0.4 + throwPitch * 0.4)),
+        0,
+        0,
+      );
+      /* Counter-rotate grenade sleeves by inverse grenadeRoot quaternion across cock, throw & wall lift */
+      this.vmInvQuat.copy(this.grenadeRoot.quaternion).invert();
+      lh.arm.quaternion.copy(this.vmInvQuat).multiply(lh.armBase);
+      rh.arm.quaternion.copy(this.vmInvQuat).multiply(rh.armBase);
     }
 
     // Guarantee firearm builds stay hidden while grenade mode is active
@@ -1488,6 +1590,7 @@ export class ViewModel {
       this.grenadeHands.right.group.removeFromParent();
       this.grenadeHands = null;
     }
+    this.grenadeRigs.forEach((rig) => disposeFallbackGrenade(rig));
     this.grenadeRigs.clear();
     this.grenadeRoot.clear();
     this.authoredRigs.forEach((rig) => {
@@ -1498,6 +1601,6 @@ export class ViewModel {
     this.geometries.forEach((g) => g.dispose());
     Object.values(this.mats).forEach((m) => m.dispose());
     Object.values(this.handMats).forEach((m) => m.dispose());
-    (this.flash.material as THREE.Material).dispose();
+    this.flashMat.dispose();
   }
 }

@@ -296,6 +296,8 @@ export interface HudSnapshot {
   playerKills: number;
   leaderKills: number;
   leaderName: string;
+  runnerUpKills: number;
+  runnerUpName: string;
   round: number;
   roundLimit: number;
   roundTime: number;
