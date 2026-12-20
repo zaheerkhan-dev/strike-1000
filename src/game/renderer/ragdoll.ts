@@ -49,8 +49,8 @@ const FLOOR_SLIDE_LATE = 0.45;
 const FLOOR_STATIC_EPS = 0.00075;
 const ITERATIONS = 10;
 const MAX_SUBSTEPS = 24;
-/** Safety velocity ceiling per substep. */
-const MAX_STEP = 0.095;
+/** Safety velocity ceiling per substep (0.115 m @ 120 Hz = 13.8 m/s, still 8× thinner than 0.9 m walls). */
+const MAX_STEP = 0.115;
 /** Sleep threshold: max particle displacement per substep. */
 const SLEEP_EPS = 0.0012;
 const SLEEP_FRAMES = 14;
@@ -671,9 +671,12 @@ export class Ragdoll {
         let rvy = vy;
         let rvz = vz;
         if (vn < 0) {
-          rvx -= nx * vn;
-          rvy -= ny * vn;
-          rvz -= nz * vn;
+          // High-speed wall slams (AWM blowback / HE frag) get a subtle inelastic thud-bounce off stone
+          // before slumping downward instead of sticking dead-flat on contact.
+          const bounce = ny < 0.5 && vn < -0.032 ? 0.14 : 0;
+          rvx -= nx * vn * (1 + bounce);
+          rvy -= ny * vn * (1 + bounce);
+          rvz -= nz * vn * (1 + bounce);
         }
         const tangDrag = ny > 0.7 ? floorSlide : 0.72;
         this.ox[i] = this.x[i] - rvx * tangDrag;

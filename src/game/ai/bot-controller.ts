@@ -215,6 +215,14 @@ export interface Bot {
   firing: number;
   deathT: number;
   headshotDeath: boolean;
+  /** Struck anatomical region on the killing blow — drives zone-accurate ragdoll biomechanics. */
+  deathZone: 'head' | 'chest' | 'legs' | 'blast';
+  /** Calibrated ballistic knockback speed (m/s) from weapon caliber & range; 0 for HE blasts. */
+  deathImpulse: number;
+  /** Upward kinetic shock lift (m/s) from heavy-caliber kills. */
+  deathLift: number;
+  /** Signed lateral hit offset across the victim's torso (-1 left shoulder .. +1 right shoulder) for true torque spin. */
+  deathHitOffset: number;
   /**
    * World position of the shot that killed this bot.
    *
@@ -326,6 +334,8 @@ export interface BotWorld {
     attackerIsPlayer: boolean,
     fromX: number,
     fromZ: number,
+    hitX?: number,
+    hitZ?: number,
   ): void;
   botFired(
     bot: Bot,
@@ -465,6 +475,10 @@ export function createBot(
     firing: 0,
     deathT: 0,
     headshotDeath: false,
+    deathZone: 'chest',
+    deathImpulse: 0,
+    deathLift: 0,
+    deathHitOffset: 0,
     deathFromX: x,
     deathFromZ: z - 1,
     deathKickX: 0,
@@ -1209,7 +1223,21 @@ export class BotController {
             const zm = bZone === ZONE_HEAD ? specBlind.headMult : bZone === ZONE_LEGS ? specBlind.legMult : 1;
             const dmg = specBlind.damage * zm * Math.pow(specBlind.rangeModifier, bt / 12.5);
             if (bTarget) {
-              world.damageBot(bTarget, dmg, bZone === ZONE_HEAD, bZone === ZONE_LEGS, bot.weapon, bot.name, bot.team, bot.id, false, ox, oz);
+              world.damageBot(
+                bTarget,
+                dmg,
+                bZone === ZONE_HEAD,
+                bZone === ZONE_LEGS,
+                bot.weapon,
+                bot.name,
+                bot.team,
+                bot.id,
+                false,
+                ox,
+                oz,
+                ox + dx0 * bt,
+                oz + dz0 * bt,
+              );
             } else if (bPlayer) {
               world.damagePlayer(dmg, bZone === ZONE_HEAD, bZone === ZONE_LEGS, bot.weapon, bot.name, bot.team, bot.id, ox, oz);
             }
@@ -1725,6 +1753,8 @@ export class BotController {
                 false,
                 ox,
                 oz,
+                ox + dirX * hitT,
+                oz + dirZ * hitT,
               );
             } else if (hitPlayer) {
               world.damagePlayer(dmg, headshot, isLeg, bot.weapon, bot.name, bot.team, bot.id, ox, oz);

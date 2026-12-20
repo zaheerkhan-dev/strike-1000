@@ -260,9 +260,12 @@ export class EffectsPool {
     ny: number,
     nz: number,
     kind: 'stone' | 'brick' | 'flesh' | 'headshot' | 'metal',
+    scale = 1,
   ): void {
-    const count =
+    const baseCount =
       kind === 'headshot' ? 12 : kind === 'flesh' ? 8 : kind === 'brick' ? 9 : kind === 'metal' ? 10 : 7;
+    const count = Math.min(28, Math.round(baseCount * Math.max(0.6, scale)));
+    const velScale = 1 + Math.max(0, scale - 1) * 0.55;
     for (let k = 0; k < count; k++) {
       const idx = this.sparkCursor;
       this.sparkCursor = (this.sparkCursor + 1) % MAX_SPARKS;
@@ -270,11 +273,13 @@ export class EffectsPool {
       s.x = x + nx * 0.02;
       s.y = y + ny * 0.02;
       s.z = z + nz * 0.02;
-      const spread = kind === 'flesh' ? 1.5 : 2.2;
-      s.vx = nx * (kind === 'flesh' ? 1.1 : 1.6) + (Math.random() - 0.5) * spread;
-      s.vy = ny * 1.3 + Math.random() * (kind === 'flesh' ? 1.35 : 2.0) + 0.25;
-      s.vz = nz * (kind === 'flesh' ? 1.1 : 1.6) + (Math.random() - 0.5) * spread;
-      s.max = kind === 'flesh' ? 0.24 + Math.random() * 0.28 : 0.28 + Math.random() * 0.42;
+      const spread = (kind === 'flesh' ? 1.5 : 2.2) * velScale;
+      s.vx = nx * (kind === 'flesh' ? 1.1 : 1.6) * velScale + (Math.random() - 0.5) * spread;
+      s.vy = (ny * 1.3 + Math.random() * (kind === 'flesh' ? 1.35 : 2.0) + 0.25) * velScale;
+      s.vz = nz * (kind === 'flesh' ? 1.1 : 1.6) * velScale + (Math.random() - 0.5) * spread;
+      s.max =
+        (kind === 'flesh' ? 0.24 + Math.random() * 0.28 : 0.28 + Math.random() * 0.42) *
+        (1 + Math.max(0, scale - 1) * 0.22);
       s.life = s.max;
       const i3 = idx * 3;
       if (kind === 'flesh') {

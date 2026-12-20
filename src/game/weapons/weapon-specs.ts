@@ -38,6 +38,10 @@ export interface WeaponSpec {
   tracerColor: number;
   /** damage falloff reference distance (m) */
   falloffRef: number;
+  /** Ballistic kill knockback impulse scale (m/s) — scales ragdoll impact force by caliber. */
+  impactForce: number;
+  /** Upward kinetic shock lift on heavy-caliber kills (m/s). */
+  impactLift: number;
 }
 
 type Pair = [number, number];
@@ -134,6 +138,8 @@ export const WEAPONS: Record<WeaponId, WeaponSpec> = {
     recoilRecovery: 9.5,
     drawTime: 0.55,
     tracerColor: 0xffb15a,
+    impactForce: 1.45,
+    impactLift: 0.08,
   },
   2: {
     ...base,
@@ -161,6 +167,8 @@ export const WEAPONS: Record<WeaponId, WeaponSpec> = {
     silencedSpreadMult: 0.72,
     drawTime: 0.5,
     tracerColor: 0xffd08a,
+    impactForce: 1.15,
+    impactLift: 0.05,
   },
   3: {
     ...base,
@@ -186,6 +194,8 @@ export const WEAPONS: Record<WeaponId, WeaponSpec> = {
     recoilRecovery: 12.0,
     drawTime: 0.42,
     tracerColor: 0xffc070,
+    impactForce: 0.75,
+    impactLift: 0.0,
   },
   4: {
     ...base,
@@ -212,6 +222,8 @@ export const WEAPONS: Record<WeaponId, WeaponSpec> = {
     recoilRecovery: 7.0,
     drawTime: 0.35,
     tracerColor: 0xffcf7a,
+    impactForce: 1.95,
+    impactLift: 0.14,
   },
   5: {
     ...base,
@@ -242,6 +254,8 @@ export const WEAPONS: Record<WeaponId, WeaponSpec> = {
     boltTime: 1.45,
     drawTime: 0.8,
     tracerColor: 0xfff0c0,
+    impactForce: 3.95,
+    impactLift: 0.36,
   },
 };
 

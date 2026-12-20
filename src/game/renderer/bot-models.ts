@@ -1471,6 +1471,14 @@ export interface BotPose {
   deathFromZ?: number;
   /** Headshot kill collapses faster with sharp skull knockback. */
   deathHeadshot?: boolean;
+  /** Struck anatomical region on the killing blow ('head' | 'chest' | 'legs' | 'blast'). */
+  deathZone?: 'head' | 'chest' | 'legs' | 'blast';
+  /** Calibrated ballistic knockback speed (m/s) from weapon caliber & range; 0 for HE blasts. */
+  deathImpulse?: number;
+  /** Upward kinetic shock lift (m/s) from heavy-caliber kills. */
+  deathLift?: number;
+  /** Signed lateral hit offset across victim torso (-1 left .. +1 right) for off-center torque spin. */
+  deathHitOffset?: number;
   /** HE blast launch impulse (m/s). Non-zero only when a frag killed this bot. */
   deathKickX?: number;
   deathKickY?: number;
@@ -1555,6 +1563,9 @@ export class BotModel {
   private bodySamples: Float32Array[] = [];
   private floorLift = 0;
   private ragPoseDirty = true;
+  private deathImpulseCached = 0;
+  private deathDirX = 0;
+  private deathDirZ = -1;
   private skinnedPoseScratch = {
     yaw: 0,
     pitch: 0,
@@ -2165,7 +2176,8 @@ export class BotModel {
     this.root.position.y = this.floorLift;
 
     /* ---- dropped rifle simulation (coupled to the releasing hand!) ---- */
-    if (this.gunAttached && t > 0.14) {
+    const detachDelay = this.deathImpulseCached >= 3.0 ? 0.045 : 0.14;
+    if (this.gunAttached && t > detachDelay) {
       this.group.updateMatrixWorld(true);
       this.gun.getWorldPosition(this.gunPos);
       this.gun.getWorldQuaternion(this.gunQuat);
@@ -2177,20 +2189,24 @@ export class BotModel {
       this.gunAttached = false;
       this.gunSettled = false;
 
-      // Inherit the releasing right hand's real ragdoll velocity so the rifle stays
-      // visually connected to the fall arc and lands right near the fallen arm.
+      // Inherit the releasing right hand's real ragdoll velocity; heavy-caliber kills
+      // jar the rifle loose harder with extra directional shock & tumble spin.
       this.rag.getVel(RG_HAND_R, tmpV1);
       const sideX = Math.cos(p.yaw);
       const sideZ = -Math.sin(p.yaw);
+      const heavyShock = Math.max(0, this.deathImpulseCached - 2.0);
+      const handShare = heavyShock > 0 ? 0.82 : 0.62;
+      const shockPush = heavyShock * 0.34;
+      const spinMult = 1 + heavyShock * 0.28;
       this.gunVel.set(
-        tmpV1.x * 0.62 + sideX * 0.22 + (Math.random() - 0.5) * 0.18,
-        Math.max(-0.4, Math.min(0.45, tmpV1.y * 0.45 + 0.12)),
-        tmpV1.z * 0.62 + sideZ * 0.22 + (Math.random() - 0.5) * 0.18,
+        tmpV1.x * handShare + this.deathDirX * shockPush + sideX * (0.22 + heavyShock * 0.12) + (Math.random() - 0.5) * 0.2,
+        Math.max(-0.4, Math.min(1.65, tmpV1.y * 0.48 + 0.12 + heavyShock * 0.16)),
+        tmpV1.z * handShare + this.deathDirZ * shockPush + sideZ * (0.22 + heavyShock * 0.12) + (Math.random() - 0.5) * 0.2,
       );
       this.gunAng.set(
-        (Math.random() - 0.5) * 2.2,
-        (Math.random() - 0.5) * 2.6,
-        (Math.random() < 0.5 ? 1 : -1) * (2.4 + Math.random() * 1.4),
+        (Math.random() - 0.5) * 2.2 * spinMult,
+        (Math.random() - 0.5) * 2.6 * spinMult,
+        (Math.random() < 0.5 ? 1 : -1) * (2.4 + Math.random() * 1.4) * spinMult,
       );
     }
 
@@ -2397,14 +2413,24 @@ export class BotModel {
     const fx = wl > 1e-3 ? wx / wl : -initFwdX;
     const fz = wl > 1e-3 ? wz / wl : -initFwdZ;
 
+    const imp = p.deathImpulse ?? 0;
+    const lift = p.deathLift ?? 0;
+    const zone = p.deathZone ?? (headshot ? 'head' : 'chest');
+    const latRaw = p.deathHitOffset ?? 0;
+    const lat = Math.max(-1, Math.min(1, latRaw));
+    this.deathImpulseCached = imp;
+    this.deathDirX = fx;
+    this.deathDirZ = fz;
+
     // Varied organic deflection & roll archetype per death so multiple corpses
     // settle into genuinely different poses (prone sprawl, back sprawl, side roll).
+    // High-energy rounds (AWM) stay tightly aligned with the true ballistic vector.
     const r0 = Math.random();
     const r1 = Math.random();
     const r2 = Math.random();
-    const spinSign = r0 < 0.5 ? -1 : 1;
-    // Deflect topple angle ±42° off the shot line (simulating off-centre hit)
-    const deflect = (r1 - 0.5) * 1.45;
+    const spinSign = Math.abs(lat) > 0.15 ? (lat > 0 ? 1 : -1) : r0 < 0.5 ? -1 : 1;
+    const deflectScale = Math.max(0.2, 1 - imp * 0.14);
+    const deflect = (r1 - 0.5) * 1.45 * deflectScale;
     const cd = Math.cos(deflect);
     const sd = Math.sin(deflect);
     const sx = fx * cd - fz * sd;
@@ -2488,6 +2514,81 @@ export class BotModel {
     this.rag.kick(RG_HAND_L, sx * topple * 0.55 - initRightX * (armOutL * 1.15), armUpL, sz * topple * 0.55 - initRightZ * (armOutL * 1.15));
     this.rag.kick(RG_ELBOW_R, sx * topple * 0.65 + initRightX * armOutR, armUpR * 0.75, sz * topple * 0.65 + initRightZ * armOutR);
     this.rag.kick(RG_HAND_R, sx * topple * 0.55 + initRightX * (armOutR * 1.15), armUpR, sz * topple * 0.55 + initRightZ * (armOutR * 1.15));
+
+    /* ---- caliber-scaled ballistic kinetic knockback -------------------
+       Distributes stopping power anatomically around the struck region along the
+       exact shot trajectory `(fx, fz)`. An MP5 (impactForce 0.75) leaves `excess = 0`
+       so it collapses gently in place, rifles/Deagle add crisp stagger push-back,
+       and the .338 AWM punches the struck zone violently backward — driving torso
+       torque from off-center strikes, lifting trailing boots off the floor, and
+       skidding/slamming the body into walls behind them. */
+    const excess = Math.max(0, imp - 0.8);
+    if (zone !== 'blast' && excess > 0.04) {
+      // Off-center hit torque: striking the left side drives left shoulder harder backward (and vice versa).
+      const latTorque = Math.abs(lat) > 0.08 ? lat : spinSign * 0.22;
+      const shLScale = 1 - latTorque * 0.38;
+      const shRScale = 1 + latTorque * 0.38;
+
+      if (zone === 'head') {
+        // Violent skull snap-back ripping the upper torso off its heels onto the floor
+        const headSnap = excess * 1.32;
+        this.rag.kick(RG_HEAD, fx * headSnap, lift * 1.15 + Math.min(0.32, excess * 0.08), fz * headSnap);
+        this.rag.kick(RG_CHEST, fx * excess * 0.96, lift * 0.65, fz * excess * 0.96);
+        this.rag.kick(RG_SHOULDER_L, fx * excess * 0.92 * shLScale, lift * 0.55, fz * excess * 0.92 * shLScale);
+        this.rag.kick(RG_SHOULDER_R, fx * excess * 0.92 * shRScale, lift * 0.55, fz * excess * 0.92 * shRScale);
+        this.rag.kick(RG_PELVIS, fx * excess * 0.68, lift * 0.22, fz * excess * 0.68);
+        this.rag.kick(RG_HIP_L, fx * excess * 0.62, lift * 0.16, fz * excess * 0.62);
+        this.rag.kick(RG_HIP_R, fx * excess * 0.62, lift * 0.16, fz * excess * 0.62);
+        this.rag.kick(RG_ELBOW_L, fx * excess * 0.58, lift * 0.35, fz * excess * 0.58);
+        this.rag.kick(RG_ELBOW_R, fx * excess * 0.58, lift * 0.35, fz * excess * 0.58);
+        this.rag.kick(RG_HAND_L, fx * excess * 0.48, lift * 0.28, fz * excess * 0.48);
+        this.rag.kick(RG_HAND_R, fx * excess * 0.48, lift * 0.28, fz * excess * 0.48);
+        this.rag.kick(RG_KNEE_L, fx * excess * 0.3, 0.04, fz * excess * 0.3);
+        this.rag.kick(RG_KNEE_R, fx * excess * 0.3, 0.04, fz * excess * 0.3);
+        this.rag.kick(RG_FOOT_L, fx * excess * 0.1, 0, fz * excess * 0.1);
+        this.rag.kick(RG_FOOT_R, fx * excess * 0.1, 0, fz * excess * 0.1);
+      } else if (zone === 'legs') {
+        // Legs swept violently out from under them along the shot vector while the upper torso slams down
+        this.rag.kick(RG_KNEE_L, fx * excess * 1.08, lift * 0.55 + Math.min(0.28, excess * 0.07), fz * excess * 1.08);
+        this.rag.kick(RG_KNEE_R, fx * excess * 1.08, lift * 0.55 + Math.min(0.28, excess * 0.07), fz * excess * 1.08);
+        this.rag.kick(RG_FOOT_L, fx * excess * 0.96, lift * 0.65 + Math.min(0.32, excess * 0.08), fz * excess * 0.96);
+        this.rag.kick(RG_FOOT_R, fx * excess * 0.96, lift * 0.65 + Math.min(0.32, excess * 0.08), fz * excess * 0.96);
+        this.rag.kick(RG_PELVIS, fx * excess * 0.72, lift * 0.2, fz * excess * 0.72);
+        this.rag.kick(RG_HIP_L, fx * excess * 0.72, lift * 0.2, fz * excess * 0.72);
+        this.rag.kick(RG_HIP_R, fx * excess * 0.72, lift * 0.2, fz * excess * 0.72);
+        this.rag.kick(RG_CHEST, fx * excess * 0.34, -0.15, fz * excess * 0.34);
+        this.rag.kick(RG_SHOULDER_L, fx * excess * 0.34 * shLScale, -0.15, fz * excess * 0.34 * shLScale);
+        this.rag.kick(RG_SHOULDER_R, fx * excess * 0.34 * shRScale, -0.15, fz * excess * 0.34 * shRScale);
+        this.rag.kick(RG_HEAD, fx * excess * 0.22, -0.2, fz * excess * 0.22);
+        this.rag.kick(RG_ELBOW_L, fx * excess * 0.34, lift * 0.25, fz * excess * 0.34);
+        this.rag.kick(RG_ELBOW_R, fx * excess * 0.34, lift * 0.25, fz * excess * 0.34);
+        this.rag.kick(RG_HAND_L, fx * excess * 0.3, lift * 0.3, fz * excess * 0.3);
+        this.rag.kick(RG_HAND_R, fx * excess * 0.3, lift * 0.3, fz * excess * 0.3);
+      } else {
+        // Center-mass chest punch: thorax snaps backward hard, pelvis follows cleanly,
+        // boots stay low and trail behind (never floating horizontally in midair), then shoulders slam & skid!
+        this.rag.kick(RG_CHEST, fx * excess * 1.12, lift * 0.75, fz * excess * 1.12);
+        this.rag.kick(RG_SHOULDER_L, fx * excess * 1.02 * shLScale, lift * 0.68, fz * excess * 1.02 * shLScale);
+        this.rag.kick(RG_SHOULDER_R, fx * excess * 1.02 * shRScale, lift * 0.68, fz * excess * 1.02 * shRScale);
+        this.rag.kick(RG_HEAD, fx * excess * 0.84, lift * 0.55, fz * excess * 0.84);
+        this.rag.kick(RG_PELVIS, fx * excess * 0.78, lift * 0.28, fz * excess * 0.78);
+        this.rag.kick(RG_HIP_L, fx * excess * (0.72 - latTorque * 0.16), lift * 0.22, fz * excess * (0.72 - latTorque * 0.16));
+        this.rag.kick(RG_HIP_R, fx * excess * (0.72 + latTorque * 0.16), lift * 0.22, fz * excess * (0.72 + latTorque * 0.16));
+        this.rag.kick(RG_ELBOW_L, fx * excess * 0.68, lift * 0.42, fz * excess * 0.68);
+        this.rag.kick(RG_ELBOW_R, fx * excess * 0.68, lift * 0.42, fz * excess * 0.68);
+        this.rag.kick(RG_HAND_L, fx * excess * 0.58, lift * 0.35, fz * excess * 0.58);
+        this.rag.kick(RG_HAND_R, fx * excess * 0.58, lift * 0.35, fz * excess * 0.58);
+        this.rag.kick(RG_KNEE_L, fx * excess * 0.36, 0.06, fz * excess * 0.36);
+        this.rag.kick(RG_KNEE_R, fx * excess * 0.36, 0.06, fz * excess * 0.36);
+        this.rag.kick(RG_FOOT_L, fx * excess * 0.14, 0, fz * excess * 0.14);
+        this.rag.kick(RG_FOOT_R, fx * excess * 0.14, 0, fz * excess * 0.14);
+      }
+
+      if (excess >= 1.8) {
+        // Give heavy AWM blowbacks/skids enough solver lifetime to finish slamming and settling naturally
+        this.rag.wake(2.45);
+      }
+    }
 
     /* ---- HE blast launch ----------------------------------------------
        A frag kill is not a topple. `deathKick*` is the impulse the engine
@@ -2694,6 +2795,9 @@ export class BotModel {
     this.rag.settled = false;
     this.prevDeathT = 0;
     this.floorLift = 0;
+    this.deathImpulseCached = 0;
+    this.deathDirX = 0;
+    this.deathDirZ = -1;
     this.gunSettled = false;
     this.flash.visible = false;
     this.root.visible = true;

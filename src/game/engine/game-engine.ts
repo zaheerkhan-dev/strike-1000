@@ -400,6 +400,10 @@ export class GameEngine {
     deathFromX: 0,
     deathFromZ: 0,
     deathHeadshot: false,
+    deathZone: 'chest',
+    deathImpulse: 0,
+    deathLift: 0,
+    deathHitOffset: 0,
     deathKickX: 0,
     deathKickY: 0,
     deathKickZ: 0,
@@ -527,8 +531,8 @@ export class GameEngine {
         this.grenades.isSegmentBlockedBySmoke(x1, y1, z1, x2, y2, z2),
       damagePlayer: (a, h, leg, w, name, team, id, fx, fz) =>
         this.damagePlayer(a, h, leg, w, name, team, id, fx, fz),
-      damageBot: (t, a, h, leg, w, name, team, id, isPlayer, fx, fz) =>
-        this.damageBot(t, a, h, leg, w, name, team, id, isPlayer, fx, fz),
+      damageBot: (t, a, h, leg, w, name, team, id, isPlayer, fx, fz, hitX, hitZ) =>
+        this.damageBot(t, a, h, leg, w, name, team, id, isPlayer, fx, fz, undefined, undefined, hitX, hitZ),
       botFired: (bot, tx, ty, tz, hitWorld, nx, ny, nz) =>
         this.onBotFired(bot, tx, ty, tz, hitWorld, nx, ny, nz),
       botStep: (bot) => this.onBotStep(bot),
@@ -1693,8 +1697,63 @@ export class GameEngine {
       const dmg = spec.damage * zoneMult * Math.pow(spec.rangeModifier, bestT / 12.5);
       const headshot = bestZone === ZONE_HEAD;
       const isLeg = bestZone === ZONE_LEGS;
-      this.effects.spawnImpact(hx, hy, hz, -dx, -dy, -dz, headshot ? 'headshot' : 'flesh');
-      this.damageBot(bestBot, dmg, headshot, isLeg, spec.id, 'YOU', 'CT', PLAYER_REF, true, ox, oz);
+      const impactScale = spec.id === 5 ? 1.9 : spec.id === 4 ? 1.25 : 1.0;
+      this.effects.spawnImpact(hx, hy, hz, -dx, -dy, -dz, headshot ? 'headshot' : 'flesh', impactScale);
+      // Heavy .338 AWM round over-penetrates into close backing masonry with a dust puff & bullet mark
+      if (spec.id === 5) {
+        const backHit = raycastSolids(
+          hx + dx * 0.35,
+          hy,
+          hz + dz * 0.35,
+          dx,
+          dy,
+          dz,
+          2.8,
+          SOLIDS,
+          this.scratchNormal,
+        );
+        if (backHit.surface === 'solid' && backHit.index >= 0) {
+          const bx = hx + dx * (0.35 + backHit.t);
+          const by = hy + dy * (0.35 + backHit.t);
+          const bz = hz + dz * (0.35 + backHit.t);
+          const bKind = SOLIDS[backHit.index].kind;
+          this.effects.spawnImpact(
+            bx,
+            by,
+            bz,
+            this.scratchNormal.x,
+            this.scratchNormal.y,
+            this.scratchNormal.z,
+            bKind,
+            1.2,
+          );
+          this.effects.spawnDecal(
+            bx,
+            by,
+            bz,
+            this.scratchNormal.x,
+            this.scratchNormal.y,
+            this.scratchNormal.z,
+          );
+        }
+      }
+      this.damageBot(
+        bestBot,
+        dmg,
+        headshot,
+        isLeg,
+        spec.id,
+        'YOU',
+        'CT',
+        PLAYER_REF,
+        true,
+        ox,
+        oz,
+        undefined,
+        undefined,
+        hx,
+        hz,
+      );
       this.hitmarkerT = 0.22;
       if (headshot) {
         this.headshotT = 0.3;
@@ -1932,26 +1991,42 @@ export class GameEngine {
     fromZ: number,
     weaponLabelOverride?: string,
     armorPenOverride?: number,
+    hitX?: number,
+    hitZ?: number,
   ): boolean {
     if (!target.alive || target.spawnProtect > 0) return false;
     if (!this.combatLive) return false;
+    const isBlast = weaponLabelOverride === 'HE';
     const spec = WEAPONS[weapon];
     const pen = armorPenOverride ?? spec.armorPen;
     const { hpLoss, armorLoss } = computeArmorDamage(amount, target.armor, pen, isLeg);
     target.armor = Math.max(0, target.armor - armorLoss);
     const before = target.health;
     target.health -= hpLoss;
-    target.hitFlinch = headshot ? 1.0 : 0.72;
+    target.hitFlinch = headshot || (!isBlast && spec.id === 5) ? 1.0 : 0.72;
     /* A body cannot damage-credit or assist itself. */
     if (attackerId !== target.id) {
       this.creditDamage(attackerId, Math.min(hpLoss, before));
       this.recordHurt(target.id, attackerId);
     }
     if (attackerIsPlayer) {
-      this.vibrate(12);
+      this.vibrate(spec.id === 5 ? 24 : 12);
       this.spottedUntil.set(target.id, Math.max(this.spottedUntil.get(target.id) ?? 0, this.time + 2.0));
     }
     this.bots.onBotDamaged(target, fromX, fromZ);
+
+    const shotDx = target.pos.x - fromX;
+    const shotDz = target.pos.z - fromZ;
+    const shotDist = Math.hypot(shotDx, shotDz);
+    const sp = this.spatialOf(target.pos.x, target.pos.z);
+
+    // Non-lethal heavy caliber hit (e.g., AWM leg shot or close Deagle): physical velocity stagger!
+    if (target.health > 0 && !isBlast && spec.impactForce >= 1.8 && shotDist > 1e-3) {
+      const stagger = spec.id === 5 ? 3.2 : 1.15;
+      target.vel.x += (shotDx / shotDist) * stagger;
+      target.vel.z += (shotDz / shotDist) * stagger;
+      if (spec.id === 5) this.sound.heavyImpact(sp.dist, sp.pan, false);
+    }
 
     if (target.health <= 0) {
       target.health = 0;
@@ -1961,17 +2036,38 @@ export class GameEngine {
       target.headshotDeath = headshot;
       target.deathFromX = fromX;
       target.deathFromZ = fromZ;
+      target.deathZone = isBlast ? 'blast' : headshot ? 'head' : isLeg ? 'legs' : 'chest';
+      if (isBlast) {
+        target.deathImpulse = 0;
+        target.deathLift = 0;
+        target.deathHitOffset = 0;
+      } else {
+        // Ballistic impulse scales with caliber and attenuates smoothly over arena range
+        const rangeFactor = Math.max(0.68, Math.min(1.22, 1.16 - (shotDist / 36) * 0.44));
+        target.deathImpulse = spec.impactForce * rangeFactor;
+        target.deathLift = spec.impactLift * rangeFactor;
+        if (hitX !== undefined && hitZ !== undefined) {
+          const rX = Math.cos(target.yaw);
+          const rZ = -Math.sin(target.yaw);
+          const lat = ((hitX - target.pos.x) * rX + (hitZ - target.pos.z) * rZ) / 0.28;
+          target.deathHitOffset = Math.max(-1, Math.min(1, lat));
+        } else {
+          target.deathHitOffset = 0;
+        }
+      }
       if (attackerIsPlayer) {
         this.playerKills++;
         this.killConfirmT = 0.45;
-        this.vibrate(30);
-        this.sound.killConfirm(headshot);
+        this.vibrate(spec.id === 5 ? 45 : 30);
+        this.sound.killConfirm(headshot, !isBlast && spec.id === 5);
       } else {
         const killer = this.botById(attackerId);
         if (killer && killer !== target) killer.kills++;
       }
       this.awardAssists(target.id, attackerId);
-      const sp = this.spatialOf(target.pos.x, target.pos.z);
+      if (!isBlast && spec.id === 5) {
+        this.sound.heavyImpact(sp.dist, sp.pan, true);
+      }
       this.sound.deathAt(sp.dist, sp.pan);
       this.pushFeed(
         attackerName,
@@ -2351,6 +2447,10 @@ export class GameEngine {
     b.armor = 100;
     b.alive = true;
     b.deathT = 0;
+    b.deathZone = 'chest';
+    b.deathImpulse = 0;
+    b.deathLift = 0;
+    b.deathHitOffset = 0;
     b.deathKickX = 0;
     b.deathKickY = 0;
     b.deathKickZ = 0;
@@ -2925,6 +3025,10 @@ export class GameEngine {
       bp.deathFromX = b.deathFromX;
       bp.deathFromZ = b.deathFromZ;
       bp.deathHeadshot = b.headshotDeath;
+      bp.deathZone = b.deathZone;
+      bp.deathImpulse = b.deathImpulse;
+      bp.deathLift = b.deathLift;
+      bp.deathHitOffset = b.deathHitOffset;
       bp.deathKickX = b.deathKickX;
       bp.deathKickY = b.deathKickY;
       bp.deathKickZ = b.deathKickZ;

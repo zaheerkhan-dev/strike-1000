@@ -304,12 +304,30 @@ export class SoundEngine {
     this.noiseVoice(0.05, 4200, 6, 0.14, 'bandpass', 1.3);
   }
 
-  killConfirm(headshot: boolean): void {
+  killConfirm(headshot: boolean, heavy = false): void {
     if (headshot) {
       this.tone(1480, 1980, 0.08, 0.1, 'triangle', 0.03);
       this.tone(2220, 2640, 0.11, 0.08, 'sine', 0.07);
     } else {
       this.tone(980, 1320, 0.075, 0.085, 'triangle', 0.025);
+    }
+    if (heavy) {
+      // Deep sub-bass kinetic thump on AWM / high-caliber kills so the stopping power lands physically.
+      this.tone(112, 36, 0.21, 0.24, 'triangle', 0.008);
+      this.noiseVoice(0.11, 460, 0.85, 0.2, 'lowpass', 0.85, 0, 0.005);
+    }
+  }
+
+  /** Spatialized heavy-caliber ballistic impact thud (AWM / .50 AE body strike). */
+  heavyImpact(dist: number, pan: number, isKill: boolean): void {
+    const gain = this.atten(dist, 9.0, 38) * (isKill ? 0.95 : 0.62);
+    if (gain <= 0.015) return;
+    this.tone(105, 38, 0.18, 0.24 * gain, 'triangle', 0, pan);
+    this.noiseVoice(0.12, 680, 0.9, 0.22 * gain, 'lowpass', 0.88, pan);
+    if (isKill) {
+      // Secondary body-slam thud ~0.48 s later when the thrown torso impacts the stone floor
+      this.tone(78, 32, 0.14, 0.14 * gain, 'triangle', 0.48, pan);
+      this.noiseVoice(0.1, 310, 0.9, 0.12 * gain, 'lowpass', 0.8, pan, 0.48);
     }
   }
 
