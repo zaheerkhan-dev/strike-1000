@@ -34,7 +34,7 @@ const CT_SLOT_ROWS: readonly SlotRowMeta[] = [
   {
     id: 'pants',
     label: 'Lower Body',
-    item: 'Cargo Trousers V2',
+    item: 'Cargo Trousers',
     subParts: [
       { key: 'Slot_KneePads', label: 'Knee Pads' },
       { key: 'Slot_Holster', label: 'Holster' },
@@ -63,7 +63,7 @@ const ALL_SUBS_ON: Record<string, boolean> = {
   Slot_Belt: true,
 };
 
-export function OperatorScreen() {
+export function OperatorScreen({ paused = false }: { paused?: boolean }) {
   const [faction, setFaction] = useState<'CT' | 'T'>('CT');
   const [enabledSlots, setEnabledSlots] = useState<Record<OutfitSlotId, boolean>>(ALL_SLOTS_ON);
   const [subToggles, setSubToggles] = useState<Record<string, boolean>>(ALL_SUBS_ON);
@@ -87,12 +87,12 @@ export function OperatorScreen() {
   return (
     <main
       data-testid="operator-screen"
-      className="stage-shell relative grid min-h-0 flex-1 grid-cols-1 overflow-hidden lg:grid-cols-[1fr_360px]"
+      className="stage-shell no-scrollbar relative grid min-h-0 flex-1 grid-cols-1 overflow-y-auto sm:grid-cols-[1fr_290px] sm:overflow-hidden lg:grid-cols-[1fr_360px]"
     >
       {/* Left/Center: Live 3D Operator Stage */}
-      <div className="relative flex min-h-[300px] flex-col">
+      <div className="relative flex min-h-[260px] flex-col sm:min-h-0">
         {/* Top-Left Faction Switcher & Title */}
-        <div className="absolute left-5 top-4 z-10 flex flex-col gap-2">
+        <div className="absolute left-4 top-3 z-10 flex flex-col gap-2 sm:left-5 sm:top-4">
           <div className="flex items-center gap-1.5">
             <button
               type="button"
@@ -113,14 +113,14 @@ export function OperatorScreen() {
           </div>
 
           <div className="pointer-events-none">
-            <h1 className="font-heading text-[30px] font-bold uppercase leading-none tracking-[0.06em] text-[#f8fafc] sm:text-[36px]">
+            <h1 className="font-heading text-[26px] font-bold uppercase leading-none tracking-[0.06em] text-[#f8fafc] sm:text-[36px]">
               {faction === 'CT' ? 'CT Tactical Unit' : 'Insurgent Squad'}
             </h1>
             <div className="mt-1 flex items-center gap-2 text-[11px] text-[var(--orunk-muted)]">
               <MoveHorizontal size={12} />
               <span>
                 {faction === 'CT'
-                  ? 'Drag to orbit 360° · Scroll to zoom'
+                  ? 'Drag to orbit 360° · Scroll / Pinch to zoom'
                   : 'Modular Terrorist 3D gear arriving next'}
               </span>
             </div>
@@ -134,6 +134,7 @@ export function OperatorScreen() {
               enabledSlots={enabledSlots}
               subToggles={subToggles}
               focusMode={focusMode}
+              paused={paused}
             />
           ) : (
             <div className="flex h-full w-full items-center justify-center p-6">
@@ -189,7 +190,7 @@ export function OperatorScreen() {
       </div>
 
       {/* Right Panel: PUBG-Style 7-Slot Modular Gear Inspector */}
-      <aside className="no-scrollbar flex flex-col justify-between gap-4 overflow-y-auto border-t border-[var(--orunk-border)] bg-[rgba(11,14,20,0.92)] p-5 backdrop-blur-md lg:border-l lg:border-t-0">
+      <aside className="no-scrollbar flex flex-col justify-between gap-4 border-t border-[var(--orunk-border)] bg-[rgba(11,14,20,0.92)] p-4 backdrop-blur-md sm:min-h-0 sm:overflow-y-auto sm:border-l sm:border-t-0 sm:p-5">
         <div className="space-y-3">
           <div className="flex items-center justify-between">
             <span className="panel-title">Modular Wardrobe</span>
@@ -263,8 +264,8 @@ export function OperatorScreen() {
         </div>
 
         <div className="rounded-[6px] border border-[var(--orunk-border)] bg-[rgba(0,0,0,0.24)] p-3 text-[11px] leading-relaxed text-[var(--orunk-muted)]">
-          Toggle any piece above to test real-time slot detachment, automatic goggle-strap clearance,
-          and cuff tucking. In-match CT squadmates deploy in full tactical kit.
+          Toggle any gear piece above to inspect how your operator looks with or without it. In-match
+          CT squadmates deploy in full tactical kit.
         </div>
       </aside>
     </main>

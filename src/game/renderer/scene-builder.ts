@@ -163,6 +163,7 @@ export interface StaticScene {
   ) => boolean;
   blastPickups: (cx: number, cy: number, cz: number, radius: number) => number;
   pickupX: (index: number) => number;
+  pickupY: (index: number) => number;
   pickupZ: (index: number) => number;
   damageWall: (
     solidIndex: number,
@@ -523,6 +524,7 @@ export function buildStaticScene(
       pickups.kickAt(index, dx, dy, dz, damage, hx, hy, hz),
     blastPickups: (cx, cy, cz, radius) => pickups.blastNear(cx, cy, cz, radius),
     pickupX: (index) => pickups.x(index),
+    pickupY: (index) => pickups.y(index),
     pickupZ: (index) => pickups.z(index),
     damageWall: (
       solidIndex,

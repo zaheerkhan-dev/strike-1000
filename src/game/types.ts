@@ -279,7 +279,7 @@ export interface HudSnapshot {
   health: number;
   armor: number;
   alive: boolean;
-  weapon: number;
+  weapon: WeaponId;
   weaponName: string;
   mag: number;
   reserve: number;

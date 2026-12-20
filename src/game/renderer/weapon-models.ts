@@ -165,6 +165,10 @@ interface SharedWeaponResources {
   /** Raw decoded pixel buffers cached lazily on first non-factory skin synthesis. */
   basePixels: Uint8ClampedArray | null;
   zonesPixels: Uint8ClampedArray | null;
+  /** Cached luminance LUTs (constant per weapon across all 7 skins!). */
+  lut0: Float32Array | null;
+  lut1: Float32Array | null;
+  lut2: Float32Array | null;
   baseW: number;
   baseH: number;
   zonesW: number;
@@ -176,6 +180,7 @@ interface ParsedGlbParts {
   magGeo: THREE.BufferGeometry | null;
   magPivot: THREE.Vector3;
   opticGeo: THREE.BufferGeometry | null;
+  hollowOpticGeo?: THREE.BufferGeometry | null;
 }
 
 let gltfLoaderPromise: Promise<{
@@ -188,6 +193,7 @@ let gltfLoaderPromise: Promise<{
 }> | null = null;
 
 let currentAnisotropy = 4;
+let weaponAssetGen = 0;
 let redDotTex: THREE.CanvasTexture | null = null;
 
 const resourceCache = new Map<WeaponId, Promise<SharedWeaponResources>>();
@@ -208,7 +214,12 @@ export function hasAuthoredWeapon(id: WeaponId): boolean {
 
 async function getLoader() {
   if (!gltfLoaderPromise) {
-    gltfLoaderPromise = import(GLTF_LOADER_URL).then((mod) => new mod.GLTFLoader());
+    gltfLoaderPromise = import(GLTF_LOADER_URL)
+      .then((mod) => new mod.GLTFLoader())
+      .catch((err) => {
+        gltfLoaderPromise = null;
+        throw err;
+      });
   }
   return gltfLoaderPromise;
 }
@@ -221,10 +232,8 @@ async function decodeGzipBase64(b64: string): Promise<ArrayBuffer> {
     throw new Error('DecompressionStream unavailable');
   }
   const ds = new DecompressionStream('gzip');
-  const writer = ds.writable.getWriter();
-  void writer.write(bytes);
-  void writer.close();
-  return new Response(ds.readable).arrayBuffer();
+  const stream = new Blob([bytes]).stream().pipeThrough(ds);
+  return new Response(stream).arrayBuffer();
 }
 
 function loadImage(dataUrl: string): Promise<HTMLImageElement> {
@@ -307,7 +316,21 @@ function getParsedLod0(id: WeaponId): Promise<ParsedGlbParts> {
   if (!p) {
     const def = WEAPON_REGISTRY[id];
     if (!def) return Promise.reject(new Error(`No authored weapon ${id}`));
-    p = parseGeometryGlb(def.lod0GlbGzB64);
+    const gen = weaponAssetGen;
+    p = parseGeometryGlb(def.lod0GlbGzB64)
+      .then((parts) => {
+        if (gen !== weaponAssetGen) {
+          parts.bodyGeo.dispose();
+          parts.magGeo?.dispose();
+          parts.opticGeo?.dispose();
+          throw new Error('Weapon LOD0 load aborted after dispose');
+        }
+        return parts;
+      })
+      .catch((err) => {
+        if (gen === weaponAssetGen) parsedLod0Cache.delete(id);
+        throw err;
+      });
     parsedLod0Cache.set(id, p);
   }
   return p;
@@ -318,7 +341,21 @@ function getParsedLod2(id: WeaponId): Promise<ParsedGlbParts> {
   if (!p) {
     const def = WEAPON_REGISTRY[id];
     if (!def) return Promise.reject(new Error(`No authored weapon ${id}`));
-    p = parseGeometryGlb(def.lod2GlbGzB64);
+    const gen = weaponAssetGen;
+    p = parseGeometryGlb(def.lod2GlbGzB64)
+      .then((parts) => {
+        if (gen !== weaponAssetGen) {
+          parts.bodyGeo.dispose();
+          parts.magGeo?.dispose();
+          parts.opticGeo?.dispose();
+          throw new Error('Weapon LOD2 load aborted after dispose');
+        }
+        return parts;
+      })
+      .catch((err) => {
+        if (gen === weaponAssetGen) parsedLod2Cache.delete(id);
+        throw err;
+      });
     parsedLod2Cache.set(id, p);
   }
   return p;
@@ -352,36 +389,48 @@ function getSharedResources(id: WeaponId): Promise<SharedWeaponResources> {
   if (!p) {
     const def = WEAPON_REGISTRY[id];
     if (!def) return Promise.reject(new Error(`No authored weapon ${id}`));
+    const gen = weaponAssetGen;
     p = (async () => {
-      const [baseImage, normalImg, ormImg, zonesImage] = await Promise.all([
-        loadImage(def.albedoUrl),
-        loadImage(def.normalUrl),
-        loadImage(def.ormUrl),
-        loadImage(def.zonesUrl),
-      ]);
-      const albedoTex = makeGltfTexture(baseImage, true);
-      const normalTex = makeGltfTexture(normalImg, false);
-      const ormTex = makeGltfTexture(ormImg, false);
-      const worldMaterial = createWeaponPbrMaterial(albedoTex, normalTex, ormTex, true);
-      const skinCache = new Map<SkinId, THREE.Texture>();
-      skinCache.set('factory', albedoTex);
+      try {
+        const [baseImage, normalImg, ormImg, zonesImage] = await Promise.all([
+          loadImage(def.albedoUrl),
+          loadImage(def.normalUrl),
+          loadImage(def.ormUrl),
+          loadImage(def.zonesUrl),
+        ]);
+        if (gen !== weaponAssetGen) {
+          throw new Error('Weapon resources load aborted after dispose');
+        }
+        const albedoTex = makeGltfTexture(baseImage, true);
+        const normalTex = makeGltfTexture(normalImg, false);
+        const ormTex = makeGltfTexture(ormImg, false);
+        const worldMaterial = createWeaponPbrMaterial(albedoTex, normalTex, ormTex, true);
+        const skinCache = new Map<SkinId, THREE.Texture>();
+        skinCache.set('factory', albedoTex);
 
-      return {
-        def,
-        albedoTex,
-        normalTex,
-        ormTex,
-        baseImage,
-        zonesImage,
-        worldMaterial,
-        skinCache,
-        basePixels: null,
-        zonesPixels: null,
-        baseW: baseImage.naturalWidth || baseImage.width,
-        baseH: baseImage.naturalHeight || baseImage.height,
-        zonesW: zonesImage.naturalWidth || zonesImage.width,
-        zonesH: zonesImage.naturalHeight || zonesImage.height,
-      };
+        return {
+          def,
+          albedoTex,
+          normalTex,
+          ormTex,
+          baseImage,
+          zonesImage,
+          worldMaterial,
+          skinCache,
+          basePixels: null,
+          zonesPixels: null,
+          lut0: null,
+          lut1: null,
+          lut2: null,
+          baseW: baseImage.naturalWidth || baseImage.width,
+          baseH: baseImage.naturalHeight || baseImage.height,
+          zonesW: zonesImage.naturalWidth || zonesImage.width,
+          zonesH: zonesImage.naturalHeight || zonesImage.height,
+        };
+      } catch (err) {
+        if (gen === weaponAssetGen) resourceCache.delete(id);
+        throw err;
+      }
     })();
     resourceCache.set(id, p);
   }
@@ -395,22 +444,36 @@ function ensureSourcePixels(res: SharedWeaponResources): void {
   const c1 = document.createElement('canvas');
   c1.width = res.baseW;
   c1.height = res.baseH;
-  const ctx1 = c1.getContext('2d')!;
+  const ctx1 = c1.getContext('2d', { willReadFrequently: true })!;
   ctx1.drawImage(res.baseImage, 0, 0, res.baseW, res.baseH);
   res.basePixels = ctx1.getImageData(0, 0, res.baseW, res.baseH).data;
 
   const c2 = document.createElement('canvas');
   c2.width = res.zonesW;
   c2.height = res.zonesH;
-  const ctx2 = c2.getContext('2d')!;
+  const ctx2 = c2.getContext('2d', { willReadFrequently: true })!;
   ctx2.drawImage(res.zonesImage, 0, 0, res.zonesW, res.zonesH);
   res.zonesPixels = ctx2.getImageData(0, 0, res.zonesW, res.zonesH).data;
+
+  // Precompute weapon luminance LUTs once (shared across all 7 skins!)
+  const ref = res.def.zoneRefLuma;
+  const lut0 = new Float32Array(256);
+  const lut1 = new Float32Array(256);
+  const lut2 = new Float32Array(256);
+  for (let v = 0; v < 256; v++) {
+    lut0[v] = Math.pow(v / ref[0], 0.72);
+    lut1[v] = Math.pow(v / ref[1], 0.72);
+    lut2[v] = Math.pow(v / ref[2], 0.72);
+  }
+  res.lut0 = lut0;
+  res.lut1 = lut1;
+  res.lut2 = lut2;
 }
 
 /**
  * Synthesizes Astra's exact luminance-preserving 3-zone skin texture once per
- * `(weaponId, skinId)` pair in ~3.5 ms using precomputed `pow(luma / ref, 0.72)`
- * LUTs, then caches the resulting GPU-mipmapped CanvasTexture for 0% runtime cost.
+ * `(weaponId, skinId)` pair using cached LUTs directly into a GPU-mipmapped
+ * `DataTexture` (zero persistent 4 MB DOM `<canvas>` or `putImageData` copy).
  */
 function getOrSynthesizeSkinTexture(res: SharedWeaponResources, skinId: SkinId): THREE.Texture {
   const cached = res.skinCache.get(skinId);
@@ -426,25 +489,11 @@ function getOrSynthesizeSkinTexture(res: SharedWeaponResources, skinId: SkinId):
   const bh = res.baseH;
   const zw = res.zonesW;
   const zh = res.zonesH;
-  const ref = res.def.zoneRefLuma;
   const [c0, c1, c2] = skin.zones;
-
-  /* Precompute pow(luma / ref[i], 0.72) across 0..255 -> zero Math.pow inside pixel loop */
-  const lut0 = new Float32Array(256);
-  const lut1 = new Float32Array(256);
-  const lut2 = new Float32Array(256);
-  for (let v = 0; v < 256; v++) {
-    lut0[v] = Math.pow(v / ref[0], 0.72);
-    lut1[v] = Math.pow(v / ref[1], 0.72);
-    lut2[v] = Math.pow(v / ref[2], 0.72);
-  }
-
-  const outCanvas = document.createElement('canvas');
-  outCanvas.width = bw;
-  outCanvas.height = bh;
-  const ctx = outCanvas.getContext('2d')!;
-  const imgData = ctx.createImageData(bw, bh);
-  const dst = imgData.data;
+  const lut0 = res.lut0!;
+  const lut1 = res.lut1!;
+  const lut2 = res.lut2!;
+  const dst = new Uint8Array(bw * bh * 4);
 
   const inv255 = 1 / 255;
   const scaleX = zw / bw;
@@ -512,9 +561,11 @@ function getOrSynthesizeSkinTexture(res: SharedWeaponResources, skinId: SkinId):
     }
   }
 
-  ctx.putImageData(imgData, 0, 0);
-  const tex = new THREE.CanvasTexture(outCanvas);
+  const tex = new THREE.DataTexture(dst, bw, bh, THREE.RGBAFormat);
   tex.flipY = false;
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
   tex.wrapS = THREE.ClampToEdgeWrapping;
   tex.wrapT = THREE.ClampToEdgeWrapping;
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -751,11 +802,14 @@ export async function loadWeaponViewModel(
   if (parts.opticGeo) {
     optic = new THREE.Group();
     optic.name = 'Optic';
-    hollowOpticGeo = buildHollowOpticGeo(
-      parts.opticGeo,
-      def.opticReticleLocal[0],
-      def.opticReticleLocal[1],
-    );
+    if (!parts.hollowOpticGeo) {
+      parts.hollowOpticGeo = buildHollowOpticGeo(
+        parts.opticGeo,
+        def.opticReticleLocal[0],
+        def.opticReticleLocal[1],
+      );
+    }
+    hollowOpticGeo = parts.hollowOpticGeo;
     const opticMesh = new THREE.Mesh(hollowOpticGeo, vmMat);
     optic.add(opticMesh);
 
@@ -879,7 +933,7 @@ export async function loadWeaponViewModel(
     dispose() {
       vmMat.dispose();
       reticleMat?.dispose();
-      hollowOpticGeo?.dispose();
+      // hollowOpticGeo is cached on ParsedGlbParts and freed once in disposeAllWeaponAssets()!
       opticLensGeo?.dispose();
       opticLensMat?.dispose();
       suppressorObj?.dispose();
@@ -1074,37 +1128,54 @@ export async function loadWeaponPickupGeometry(
 export function setWeaponAnisotropy(cap: number): void {
   currentAnisotropy = Math.max(1, cap);
   resourceCache.forEach((p) => {
-    void p.then((res) => {
-      res.albedoTex.anisotropy = currentAnisotropy;
-      res.normalTex.anisotropy = currentAnisotropy;
-      res.ormTex.anisotropy = currentAnisotropy;
-      res.skinCache.forEach((t) => {
-        t.anisotropy = currentAnisotropy;
-      });
-    });
+    void p
+      .then((res) => {
+        if (res.normalTex.anisotropy !== currentAnisotropy) {
+          res.normalTex.anisotropy = currentAnisotropy;
+          res.normalTex.needsUpdate = true;
+        }
+        if (res.ormTex.anisotropy !== currentAnisotropy) {
+          res.ormTex.anisotropy = currentAnisotropy;
+          res.ormTex.needsUpdate = true;
+        }
+        res.skinCache.forEach((t) => {
+          if (t.anisotropy !== currentAnisotropy) {
+            t.anisotropy = currentAnisotropy;
+            t.needsUpdate = true;
+          }
+        });
+      })
+      .catch(() => {});
   });
 }
 
 /** Release all cached weapon geometries, textures, and materials on engine teardown. */
 export function disposeAllWeaponAssets(): void {
+  weaponAssetGen++;
   resourceCache.forEach((p) => {
-    void p.then((res) => {
-      res.worldMaterial.dispose();
-      res.normalTex.dispose();
-      res.ormTex.dispose();
-      res.skinCache.forEach((t) => t.dispose());
-      res.skinCache.clear();
-    });
+    void p
+      .then((res) => {
+        res.worldMaterial.dispose();
+        res.normalTex.dispose();
+        res.ormTex.dispose();
+        res.skinCache.forEach((t) => t.dispose());
+        res.skinCache.clear();
+      })
+      .catch(() => {});
   });
   resourceCache.clear();
 
   const disposeParts = (map: Map<WeaponId, Promise<ParsedGlbParts>>) => {
     map.forEach((p) => {
-      void p.then((parts) => {
-        parts.bodyGeo.dispose();
-        parts.magGeo?.dispose();
-        parts.opticGeo?.dispose();
-      });
+      void p
+        .then((parts) => {
+          parts.bodyGeo.dispose();
+          parts.magGeo?.dispose();
+          parts.opticGeo?.dispose();
+          parts.hollowOpticGeo?.dispose();
+          parts.hollowOpticGeo = null;
+        })
+        .catch(() => {});
     });
     map.clear();
   };

@@ -26,7 +26,7 @@ import {
   raycastSolids,
 } from '../weapons/ballistics';
 import { WEAPONS, computeSpread, patternAt } from '../weapons/weapon-specs';
-import { bestCoverNode, findPath, nearestNode, randomNode } from './nav-graph';
+import { bestCoverNode, edgeBlocked, findPath, lineWalkable, nearestNode, randomNode } from './nav-graph';
 import { v3, type V3 } from '../math/pool';
 
 const DEG = Math.PI / 180;
@@ -510,6 +510,27 @@ export class BotController {
   bots: Bot[] = [];
   private params: BotParams = DIFFICULTY.medium;
   private scratchPath: number[] = [];
+  private bestTargetScratch: {
+    score: number;
+    bot: Bot | null;
+    isPlayer: boolean;
+    x: number;
+    y: number;
+    z: number;
+    height: number;
+    dist: number;
+    chestVisible: boolean;
+  } = {
+    score: -Infinity,
+    bot: null,
+    isPlayer: false,
+    x: 0,
+    y: 0,
+    z: 0,
+    height: BOT_HEIGHT,
+    dist: 0,
+    chestVisible: true,
+  };
 
   setDifficulty(d: BotDifficulty): void {
     this.params = DIFFICULTY[d];
@@ -650,76 +671,24 @@ export class BotController {
     const fz = -Math.cos(bot.yaw);
     const eyeY = bot.pos.y + bot.eye;
 
-    // holder object: property reads are never narrowed by closure analysis
-    const best: {
-      score: number;
-      bot: Bot | null;
-      isPlayer: boolean;
-      x: number;
-      y: number;
-      z: number;
-      height: number;
-      dist: number;
-      chestVisible: boolean;
-    } = {
-      score: -Infinity,
-      bot: null,
-      isPlayer: false,
-      x: 0,
-      y: 0,
-      z: 0,
-      height: BOT_HEIGHT,
-      dist: 0,
-      chestVisible: true,
-    };
+    const best = this.bestTargetScratch;
+    best.score = -Infinity;
+    best.bot = null;
+    best.isPlayer = false;
+    best.x = 0;
+    best.y = 0;
+    best.z = 0;
+    best.height = BOT_HEIGHT;
+    best.dist = 0;
+    best.chestVisible = true;
 
-    const consider = (
-      isPlayer: boolean,
-      other: Bot | null,
-      x: number,
-      feetY: number,
-      z: number,
-      team: Team,
-      height: number,
-    ): void => {
-      if (isPlayer && !world.playerAlive) return;
-      if (!isPlayer && (!other || !other.alive)) return;
-      if (world.mode !== 'FFA' && team === bot.team) return;
-      const dx = x - bot.pos.x;
-      const dz = z - bot.pos.z;
-      const dist = Math.hypot(dx, dz);
-      if (dist > 58) return;
-
-      const isCurrent = (!isPlayer && other === bot.targetBot) || (isPlayer && bot.targetIsPlayer);
-
-      // Field of view gates acquisition; alerted bots widen scan slightly if very close.
-      const dot = (dx / (dist || 1)) * fx + (dz / (dist || 1)) * fz;
-      if (!isCurrent && dot < cosFov && !(bot.alerted > 0 && dist < 4.5)) return;
-
-      // Check chest first; if brick cover hides the chest, still check standing head peeks
-      // (standing head @ ~1.58 m clears 1.35 m brick, while crouching @ ~0.99 m stays hidden).
-      const chestY = feetY + height * 0.62;
-      const headY = feetY + height * 0.9;
-      const chestVis = this.canSee(bot.pos.x, eyeY, bot.pos.z, x, chestY, z, world.solids, world);
-      const headVis = !chestVis && this.canSee(bot.pos.x, eyeY, bot.pos.z, x, headY, z, world.solids, world);
-      if (!chestVis && !headVis) return;
-
-      let score = 1000 - dist;
-      if (isCurrent) score += 260;
-      if (score > best.score) {
-        best.score = score;
-        best.bot = other;
-        best.isPlayer = isPlayer;
-        best.x = x;
-        best.y = feetY;
-        best.z = z;
-        best.height = height;
-        best.dist = dist;
-        best.chestVisible = chestVis;
-      }
-    };
-
-    consider(
+    this.considerCandidate(
+      bot,
+      world,
+      fx,
+      fz,
+      eyeY,
+      cosFov,
       true,
       null,
       world.playerPos.x,
@@ -731,7 +700,21 @@ export class BotController {
     for (let i = 0; i < this.bots.length; i++) {
       const o = this.bots[i];
       if (o === bot) continue;
-      consider(false, o, o.pos.x, o.pos.y, o.pos.z, o.team, o.height);
+      this.considerCandidate(
+        bot,
+        world,
+        fx,
+        fz,
+        eyeY,
+        cosFov,
+        false,
+        o,
+        o.pos.x,
+        o.pos.y,
+        o.pos.z,
+        o.team,
+        o.height,
+      );
     }
 
     if (best.score === -Infinity) {
@@ -766,10 +749,60 @@ export class BotController {
     bot.lastKnownZ = best.z;
     bot.lastKnownT = 0;
     bot.lostT = 0;
-    // Charge full reaction time on new targets or contacts lost longer than REACQUIRE_GRACE.
-    if (!wasTargeting && (!samePrevTarget || gap > REACQUIRE_GRACE)) {
+    // Charge full reaction time on ANY brand-new target (even switching directly from target A -> B!)
+    // or on contacts lost longer than REACQUIRE_GRACE.
+    if (!samePrevTarget || (!wasTargeting && gap > REACQUIRE_GRACE)) {
       bot.reactionT = p.reaction;
       bot.scopeSettleT = 0;
+    }
+  }
+
+  private considerCandidate(
+    bot: Bot,
+    world: BotWorld,
+    fx: number,
+    fz: number,
+    eyeY: number,
+    cosFov: number,
+    isPlayer: boolean,
+    other: Bot | null,
+    x: number,
+    feetY: number,
+    z: number,
+    team: Team,
+    height: number,
+  ): void {
+    if (isPlayer && !world.playerAlive) return;
+    if (!isPlayer && (!other || !other.alive)) return;
+    if (world.mode !== 'FFA' && team === bot.team) return;
+    const dx = x - bot.pos.x;
+    const dz = z - bot.pos.z;
+    const dist = Math.hypot(dx, dz);
+    if (dist > 58) return;
+
+    const isCurrent = (!isPlayer && other === bot.targetBot) || (isPlayer && bot.targetIsPlayer);
+    const dot = (dx / (dist || 1)) * fx + (dz / (dist || 1)) * fz;
+    if (!isCurrent && dot < cosFov && !(bot.alerted > 0 && dist < 4.5)) return;
+
+    const chestY = feetY + height * 0.62;
+    const headY = feetY + height * 0.9;
+    const chestVis = this.canSee(bot.pos.x, eyeY, bot.pos.z, x, chestY, z, world.solids, world);
+    const headVis = !chestVis && this.canSee(bot.pos.x, eyeY, bot.pos.z, x, headY, z, world.solids, world);
+    if (!chestVis && !headVis) return;
+
+    let score = 1000 - dist;
+    if (isCurrent) score += 260;
+    const best = this.bestTargetScratch;
+    if (score > best.score) {
+      best.score = score;
+      best.bot = other;
+      best.isPlayer = isPlayer;
+      best.x = x;
+      best.y = feetY;
+      best.z = z;
+      best.height = height;
+      best.dist = dist;
+      best.chestVisible = chestVis;
     }
   }
 
@@ -779,7 +812,17 @@ export class BotController {
     const start = nearestNode(bot.pos.x, bot.pos.z);
     if (findPath(start, goal, this.scratchPath)) {
       bot.path.length = 0;
-      for (let i = 1; i < this.scratchPath.length; i++) bot.path.push(this.scratchPath[i]);
+      // Only skip scratchPath[0] when we have a clear walkable line to scratchPath[1] (or are already on start)
+      let startIdx = 0;
+      if (this.scratchPath.length > 1) {
+        const w0 = WAYPOINTS[this.scratchPath[0]];
+        const w1 = WAYPOINTS[this.scratchPath[1]];
+        const nearStart = Math.hypot(w0.x - bot.pos.x, w0.z - bot.pos.z) < 0.45;
+        if (nearStart || lineWalkable(bot.pos.x, bot.pos.z, w1.x, w1.z)) {
+          startIdx = 1;
+        }
+      }
+      for (let i = startIdx; i < this.scratchPath.length; i++) bot.path.push(this.scratchPath[i]);
       bot.pathIdx = 0;
     } else {
       bot.path.length = 0;
@@ -926,6 +969,8 @@ export class BotController {
       const a = k * 0.7853981634 + bot.id * 0.7 + bot.stuckN * 0.4;
       const tx = ox + Math.cos(a) * step;
       const tz = oz + Math.sin(a) * step;
+      // Never probe across solid walls / 0.5 m brick cover (prevents teleporting through barriers or out of bounds!)
+      if (edgeBlocked(ox, oz, tx, tz, BOT_RADIUS * 0.5)) continue;
       bot.pos.x = tx;
       bot.pos.z = tz;
       resolveCircle(bot.pos, bot.vel, BOT_RADIUS, bot.height, solids);
@@ -1076,6 +1121,15 @@ export class BotController {
         bot.targetIsPlayer = false;
         bot.scopeSettleT = 0;
         bot.crouchWanted = false;
+        // Keep standing back up & recovering recoil cleanly while blinded (never stuck crouched!)
+        bot.crouch += (0 - bot.crouch) * (1 - Math.exp(-11 * dt));
+        bot.height = BOT_HEIGHT - (BOT_HEIGHT - 1.12) * bot.crouch;
+        bot.eye = BOT_EYE - (BOT_EYE - BOT_EYE_CROUCH) * bot.crouch;
+        const recBlind = Math.exp(-specBlind.recoilRecovery * dt);
+        bot.recoilPitch *= recBlind;
+        bot.recoilYaw *= recBlind;
+        bot.recoilHeat = Math.max(0, bot.recoilHeat - dt * 0.9);
+        if (world.time - bot.lastShotAt > 0.32) bot.shotIndex = 0;
         if (bot.reloadT > 0) {
           bot.reloadT -= dt;
           if (bot.reloadT <= 0) {
@@ -1425,7 +1479,13 @@ export class BotController {
               bot.reloadT > 0 ||
               bot.burstPause > 0 ||
               (!bot.hasTarget && bot.coverPeekT < 0.8);
-          } else if (coverWp && coverWp.cover && bot.path.length === 0 && nearestNode(bot.pos.x, bot.pos.z) === bot.goalNode) {
+          } else if (
+            coverWp &&
+            coverWp.cover &&
+            bot.path.length === 0 &&
+            Math.hypot(coverWp.x - bot.pos.x, coverWp.z - bot.pos.z) < 3.5 &&
+            lineWalkable(bot.pos.x, bot.pos.z, coverWp.x, coverWp.z)
+          ) {
             // Close to cover node (pushed ~1 m outside arrival radius): walk straight onto it (no 60 Hz A* spam!)
             this.moveTowards(bot, coverWp.x, coverWp.z, speed * 0.9, dt);
           } else {
@@ -1586,7 +1646,7 @@ export class BotController {
           const wallHit = raycastSolids(ox, oy, oz, dirX, dirY, dirZ, 70, world.solids, scratchNormal);
           const wallT = wallHit.t;
 
-          let hitT = 70;
+          let hitT = wallT;
           let hitZone = NO_HIT;
           let hitBot: Bot | null = null;
           let hitPlayer = false;
@@ -1606,7 +1666,8 @@ export class BotController {
             }
           }
           // other bots (teammates physically shield/absorb shots instead of bullets ghosting through!)
-          let allyBlockedT = 70;
+          let allyBlockedT = wallT;
+          let allyBlocked = false;
           for (let j = 0; j < this.bots.length; j++) {
             const o = this.bots[j];
             if (o === bot || !o.alive) continue;
@@ -1618,6 +1679,7 @@ export class BotController {
             if (t >= 0 && t < Math.min(hitT, allyBlockedT)) {
               if (isAlly) {
                 allyBlockedT = t;
+                allyBlocked = true;
                 hitZone = NO_HIT;
                 hitBot = null;
                 hitPlayer = false;
@@ -1630,9 +1692,9 @@ export class BotController {
             }
           }
 
-          const hitFlesh = hitZone >= 0 && hitT <= wallT && hitT <= allyBlockedT;
+          const hitFlesh = hitZone >= 0 && hitT <= wallT && (!allyBlocked || hitT <= allyBlockedT);
           const endT = Math.min(wallT, hitT, allyBlockedT);
-          const hitWorld = !hitFlesh && allyBlockedT > wallT && wallHit.surface !== 'none';
+          const hitWorld = !hitFlesh && !allyBlocked && wallHit.surface !== 'none';
           world.botFired(
             bot,
             ox + dirX * endT,

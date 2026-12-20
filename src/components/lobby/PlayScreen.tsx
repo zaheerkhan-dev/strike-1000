@@ -157,7 +157,7 @@ export function PlayScreen({
                   type="button"
                   data-active={active}
                   onClick={() => onChange({ ...settings, mode })}
-                  className="border-r border-[rgba(255,255,255,0.06)] py-2 font-heading text-[11.5px] font-semibold uppercase tracking-[0.14em] text-[#94a3b8] transition-colors last:border-r-0 hover:bg-[rgba(255,255,255,0.04)] hover:text-white data-[active=true]:bg-[rgba(245,166,35,0.16)] data-[active=true]:text-[var(--orunk-accent)]"
+                  className="min-h-[40px] border-r border-[rgba(255,255,255,0.06)] py-2 font-heading text-[11.5px] font-semibold uppercase tracking-[0.14em] text-[#94a3b8] transition-colors last:border-r-0 hover:bg-[rgba(255,255,255,0.04)] hover:text-white data-[active=true]:bg-[rgba(245,166,35,0.16)] data-[active=true]:text-[var(--orunk-accent)] sm:min-h-0"
                 >
                   {short}
                 </button>

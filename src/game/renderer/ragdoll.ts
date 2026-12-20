@@ -296,7 +296,8 @@ export class Ragdoll {
     if (!this.ready) return;
     this.settled = false;
     this.still = 0;
-    this.maxAge = Math.max(this.maxAge, this.age + extra);
+    this.age = 0;
+    this.maxAge = Math.max(MAX_SIM_AGE, extra);
   }
 
   /**

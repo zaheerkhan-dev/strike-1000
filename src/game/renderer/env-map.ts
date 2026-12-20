@@ -14,7 +14,6 @@ export function buildArenaEnvMap(
   mode: 'arena' | 'studio' = 'arena',
 ): THREE.Texture {
   const pmrem = new THREE.PMREMGenerator(renderer);
-  pmrem.compileEquirectangularShader();
 
   const envScene = new THREE.Scene();
   envScene.background = new THREE.Color(mode === 'studio' ? 0x26221e : 0x211912);
@@ -59,5 +58,18 @@ export function buildArenaEnvMap(
   panelGeo.dispose();
   pmrem.dispose();
 
-  return rt.texture;
+  // Wrap texture.dispose so callers freeing the envMap also release the PMREM WebGLRenderTarget FBO.
+  const tex = rt.texture;
+  const origDispose = tex.dispose.bind(tex);
+  let rtDisposed = false;
+  tex.dispose = () => {
+    if (rtDisposed) {
+      origDispose();
+      return;
+    }
+    rtDisposed = true;
+    rt.dispose();
+  };
+
+  return tex;
 }

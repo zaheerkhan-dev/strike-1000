@@ -31,14 +31,25 @@ export function WeaponStage3D({
   skinId,
   opticVisible,
   silenced,
+  paused = false,
 }: {
   weaponId: WeaponId;
   skinId: SkinId;
   opticVisible: boolean;
   silenced: boolean;
+  paused?: boolean;
 }) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const [loading, setLoading] = useState(true);
+  const [webglError, setWebglError] = useState(false);
+
+  const propsRef = useRef({ skinId, opticVisible, silenced });
+  propsRef.current = { skinId, opticVisible, silenced };
+
+  const pausedRef = useRef(paused);
+  pausedRef.current = paused;
+
+  const resumeLoopRef = useRef<(() => void) | null>(null);
 
   const stageRef = useRef<{
     holder: THREE.Group;
@@ -63,7 +74,19 @@ export function WeaponStage3D({
     const host = hostRef.current;
     if (!host) return;
 
-    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });
+    let renderer: THREE.WebGLRenderer;
+    try {
+      renderer = new THREE.WebGLRenderer({
+        antialias: true,
+        alpha: true,
+        powerPreference: 'high-performance',
+      });
+    } catch {
+      setWebglError(true);
+      setLoading(false);
+      return;
+    }
+
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -71,6 +94,7 @@ export function WeaponStage3D({
     renderer.domElement.style.display = 'block';
     renderer.domElement.style.width = '100%';
     renderer.domElement.style.height = '100%';
+    renderer.domElement.style.touchAction = 'none';
     host.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
@@ -90,7 +114,7 @@ export function WeaponStage3D({
     scene.add(hemi, key, rim, cool);
 
     // Sleek dark obsidian showcase plinth beneath the weapon (low env reflectance so it never washes out)
-    const discGeo = new THREE.CylinderGeometry(0.46, 0.50, 0.022, 56);
+    const discGeo = new THREE.CylinderGeometry(0.46, 0.5, 0.022, 56);
     const discMat = new THREE.MeshStandardMaterial({
       color: 0x090c12,
       roughness: 0.94,
@@ -150,35 +174,54 @@ export function WeaponStage3D({
     const ro = new ResizeObserver(resize);
     ro.observe(host);
 
-    // Pointer drag orbit + scroll zoom
-    let lastX = 0;
-    let lastY = 0;
-    let activePtr = -1;
+    // Multi-touch pointer orbit + 2-finger pinch-to-zoom + mouse wheel zoom
     const dom = renderer.domElement;
+    const pointers = new Map<number, { x: number; y: number }>();
+    let lastPinchDist = 0;
+
+    const pinchDistance = (): number => {
+      const pts = Array.from(pointers.values());
+      if (pts.length < 2) return 0;
+      return Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+    };
 
     const onDown = (e: PointerEvent): void => {
-      activePtr = e.pointerId;
-      lastX = e.clientX;
-      lastY = e.clientY;
+      pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
       st.dragging = true;
       st.userOrbited = true;
       st.lastDragAt = performance.now();
-      dom.setPointerCapture(e.pointerId);
+      if (pointers.size === 2) lastPinchDist = pinchDistance();
+      try {
+        dom.setPointerCapture(e.pointerId);
+      } catch {
+        /* ignore */
+      }
     };
     const onMove = (e: PointerEvent): void => {
-      if (!st.dragging || e.pointerId !== activePtr) return;
-      const dx = e.clientX - lastX;
-      const dy = e.clientY - lastY;
-      lastX = e.clientX;
-      lastY = e.clientY;
+      const prevPt = pointers.get(e.pointerId);
+      if (!prevPt) return;
+      const dx = e.clientX - prevPt.x;
+      const dy = e.clientY - prevPt.y;
+      prevPt.x = e.clientX;
+      prevPt.y = e.clientY;
+      st.lastDragAt = performance.now();
+
+      if (pointers.size >= 2) {
+        const d = pinchDistance();
+        if (lastPinchDist > 0 && d > 0) {
+          st.targetDist = Math.max(0.56, Math.min(1.42, st.targetDist - (d - lastPinchDist) * 0.0035));
+        }
+        lastPinchDist = d;
+        return;
+      }
+
       st.targetYaw -= dx * 0.0085;
       st.targetPitch = Math.max(-0.55, Math.min(0.65, st.targetPitch + dy * 0.0065));
-      st.lastDragAt = performance.now();
     };
     const onUp = (e: PointerEvent): void => {
-      if (e.pointerId !== activePtr) return;
-      st.dragging = false;
-      activePtr = -1;
+      if (!pointers.delete(e.pointerId)) return;
+      if (pointers.size < 2) lastPinchDist = 0;
+      st.dragging = pointers.size > 0;
       try {
         dom.releasePointerCapture(e.pointerId);
       } catch {
@@ -190,17 +233,34 @@ export function WeaponStage3D({
       st.targetDist = Math.max(0.56, Math.min(1.42, st.targetDist + e.deltaY * 0.00075));
     };
 
+    let contextLost = false;
+    const onContextLost = (e: Event): void => {
+      e.preventDefault();
+      contextLost = true;
+    };
+    const onContextRestored = (): void => {
+      contextLost = false;
+      ensureRunning();
+    };
+
     dom.addEventListener('pointerdown', onDown);
     dom.addEventListener('pointermove', onMove);
     dom.addEventListener('pointerup', onUp);
     dom.addEventListener('pointercancel', onUp);
+    dom.addEventListener('lostpointercapture', onUp);
     dom.addEventListener('wheel', onWheel, { passive: false });
+    dom.addEventListener('webglcontextlost', onContextLost);
+    dom.addEventListener('webglcontextrestored', onContextRestored);
 
     let raf = 0;
     let prev = performance.now();
+    let disposed = false;
+
     const tick = (now: number): void => {
+      raf = 0;
+      if (disposed || contextLost || pausedRef.current || document.hidden) return;
       raf = requestAnimationFrame(tick);
-      const dt = Math.min(0.05, (now - prev) / 1000);
+      const dt = Math.min(0.05, Math.max(0, (now - prev) / 1000));
       prev = now;
 
       // CS2 / COD Gunsmith gentle heroic 3/4 showcase sway when idle (never awkwardly flips nose-on!)
@@ -228,16 +288,34 @@ export function WeaponStage3D({
       camera.lookAt(0, 0.0, 0);
       renderer.render(scene, camera);
     };
-    raf = requestAnimationFrame(tick);
+
+    const ensureRunning = (): void => {
+      if (disposed || contextLost || pausedRef.current || document.hidden || raf !== 0) return;
+      prev = performance.now();
+      raf = requestAnimationFrame(tick);
+    };
+
+    resumeLoopRef.current = ensureRunning;
+    const onVisibility = (): void => {
+      if (!document.hidden) ensureRunning();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    ensureRunning();
 
     return () => {
-      cancelAnimationFrame(raf);
+      disposed = true;
+      resumeLoopRef.current = null;
+      if (raf !== 0) cancelAnimationFrame(raf);
+      document.removeEventListener('visibilitychange', onVisibility);
       ro.disconnect();
       dom.removeEventListener('pointerdown', onDown);
       dom.removeEventListener('pointermove', onMove);
       dom.removeEventListener('pointerup', onUp);
       dom.removeEventListener('pointercancel', onUp);
+      dom.removeEventListener('lostpointercapture', onUp);
       dom.removeEventListener('wheel', onWheel);
+      dom.removeEventListener('webglcontextlost', onContextLost);
+      dom.removeEventListener('webglcontextrestored', onContextRestored);
       st.authoredRig?.dispose();
       st.procMat?.dispose();
       discGeo.dispose();
@@ -246,16 +324,23 @@ export function WeaponStage3D({
       ringMat.dispose();
       envMap.dispose();
       renderer.dispose();
+      renderer.forceContextLoss();
       dom.remove();
       stageRef.current = null;
     };
   }, []);
+
+  // Wake rAF cleanly whenever modal unpauses
+  useEffect(() => {
+    if (!paused) resumeLoopRef.current?.();
+  }, [paused]);
 
   // Load selected weapon model whenever weaponId changes
   useEffect(() => {
     const st = stageRef.current;
     if (!st) return;
 
+    let active = true;
     const seq = ++st.loadSeq;
     setLoading(true);
 
@@ -278,38 +363,41 @@ export function WeaponStage3D({
     if (hasAuthoredWeapon(weaponId)) {
       void loadWeaponViewModel(weaponId, SHOWCASE_BOUNDS)
         .then((rig) => {
-          if (!stageRef.current || stageRef.current.loadSeq !== seq) {
+          if (!active || !stageRef.current || stageRef.current.loadSeq !== seq) {
             rig.dispose();
             return;
           }
-          // Orient weapon side profile cleanly (+X right, barrel left/right) and center bbox at origin
+          // Orient weapon side profile cleanly (+X right) and frame strictly on Body + Magazine
+          // so hidden suppressors never shrink or shift M4A1 framing.
           const wrap = new THREE.Group();
           rig.group.rotation.y = Math.PI / 2;
           wrap.add(rig.group);
           wrap.updateMatrixWorld(true);
 
-          const box = new THREE.Box3().setFromObject(wrap);
+          const box = new THREE.Box3().setFromObject(rig.body);
+          if (rig.magazine) box.union(new THREE.Box3().setFromObject(rig.magazine));
           const center = box.getCenter(new THREE.Vector3());
           const size = box.getSize(new THREE.Vector3());
-          const normScale = 0.80 / Math.max(0.2, size.x);
+          const normScale = 0.8 / Math.max(0.2, size.x);
           rig.group.position.sub(center);
           wrap.scale.setScalar(normScale);
 
-          rig.applySkin(skinId);
-          rig.setOpticVisible(opticVisible);
-          if (weaponId === 2) rig.setSilenced(silenced);
+          const latest = propsRef.current;
+          rig.applySkin(latest.skinId);
+          rig.setOpticVisible(latest.opticVisible);
+          if (weaponId === 2) rig.setSilenced(latest.silenced);
 
           st.authoredRig = rig;
           st.holder.add(wrap);
           setLoading(false);
         })
         .catch(() => {
-          if (stageRef.current?.loadSeq === seq) setLoading(false);
+          if (active && stageRef.current?.loadSeq === seq) setLoading(false);
         });
     } else {
       // Crisp 3D procedural preview for MP5 / Deagle / AWP until authored GLBs ship
       const spec = getBotWeapon(weaponId);
-      const skin = SKINS[skinId] ?? SKINS.factory;
+      const skin = SKINS[propsRef.current.skinId] ?? SKINS.factory;
       const mat = new THREE.MeshStandardMaterial({
         color: skin.proc.metal,
         roughness: 0.42,
@@ -334,7 +422,10 @@ export function WeaponStage3D({
       st.holder.add(wrap);
       setLoading(false);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+
+    return () => {
+      active = false;
+    };
   }, [weaponId]);
 
   // Live update skin, optic, and suppressor on already-mounted 3D gun (0 reload!)
@@ -357,9 +448,16 @@ export function WeaponStage3D({
       <div
         ref={hostRef}
         data-testid="weapon-stage-3d"
-        className="h-full w-full cursor-grab active:cursor-grabbing"
+        className="h-full w-full cursor-grab touch-none active:cursor-grabbing"
       />
-      {loading && (
+      {webglError && (
+        <div className="absolute inset-0 flex items-center justify-center p-4">
+          <div className="rounded-[6px] border border-[var(--orunk-border)] bg-[rgba(9,12,17,0.88)] px-4 py-3 text-center text-[12px] text-[var(--orunk-muted)]">
+            3D preview unavailable — enable WebGL hardware acceleration to inspect weapons.
+          </div>
+        </div>
+      )}
+      {loading && !webglError && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
           <div className="rounded-[5px] border border-[var(--orunk-border)] bg-[rgba(9,12,17,0.82)] px-4 py-2 font-heading text-[12px] uppercase tracking-[0.16em] text-[var(--orunk-muted)]">
             Loading 3D Model...

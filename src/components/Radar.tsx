@@ -21,6 +21,56 @@ for (let g = Math.ceil(B.minZ / 4) * 4; g <= B.maxZ; g += 4) GRID_Z.push(g);
 /** Blip geometry keeps its on-screen size as the floorplan grows. */
 const S = MAP_META.width / 36;
 
+/** Static arena floorplan hoisted once so 12 Hz radar refreshes only diff live blips. */
+const STATIC_RADAR_FLOORPLAN = (
+  <>
+    <rect
+      x={B.minX}
+      y={B.minZ}
+      width={B.maxX - B.minX}
+      height={B.maxZ - B.minZ}
+      fill="#0d0b09"
+    />
+    {/* floor grid */}
+    <g stroke="rgba(120,140,170,0.09)" strokeWidth={0.08}>
+      {GRID_X.map((gx) => (
+        <line key={`x${gx}`} x1={gx} y1={B.minZ} x2={gx} y2={B.maxZ} />
+      ))}
+      {GRID_Z.map((gz) => (
+        <line key={`z${gz}`} x1={B.minX} y1={gz} x2={B.maxX} y2={gz} />
+      ))}
+    </g>
+
+    {/* ashlar shell + pillars */}
+    {STONE.map((s, i) => (
+      <rect
+        key={`s${i}`}
+        x={s.minX}
+        y={s.minZ}
+        width={s.maxX - s.minX}
+        height={s.maxZ - s.minZ}
+        fill="#4a3f30"
+        stroke="rgba(200,180,150,0.22)"
+        strokeWidth={0.09}
+      />
+    ))}
+
+    {/* 1.35 m brick cover */}
+    {BRICK.map((s, i) => (
+      <rect
+        key={`b${i}`}
+        x={s.minX}
+        y={s.minZ}
+        width={s.maxX - s.minX}
+        height={s.maxZ - s.minZ}
+        fill="#a8503a"
+        stroke="#d0735a"
+        strokeWidth={0.1}
+      />
+    ))}
+  </>
+);
+
 export const Radar = memo(function Radar({ blips, ffa = false }: { blips: RadarBlip[]; ffa?: boolean }) {
   return (
     <svg
@@ -36,50 +86,7 @@ export const Radar = memo(function Radar({ blips, ffa = false }: { blips: RadarB
         </clipPath>
       </defs>
       <g clipPath="url(#radarClip)">
-        <rect
-          x={B.minX}
-          y={B.minZ}
-          width={B.maxX - B.minX}
-          height={B.maxZ - B.minZ}
-          fill="#0d0b09"
-        />
-        {/* floor grid */}
-        <g stroke="rgba(120,140,170,0.09)" strokeWidth={0.08}>
-          {GRID_X.map((gx) => (
-            <line key={`x${gx}`} x1={gx} y1={B.minZ} x2={gx} y2={B.maxZ} />
-          ))}
-          {GRID_Z.map((gz) => (
-            <line key={`z${gz}`} x1={B.minX} y1={gz} x2={B.maxX} y2={gz} />
-          ))}
-        </g>
-
-        {/* ashlar shell + pillars */}
-        {STONE.map((s, i) => (
-          <rect
-            key={`s${i}`}
-            x={s.minX}
-            y={s.minZ}
-            width={s.maxX - s.minX}
-            height={s.maxZ - s.minZ}
-            fill="#4a3f30"
-            stroke="rgba(200,180,150,0.22)"
-            strokeWidth={0.09}
-          />
-        ))}
-
-        {/* 1.35 m brick cover */}
-        {BRICK.map((s, i) => (
-          <rect
-            key={`b${i}`}
-            x={s.minX}
-            y={s.minZ}
-            width={s.maxX - s.minX}
-            height={s.maxZ - s.minZ}
-            fill="#a8503a"
-            stroke="#d0735a"
-            strokeWidth={0.1}
-          />
-        ))}
+        {STATIC_RADAR_FLOORPLAN}
 
         {/* player view cone */}
         {blips

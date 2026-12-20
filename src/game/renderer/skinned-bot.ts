@@ -61,12 +61,18 @@ const charCache = new Map<Team, CachedCharacter>();
 const charPromises = new Map<Team, Promise<CachedCharacter | null>>();
 const weaponGlbCache = new Map<WeaponId, THREE.Group>();
 const weaponGlbPromises = new Map<WeaponId, Promise<THREE.Group | null>>();
+let botAssetGen = 0;
 
 let gltfLoaderPromise: Promise<{ loadAsync: (url: string) => Promise<{ scene: THREE.Group }> }> | null = null;
 
 async function getLoader(): Promise<{ loadAsync: (url: string) => Promise<{ scene: THREE.Group }> }> {
   if (!gltfLoaderPromise) {
-    gltfLoaderPromise = import(GLTF_LOADER_URL).then((mod) => new mod.GLTFLoader());
+    gltfLoaderPromise = import(GLTF_LOADER_URL)
+      .then((mod) => new mod.GLTFLoader())
+      .catch((err) => {
+        gltfLoaderPromise = null;
+        throw err;
+      });
   }
   return gltfLoaderPromise;
 }
@@ -101,9 +107,11 @@ export function loadSkinnedCharacter(team: Team): Promise<CachedCharacter | null
 
   let p = charPromises.get(team);
   if (!p) {
+    const gen = botAssetGen;
     p = (async () => {
       try {
         const bundle = await preloadLoadoutAssets(loadout);
+        if (gen !== botAssetGen) return null;
         const entry: CachedCharacter = {
           loadout,
           bundle,
@@ -112,6 +120,7 @@ export function loadSkinnedCharacter(team: Team): Promise<CachedCharacter | null
         charCache.set(team, entry);
         return entry;
       } catch (err) {
+        if (gen === botAssetGen) charPromises.delete(team);
         console.warn(`[skinned-bot] Failed to load modular ${team} character:`, err);
         return null;
       }
@@ -132,6 +141,7 @@ export function loadWorldWeaponGlb(id: WeaponId): Promise<THREE.Group | null> {
 
   let p = weaponGlbPromises.get(id);
   if (!p) {
+    const gen = botAssetGen;
     p = (async () => {
       try {
         const targetSpec = getBotWeapon(id);
@@ -140,12 +150,14 @@ export function loadWorldWeaponGlb(id: WeaponId): Promise<THREE.Group | null> {
 
         if (authored) {
           const worldLod = await loadWeaponWorldLod(id, targetBox);
+          if (gen !== botAssetGen) return null;
           if (worldLod) weaponGlbCache.set(id, worldLod);
           return worldLod;
         }
 
         const loader = await getLoader();
         const gltf = await loader.loadAsync(url!);
+        if (gen !== botAssetGen) return null;
         const root = gltf.scene;
         polishWeaponMaterials(root);
         root.updateMatrixWorld(true);
@@ -177,9 +189,11 @@ export function loadWorldWeaponGlb(id: WeaponId): Promise<THREE.Group | null> {
 
         const wrap = new THREE.Group();
         wrap.add(holder);
+        if (gen !== botAssetGen) return null;
         weaponGlbCache.set(id, wrap);
         return wrap;
       } catch {
+        if (gen === botAssetGen) weaponGlbPromises.delete(id);
         return null;
       }
     })();
@@ -443,7 +457,8 @@ export class SkinnedBotRig {
 
   /** Lowest skinned body Y in world space (<= 0), using 13 anatomical bone clearance spheres. */
   getFloorDepth(): number {
-    this.root.updateMatrixWorld(true);
+    // Update ancestors (BotModel.group -> BotModel.root) AND children so probe Y never uses stale previous-frame lift!
+    this.root.updateWorldMatrix(true, true);
     let minY = 0;
     for (let i = 0; i < this.floorProbes.length; i++) {
       const p = this.floorProbes[i];
@@ -573,7 +588,11 @@ export class SkinnedBotRig {
     }
 
     // 7. Real-time twist-free 2-bone arm IK from A-pose shoulders straight onto weapon grips / goggles!
-    this.root.updateMatrixWorld(true);
+    // Only update ancestors up to shoulder joints + hoist mInvRoot / qInvRoot once for both arms!
+    this.armL.bone.updateWorldMatrix(true, false);
+    this.armR.bone.updateWorldMatrix(true, false);
+    mInvRoot.copy(this.root.matrixWorld).invert();
+    this.root.getWorldQuaternion(qInvRoot).invert();
     this.solveSkinnedArmIK(
       this.armL,
       this.foreL,
@@ -640,16 +659,13 @@ export class SkinnedBotRig {
     side: -1 | 1,
     blinded: number,
   ): void {
-    this.root.updateMatrixWorld(true);
-    mInvRoot.copy(this.root.matrixWorld).invert();
     vTarget.copy(targetWorld).applyMatrix4(mInvRoot);
 
     arm.bone.getWorldPosition(vShoulder).applyMatrix4(mInvRoot);
     const parentBone = arm.bone.parent;
     if (parentBone) {
       parentBone.getWorldQuaternion(qParentArm);
-      this.root.getWorldQuaternion(qTmp).invert();
-      qParentArm.premultiply(qTmp);
+      qParentArm.premultiply(qInvRoot);
     } else {
       qParentArm.copy(fallbackParentQ);
     }
@@ -966,9 +982,11 @@ const vBack2 = new THREE.Vector3();
 const vBack3 = new THREE.Vector3();
 const vDir1 = new THREE.Vector3();
 const vDir2 = new THREE.Vector3();
+const qInvRoot = new THREE.Quaternion();
 
 /** Clear cached modular character & world weapon templates. */
 export function disposeSkinnedBots(): void {
+  botAssetGen++;
   charCache.clear();
   charPromises.clear();
   weaponGlbCache.clear();

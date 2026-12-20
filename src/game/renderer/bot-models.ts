@@ -1388,6 +1388,9 @@ interface LegAngles {
  * When `crouch > 0`, deepens both hip and knee flexion cleanly into a compact
  * tactical combat crouch (~1.15 m total height, matching 1.20 m brick cover).
  */
+const scratchLegR: LegAngles = { hip: 0, knee: 0, ankle: 0, drop: 0 };
+const scratchLegL: LegAngles = { hip: 0, knee: 0, ankle: 0, drop: 0 };
+
 function gaitLeg(
   u: number,
   amp: number,
@@ -1395,6 +1398,7 @@ function gaitLeg(
   crouch: number,
   gaitW: number,
   isRearCrouchLeg: boolean,
+  out: LegAngles,
 ): LegAngles {
   let hipSwing: number;
   if (u < STANCE_DUTY) {
@@ -1443,7 +1447,11 @@ function gaitLeg(
   const kneeContact = THIGH_LEN * Math.cos(h) + 0.065;
   const drop = isRearCrouchLeg && stillCrouch > 0.4 ? Math.max(kneeContact, legDrop + 0.04) : legDrop + sole;
 
-  return { hip: h, knee: k, ankle, drop };
+  out.hip = h;
+  out.knee = k;
+  out.ankle = ankle;
+  out.drop = drop;
+  return out;
 }
 
 /* ---------------------------------------------------------------- model */
@@ -1546,6 +1554,39 @@ export class BotModel {
   private bodyMeshes: THREE.Mesh[] = [];
   private bodySamples: Float32Array[] = [];
   private floorLift = 0;
+  private ragPoseDirty = true;
+  private skinnedPoseScratch = {
+    yaw: 0,
+    pitch: 0,
+    crouch: 0,
+    move: 0,
+    hipY: 0,
+    hipX: 0,
+    hipZ: 0,
+    pelvisYaw: 0,
+    pelvisList: 0,
+    spinePitch: 0,
+    spineYaw: 0,
+    spineRoll: 0,
+    torsoPitch: 0,
+    torsoYaw: 0,
+    torsoRoll: 0,
+    headPitch: 0,
+    headYaw: 0,
+    headRoll: 0,
+    legLHip: 0,
+    legLKnee: 0,
+    legLAnkle: 0,
+    legLSpread: 0,
+    legRHip: 0,
+    legRKnee: 0,
+    legRAnkle: 0,
+    legRSpread: 0,
+    gripRWorld: vGripRWorld,
+    gripLWorld: vGripLWorld,
+    blinded: 0,
+    farDetail: false,
+  };
 
   private trackBody(m: THREE.Mesh): THREE.Mesh {
     this.procMeshes.push(m);
@@ -1671,6 +1712,7 @@ export class BotModel {
         this.procMeshes[i].visible = false;
       }
       if (this.rag.ready) {
+        this.ragPoseDirty = true;
         this.skinned.applyFromRagdoll(this.rag, this.group.position.x, this.group.position.z);
       }
     });
@@ -1762,11 +1804,20 @@ export class BotModel {
       out.z = this.group.position.z - Math.cos(yaw) * 0.55;
       return true;
     }
-    this.group.updateMatrixWorld(true);
+    this.gun.updateWorldMatrix(true, false);
     tmpV1.copy(this.weaponSpec.muzzle).applyMatrix4(this.gun.matrixWorld);
     out.x = tmpV1.x;
     out.y = tmpV1.y;
     out.z = tmpV1.z;
+    return true;
+  }
+
+  /** Current world-space centre of a fallen corpse (ragdoll pelvis), for frustum culling & blast LOS. */
+  getCorpseCenter(out: { x: number; y: number; z: number }): boolean {
+    if (!this.rag.ready) return false;
+    out.x = this.rag.x[RG_PELVIS];
+    out.y = this.rag.y[RG_PELVIS];
+    out.z = this.rag.z[RG_PELVIS];
     return true;
   }
 
@@ -1778,9 +1829,10 @@ export class BotModel {
   blastKick(cx: number, cy: number, cz: number, radius: number, power: number): boolean {
     if (!this.rag.ready) return false;
     if (this.rag.blast(cx, cy, cz, radius, power) <= 0) return false;
+    this.ragPoseDirty = true;
 
-    /* A rifle that already slipped out of the hand rides the same shockwave. */
-    if (!this.gunAttached && !this.gunSettled) {
+    /* A rifle that already slipped out of the hand rides the same shockwave (even if previously settled!). */
+    if (!this.gunAttached) {
       const gx = this.group.position.x + this.gunPos.x - cx;
       const gz = this.group.position.z + this.gunPos.z - cz;
       const d = Math.hypot(gx, gz);
@@ -1865,8 +1917,8 @@ export class BotModel {
       dirSign;
 
     const cyc = (((p.phase / TAU) % 1) + 1) % 1;
-    const legR = gaitLeg(cyc, amp, run, crouch, gaitW, false);
-    const legL = gaitLeg((cyc + 0.5) % 1, amp, run, crouch, gaitW, true);
+    const legR = gaitLeg(cyc, amp, run, crouch, gaitW, false, scratchLegR);
+    const legL = gaitLeg((cyc + 0.5) % 1, amp, run, crouch, gaitW, true, scratchLegL);
 
     /* ---- hip height solved from the stance leg ------------------------ */
     const solvedY = Math.max(legL.drop, legR.drop);
@@ -1961,7 +2013,8 @@ export class BotModel {
       const isFar = farDist <= 0 || (p.camDist !== undefined && p.camDist > farDist);
       this.skinned.setFarDetail(isFar);
 
-      this.group.updateMatrixWorld(true);
+      // Update ONLY ancestor chain up to gun (and head if blinded) instead of full 60-node hierarchy!
+      this.gun.updateWorldMatrix(true, false);
       vGripRWorld.copy(this.weaponSpec.grip).applyMatrix4(this.gun.matrixWorld);
       vGripLWorld
         .copy(this.weaponSpec.support)
@@ -1970,43 +2023,42 @@ export class BotModel {
       vGripLWorld.y -= 0.024 * (1 - reloadArc);
       vGripLWorld.applyMatrix4(this.gun.matrixWorld);
       if (blindEase > 0.01) {
+        this.head.updateWorldMatrix(true, false);
         // Shield CT smoked goggles cleanly (-0.225 m clears protruding goggle lens at -0.185 m!)
         tmpV1.set(0.02, 0.035, -0.225).applyMatrix4(this.head.matrixWorld);
         vGripLWorld.lerp(tmpV1, blindEase);
       }
 
-      this.skinned.applyLiving({
-        yaw: p.yaw,
-        pitch,
-        crouch,
-        move,
-        hipY,
-        hipX: swayX,
-        hipZ: hipBack,
-        pelvisYaw,
-        pelvisList,
-        spinePitch: this.spine.rotation.x,
-        spineYaw: this.spine.rotation.y,
-        spineRoll: this.spine.rotation.z,
-        torsoPitch: this.torso.rotation.x,
-        torsoYaw: this.torso.rotation.y,
-        torsoRoll: this.torso.rotation.z,
-        headPitch: this.head.rotation.x,
-        headYaw: this.head.rotation.y,
-        headRoll: this.head.rotation.z,
-        legLHip: legL.hip,
-        legLKnee: legL.knee,
-        legLAnkle: legL.ankle,
-        legLSpread: -pelvisList - idleSpread + strafeStep,
-        legRHip: legR.hip,
-        legRKnee: legR.knee,
-        legRAnkle: legR.ankle,
-        legRSpread: -pelvisList + idleSpread + strafeStep,
-        gripRWorld: vGripRWorld,
-        gripLWorld: vGripLWorld,
-        blinded: blindEase,
-        farDetail: isFar,
-      });
+      const sp = this.skinnedPoseScratch;
+      sp.yaw = p.yaw;
+      sp.pitch = pitch;
+      sp.crouch = crouch;
+      sp.move = move;
+      sp.hipY = hipY;
+      sp.hipX = swayX;
+      sp.hipZ = hipBack;
+      sp.pelvisYaw = pelvisYaw;
+      sp.pelvisList = pelvisList;
+      sp.spinePitch = this.spine.rotation.x;
+      sp.spineYaw = this.spine.rotation.y;
+      sp.spineRoll = this.spine.rotation.z;
+      sp.torsoPitch = this.torso.rotation.x;
+      sp.torsoYaw = this.torso.rotation.y;
+      sp.torsoRoll = this.torso.rotation.z;
+      sp.headPitch = this.head.rotation.x;
+      sp.headYaw = this.head.rotation.y;
+      sp.headRoll = this.head.rotation.z;
+      sp.legLHip = legL.hip;
+      sp.legLKnee = legL.knee;
+      sp.legLAnkle = legL.ankle;
+      sp.legLSpread = -pelvisList - idleSpread + strafeStep;
+      sp.legRHip = legR.hip;
+      sp.legRKnee = legR.knee;
+      sp.legRAnkle = legR.ankle;
+      sp.legRSpread = -pelvisList + idleSpread + strafeStep;
+      sp.blinded = blindEase;
+      sp.farDetail = isFar;
+      this.skinned.applyLiving(sp);
     } else {
       // Transform weapon grip & support anchors directly into torso space
       this.gun.updateMatrix();
@@ -2061,21 +2113,27 @@ export class BotModel {
 
   private applyDeath(p: BotPose): void {
     const t = p.deathT;
+    if (t >= 6.0) {
+      this.group.visible = false;
+      this.flash.visible = false;
+      return;
+    }
     const head = p.deathHeadshot === true;
 
     if (!this.rag.ready) {
       this.seedRagdoll(p, head);
       this.prevDeathT = 0;
       this.floorLift = 0;
+      this.ragPoseDirty = true;
       this.wasDead = true;
     }
 
     const dt = Math.max(0, Math.min(0.08, t - this.prevDeathT));
     this.prevDeathT = t;
 
-    this.root.position.set(0, 0, 0);
-    this.root.quaternion.identity();
+    const wasSettled = this.rag.settled;
     this.rag.advance(dt, SOLIDS);
+    if (!wasSettled || !this.rag.settled) this.ragPoseDirty = true;
 
     // Offscreen dead corpse: keep physics advancing & weapon releasing cleanly, but skip GPU skinning/draw calls!
     const offscreenDead = p.skipDetail === true && !this.gunAttached && t > 0.25;
@@ -2084,18 +2142,26 @@ export class BotModel {
       this.root.visible = false;
       this.shadow.visible = false;
       this.flash.visible = false;
-      this.group.visible = t < 6.0;
+      this.group.visible = true;
       return;
     }
 
     this.root.visible = true;
-    this.poseFromRagdoll();
+    if (this.ragPoseDirty) {
+      this.root.position.set(0, 0, 0);
+      this.root.quaternion.identity();
+      this.poseFromRagdoll();
 
-    /* Exact visible-body floor clearance (excludes dropped gun & flash), gently
-       damped and capped so fallen boots never sink through the arena floor. */
-    const floorDepth = this.skinned ? this.skinned.getFloorDepth() : this.bodyFloorDepth();
-    const targetLift = Math.min(0.11, Math.max(0, -floorDepth));
-    this.floorLift += (targetLift - this.floorLift) * (dt > 0 ? 1 - Math.exp(-16 * dt) : 1);
+      /* Exact visible-body floor clearance (excludes dropped gun & flash), gently
+         damped and capped so fallen boots never sink through the arena floor. */
+      const floorDepth = this.skinned ? this.skinned.getFloorDepth() : this.bodyFloorDepth();
+      const targetLift = Math.min(0.11, Math.max(0, -floorDepth));
+      this.floorLift += (targetLift - this.floorLift) * (dt > 0 ? 1 - Math.exp(-16 * dt) : 1);
+      if (this.rag.settled && Math.abs(targetLift - this.floorLift) < 1e-4) {
+        this.floorLift = targetLift;
+        this.ragPoseDirty = false;
+      }
+    }
     this.root.position.y = this.floorLift;
 
     /* ---- dropped rifle simulation (coupled to the releasing hand!) ---- */
@@ -2216,10 +2282,10 @@ export class BotModel {
       this.gunVel.z *= drag;
       this.gunAng.multiplyScalar(Math.exp(-10 * dt));
 
-      // Gently lie flat on its side once on the floor
+      // Gently lie flat on its side once on the floor (true YXZ yaw denominator avoids ±90° snap at roll = π/2!)
       const yaw = Math.atan2(
         2 * (this.gunQuat.y * this.gunQuat.w + this.gunQuat.x * this.gunQuat.z),
-        1 - 2 * (this.gunQuat.y * this.gunQuat.y + this.gunQuat.z * this.gunQuat.z),
+        1 - 2 * (this.gunQuat.x * this.gunQuat.x + this.gunQuat.y * this.gunQuat.y),
       );
       tmpEuler.set(0, yaw, Math.PI / 2, 'YXZ');
       qTmp.setFromEuler(tmpEuler);
@@ -2458,6 +2524,12 @@ export class BotModel {
     const R = this.rag;
     const gx = this.group.position.x;
     const gz = this.group.position.z;
+
+    // For skinned CT corpses once the rifle detaches (t > 0.14 s), skip posing the 14 hidden procedural nodes!
+    if (this.skinned && !this.gunAttached) {
+      this.skinned.applyFromRagdoll(R, gx, gz);
+      return;
+    }
 
     /* ---- 1. Pelvis & Thorax frames (split smoothly across spine) ------ */
     vUp.set(

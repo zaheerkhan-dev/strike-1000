@@ -131,6 +131,7 @@ export default function Home() {
           onCustomizeControls={openEditor}
           onSelectPreset={selectPreset}
           layoutPreset={layout.preset}
+          editingLayout={editing}
         />
         {editing && (
           <TouchLayoutEditor
@@ -183,6 +184,9 @@ function GameScreen({
   const rootRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<GameEngine | null>(null);
   const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+  const lastAppliedRef = useRef<MatchSettings | null>(null);
+  const gatePausedRef = useRef(false);
   const [engine, setEngine] = useState<GameEngine | null>(null);
   const [paused, setPaused] = useState(false);
   const [engaged, setEngaged] = useState(false);
@@ -205,6 +209,7 @@ function GameScreen({
         onMatchOver: (winner) => setResult(winner),
       });
       engineRef.current = eng;
+      lastAppliedRef.current = settingsRef.current;
       setEngine(eng);
       eng.start();
     } catch (err) {
@@ -218,7 +223,9 @@ function GameScreen({
   }, []);
 
   useEffect(() => {
-    engineRef.current?.applySettings(settings);
+    if (!engineRef.current || lastAppliedRef.current === settings) return;
+    lastAppliedRef.current = settings;
+    engineRef.current.applySettings(settings);
   }, [settings]);
 
   useEffect(() => {
@@ -307,7 +314,32 @@ function GameScreen({
   };
 
   const touch = settings.touchControls;
-  const showGate = touch && portrait && !portraitDismissed && !result && engaged;
+  const showGate = touch && portrait && !portraitDismissed && !result && engaged && !paused && !editing;
+
+  // Pause simulation while the portrait-rotate gate covers the viewport, and resume cleanly when cleared.
+  useEffect(() => {
+    const eng = engineRef.current;
+    if (!eng) return;
+    if (showGate && !eng.isPaused()) {
+      gatePausedRef.current = true;
+      eng.pause();
+    } else if (!showGate && gatePausedRef.current) {
+      gatePausedRef.current = false;
+      if (engaged && !paused && !result && !editing) {
+        eng.resume();
+      }
+    }
+  }, [showGate, engaged, paused, result, editing]);
+
+  // Allow Esc on the pre-deploy Engage overlay to return straight to Lobby.
+  useEffect(() => {
+    if (engaged || result || error) return;
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') onQuit();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [engaged, result, error, onQuit]);
 
   return (
     <div
@@ -336,7 +368,7 @@ function GameScreen({
       {gyroSim && engaged && (
         <div
           data-testid="gyro-debug"
-          className="pointer-events-none absolute left-1/2 top-1 z-30 -translate-x-1/2 border border-[var(--orunk-border-strong)] bg-[rgba(6,5,4,0.8)] px-2 py-0.5"
+          className="pointer-events-none absolute left-1/2 top-1 z-30 -translate-x-1/2 border border-[var(--orunk-border-strong)] bg-[rgba(6,8,12,0.82)] px-2 py-0.5"
         >
           <span className="hud-caption text-[8px]">
             GYRO SIM · yaw {look.yaw.toFixed(3)} · pitch {look.pitch.toFixed(3)} ·{' '}
@@ -346,14 +378,14 @@ function GameScreen({
       )}
 
       {error && (
-        <div className="absolute inset-0 z-40 flex items-center justify-center bg-[rgba(6,5,4,0.92)]">
+        <div className="absolute inset-0 z-40 flex items-center justify-center bg-[rgba(6,8,12,0.92)] backdrop-blur-md">
           <div className="panel max-w-md p-6 text-center">
             <div className="hud-caption text-[#ff6b4a]">RENDERER UNAVAILABLE</div>
             <p className="mt-2 text-[12px] leading-relaxed text-[var(--orunk-muted)]">
               {error}. STRIKE 1000 needs WebGL 2 — enable hardware acceleration in your browser and
               reload.
             </p>
-            <button onClick={onQuit} className="tactical-btn mt-4 w-full py-2 text-[11px]">
+            <button type="button" onClick={onQuit} className="tactical-btn mt-4 w-full py-2 text-[11px]">
               BACK TO LOBBY
             </button>
           </div>
@@ -361,18 +393,19 @@ function GameScreen({
       )}
 
       {/* initial capture prompt */}
-      {!engaged && !result && (
-        <div className="absolute inset-0 z-20 flex items-center justify-center bg-[rgba(6,5,4,0.78)] px-4">
+      {!error && !engaged && !result && (
+        <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-3 bg-[rgba(6,8,12,0.82)] px-4 backdrop-blur-md">
           <button
+            type="button"
             onClick={engage}
             data-testid="engage"
-            className="panel group flex flex-col items-center gap-3 border-[rgba(245,166,35,0.28)] px-10 py-8 transition-all hover:scale-[1.02] hover:border-[var(--orunk-accent)]"
+            className="panel group flex flex-col items-center gap-3 border-[rgba(245,166,35,0.32)] px-10 py-8 transition-all hover:scale-[1.02] hover:border-[var(--orunk-accent)]"
           >
             <Crosshair
               size={34}
               className="text-[var(--orunk-accent)] transition-transform group-hover:scale-110"
             />
-            <span className="font-heading text-center text-xl tracking-[0.22em] text-[var(--orunk-fg)] sm:text-2xl">
+            <span className="font-heading text-center text-xl font-bold tracking-[0.22em] text-[#f8fafc] sm:text-2xl">
               {touch ? 'TAP TO DEPLOY' : 'CLICK TO ENGAGE'}
             </span>
             <span className="hud-caption text-center">
@@ -380,8 +413,15 @@ function GameScreen({
                 ? settings.gyro !== 'off'
                   ? 'STICK MOVE · DRAG + GYRO AIM · DUAL FIRE'
                   : 'LEFT STICK MOVE · DRAG TO AIM · FIRE BUTTON'
-                : 'POINTER LOCK · WASD · LMB FIRE · RMB ZOOM'}
+                : 'WASD · MOUSE AIM · SHIFT/C CROUCH · LMB FIRE · RMB ADS'}
             </span>
+          </button>
+          <button
+            type="button"
+            onClick={onQuit}
+            className="tactical-btn px-4 py-1.5 text-[11px] text-[var(--orunk-muted)] hover:text-white"
+          >
+            BACK TO LOBBY (ESC)
           </button>
         </div>
       )}
@@ -425,24 +465,25 @@ function GameScreen({
       {/* portrait gate — only once the match is live, so it can never eat the
           deploy tap. `PLAY ANYWAY` and `EXIT` both stay reachable. */}
       {showGate && (
-        <div className="absolute inset-0 z-[60] flex flex-col items-center justify-center gap-4 bg-[rgba(6,5,4,0.94)] px-6 text-center">
+        <div className="absolute inset-0 z-[60] flex flex-col items-center justify-center gap-4 bg-[rgba(6,8,12,0.94)] px-6 text-center backdrop-blur-md">
           <RotateCw size={40} className="torch-glow text-[var(--orunk-accent)]" />
-          <div className="font-heading text-2xl tracking-[0.18em] text-[var(--orunk-fg)]">
+          <div className="font-heading text-2xl font-bold tracking-[0.18em] text-[#f8fafc]">
             ROTATE TO LANDSCAPE
           </div>
           <p className="max-w-xs text-[12px] leading-relaxed text-[var(--orunk-muted)]">
-            $1000$ is a wide-format arena — the thumb controls need the horizontal room to stay out
-            of your sightline.
+            Sandstone Vault is a wide-format arena — the thumb controls need the horizontal room to
+            stay out of your sightline.
           </p>
           <div className="mt-1 flex gap-2">
             <button
+              type="button"
               data-testid="portrait-dismiss"
               onClick={() => setPortraitDismissed(true)}
               className="tactical-btn px-5 py-2 text-[11px]"
             >
               PLAY ANYWAY
             </button>
-            <button onClick={onQuit} className="tactical-btn px-5 py-2 text-[11px] text-[#e8a08f]">
+            <button type="button" onClick={onQuit} className="tactical-btn px-5 py-2 text-[11px] text-[#e8a08f]">
               EXIT MATCH
             </button>
           </div>

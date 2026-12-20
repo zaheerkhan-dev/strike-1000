@@ -81,6 +81,48 @@ interface CachedTemplate {
 
 const templateCache = new Map<GrenadeKind, CachedTemplate>();
 const pendingLoads = new Map<GrenadeKind, Promise<CachedTemplate | null>>();
+let gltfLoaderPromise: Promise<{
+  parse: (
+    data: ArrayBuffer,
+    path: string,
+    onLoad: (g: { scene: THREE.Group }) => void,
+    onError: (err: unknown) => void,
+  ) => void;
+}> | null = null;
+let loadGen = 0;
+
+function disposeSceneResources(scene: THREE.Object3D): void {
+  const mats = new Set<THREE.Material>();
+  scene.traverse((obj) => {
+    const m = obj as THREE.Mesh;
+    if (!m.isMesh) return;
+    m.geometry?.dispose();
+    const list = Array.isArray(m.material) ? m.material : [m.material];
+    for (const mat of list) if (mat) mats.add(mat);
+  });
+  mats.forEach((mat) => {
+    const std = mat as THREE.MeshStandardMaterial;
+    std.map?.dispose();
+    std.normalMap?.dispose();
+    std.roughnessMap?.dispose();
+    std.metalnessMap?.dispose();
+    std.aoMap?.dispose();
+    std.emissiveMap?.dispose();
+    mat.dispose();
+  });
+}
+
+async function getGrenadeGltfLoader() {
+  if (!gltfLoaderPromise) {
+    gltfLoaderPromise = import(GLTF_LOADER_URL)
+      .then((mod) => new mod.GLTFLoader())
+      .catch((err) => {
+        gltfLoaderPromise = null;
+        throw err;
+      });
+  }
+  return gltfLoaderPromise;
+}
 
 async function decodeGzipBase64(b64: string): Promise<ArrayBuffer> {
   const bin = atob(b64);
@@ -127,16 +169,21 @@ export function loadGrenadeTemplate(kind: GrenadeKind): Promise<CachedTemplate |
   const inflight = pendingLoads.get(kind);
   if (inflight) return inflight;
 
+  const gen = loadGen;
   const job = (async (): Promise<CachedTemplate | null> => {
     try {
-      const [{ GLTFLoader }, buf] = await Promise.all([
-        import(GLTF_LOADER_URL),
+      const [loader, buf] = await Promise.all([
+        getGrenadeGltfLoader(),
         decodeGzipBase64(payloadFor(kind)),
       ]);
-      const loader = new GLTFLoader();
       const gltf = await new Promise<{ scene: THREE.Group }>((resolve, reject) => {
         loader.parse(buf, '', (g: unknown) => resolve(g as { scene: THREE.Group }), reject);
       });
+
+      if (gen !== loadGen) {
+        disposeSceneResources(gltf.scene);
+        return null;
+      }
 
       calibrateGrenadeMaterials(gltf.scene);
 
@@ -303,22 +350,10 @@ export function disposeFallbackGrenade(parts: GrenadeParts): void {
 
 /** Dispose cached GLB template geometries, materials, and textures on full teardown. */
 export function disposeGrenadeTemplates(): void {
+  loadGen++;
+  pendingLoads.clear();
   templateCache.forEach(({ scene }) => {
-    scene.traverse((obj) => {
-      const m = obj as THREE.Mesh;
-      if (!m.isMesh) return;
-      m.geometry?.dispose();
-      const mats = Array.isArray(m.material) ? m.material : [m.material];
-      for (const mat of mats) {
-        if (!mat) continue;
-        const std = mat as THREE.MeshStandardMaterial;
-        std.map?.dispose();
-        std.normalMap?.dispose();
-        std.roughnessMap?.dispose();
-        std.metalnessMap?.dispose();
-        mat.dispose();
-      }
-    });
+    disposeSceneResources(scene);
   });
   templateCache.clear();
 }

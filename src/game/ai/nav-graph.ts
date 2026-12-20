@@ -20,26 +20,36 @@ const cameFrom = new Int16Array(N);
 const open = new Uint8Array(N);
 const closed = new Uint8Array(N);
 const heap = new Int32Array(N * 4);
+const heapPos = new Int16Array(N);
 let heapSize = 0;
 
-function heapPush(node: number): void {
-  let i = heapSize++;
-  heap[i] = node;
+function siftUp(i: number): void {
   while (i > 0) {
     const parent = (i - 1) >> 1;
     if (fScore[heap[parent]] <= fScore[heap[i]]) break;
     const t = heap[parent];
     heap[parent] = heap[i];
     heap[i] = t;
+    heapPos[heap[parent]] = parent;
+    heapPos[heap[i]] = i;
     i = parent;
   }
 }
 
+function heapPush(node: number): void {
+  const i = heapSize++;
+  heap[i] = node;
+  heapPos[node] = i;
+  siftUp(i);
+}
+
 function heapPop(): number {
   const top = heap[0];
+  heapPos[top] = -1;
   heapSize--;
   if (heapSize > 0) {
     heap[0] = heap[heapSize];
+    heapPos[heap[0]] = 0;
     let i = 0;
     for (;;) {
       const l = i * 2 + 1;
@@ -51,6 +61,8 @@ function heapPop(): number {
       const t = heap[best];
       heap[best] = heap[i];
       heap[i] = t;
+      heapPos[heap[best]] = best;
+      heapPos[heap[i]] = i;
       i = best;
     }
   }
@@ -175,6 +187,7 @@ export function findPath(start: number, goal: number, out: number[]): boolean {
   cameFrom.fill(-1);
   open.fill(0);
   closed.fill(0);
+  heapPos.fill(-1);
   heapSize = 0;
 
   gScore[start] = 0;
@@ -208,6 +221,8 @@ export function findPath(start: number, goal: number, out: number[]): boolean {
       if (!open[nb]) {
         open[nb] = 1;
         heapPush(nb);
+      } else if (heapPos[nb] >= 0) {
+        siftUp(heapPos[nb]);
       }
     }
   }

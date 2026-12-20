@@ -19,6 +19,7 @@ export function FlashOverlay({ engine }: { engine: GameEngine }) {
   const haloRef = useRef<HTMLDivElement | null>(null);
   const smokeRef = useRef<HTMLDivElement | null>(null);
   const lastSnapId = useRef(-1);
+  const lastSmokeKey = useRef(-1);
   const wasActiveRef = useRef(true);
 
   useEffect(() => {
@@ -150,9 +151,13 @@ export function FlashOverlay({ engine }: { engine: GameEngine }) {
           const r = Math.round(138 + w * 26);
           const g = Math.round(142 + w * 14);
           const b = Math.round(146 - w * 8);
+          const key = (r << 16) | (g << 8) | b;
           smoke.style.display = 'block';
           smoke.style.opacity = Math.min(0.92, fx.smokeVeil).toFixed(3);
-          smoke.style.background = `radial-gradient(circle at 50% 45%, rgba(${r},${g},${b},0.88) 0%, rgba(${Math.round(r * 0.78)},${Math.round(g * 0.78)},${Math.round(b * 0.80)},0.96) 100%)`;
+          if (lastSmokeKey.current !== key) {
+            lastSmokeKey.current = key;
+            smoke.style.background = `radial-gradient(circle at 50% 45%, rgba(${r},${g},${b},0.88) 0%, rgba(${Math.round(r * 0.78)},${Math.round(g * 0.78)},${Math.round(b * 0.8)},0.96) 100%)`;
+          }
         } else {
           smoke.style.display = 'none';
         }

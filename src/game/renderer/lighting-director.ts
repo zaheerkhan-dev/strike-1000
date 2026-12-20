@@ -115,26 +115,28 @@ export class LightingDirector {
     this.resizeSlotPool(profile.arenaPointLights);
   }
 
+  private dirty = true;
+
   private resizeSlotPool(targetCount: number): void {
     const count = Math.max(1, Math.min(this.virtuals.length, targetCount));
     while (this.slots.length < count) {
-      const idx = this.slots.length;
-      const v = this.virtuals[idx];
-      const light = new THREE.PointLight(0xffc07c, v.baseIntensity, LIGHT_DISTANCE, 2);
-      light.position.set(v.x, v.y, v.z);
+      const light = new THREE.PointLight(0xffc07c, 0, LIGHT_DISTANCE, 2);
+      light.position.set(0, -999, 0);
       light.castShadow = false;
       this.group.add(light);
       this.slots.push({
         light,
-        assignedIdx: idx,
+        assignedIdx: -1,
         pendingIdx: -1,
-        curIntensity: v.baseIntensity,
+        curIntensity: 0,
       });
     }
     while (this.slots.length > count) {
       const removed = this.slots.pop()!;
       this.group.remove(removed.light);
+      removed.light.dispose();
     }
+    this.dirty = true;
   }
 
   /** Trigger shared HE blast or M84 flashbang corridor strobe light. */
@@ -159,12 +161,17 @@ export class LightingDirector {
     this.burstLight.intensity = peak;
   }
 
-  private computeVirtualTarget(vi: number, time: number, lightFactors: Float32Array): number {
-    const v = this.virtuals[vi];
-    const linked = v.linkedTorches;
+  private computeAliveRatio(vi: number, lightFactors: Float32Array): number {
+    const linked = this.virtuals[vi].linkedTorches;
+    if (linked.length === 0) return 1;
     let sum = 0;
     for (let k = 0; k < linked.length; k++) sum += lightFactors[linked[k]] ?? 1;
-    const aliveRatio = linked.length > 0 ? sum / linked.length : 1;
+    return sum / linked.length;
+  }
+
+  private computeVirtualTarget(vi: number, time: number, lightFactors: Float32Array): number {
+    const v = this.virtuals[vi];
+    const aliveRatio = this.computeAliveRatio(vi, lightFactors);
     const p = v.phase;
     const flicker =
       0.84 +
@@ -184,10 +191,13 @@ export class LightingDirector {
     lightFactors: Float32Array,
   ): void {
     const safeDt = Math.min(0.05, Math.max(0, dt));
+    if (safeDt <= 0 && !this.dirty) return;
+    const wasDirty = this.dirty;
+    this.dirty = false;
     const slotCount = this.slots.length;
     const vCount = this.virtuals.length;
 
-    /* 1. Score every virtual torch light by distance, view-cone & stickiness */
+    /* 1. Score every virtual torch light by distance, view-cone, stickiness & live intensity */
     this.wantMask.fill(0);
     this.claimedMask.fill(0);
     for (let s = 0; s < slotCount; s++) {
@@ -197,14 +207,19 @@ export class LightingDirector {
 
     for (let i = 0; i < vCount; i++) {
       const v = this.virtuals[i];
-      const dx = v.x - camX;
-      const dz = v.z - camZ;
-      const dist2 = dx * dx + dz * dz;
-      const invD = dist2 > 1e-4 ? 1 / Math.sqrt(dist2) : 0;
-      const fwdDot = dist2 > 1e-4 ? (dx * camFwdX + dz * camFwdZ) * invD : 1;
-      const viewBias = 0.58 + 0.42 * Math.max(0, fwdDot);
-      const stickiness = this.claimedMask[i] ? 0.14 : 0;
-      v.score = (1 / (1 + dist2 / 64)) * viewBias + stickiness;
+      const alive = this.computeAliveRatio(i, lightFactors);
+      if (alive <= 0.01) {
+        v.score = 0;
+      } else {
+        const dx = v.x - camX;
+        const dz = v.z - camZ;
+        const dist2 = dx * dx + dz * dz;
+        const invD = dist2 > 1e-4 ? 1 / Math.sqrt(dist2) : 0;
+        const fwdDot = dist2 > 1e-4 ? (dx * camFwdX + dz * camFwdZ) * invD : 1;
+        const viewBias = 0.58 + 0.42 * Math.max(0, fwdDot);
+        const stickiness = this.claimedMask[i] ? 0.14 : 0;
+        v.score = ((1 / (1 + dist2 / 64)) * viewBias + stickiness) * alive;
+      }
       this.rankOrder[i] = i;
     }
 
@@ -224,15 +239,19 @@ export class LightingDirector {
       this.wantMask[this.rankOrder[k]] = 1;
     }
 
-    /* 2. Reassign evicted slots to newly desired virtual lights */
+    /* 2. Reassign evicted slots to newly desired virtual lights (preventing duplicate stacking) */
     this.claimedMask.fill(0);
     for (let s = 0; s < slotCount; s++) {
       const sl = this.slots[s];
-      if (sl.assignedIdx >= 0 && this.wantMask[sl.assignedIdx]) {
+      if (sl.assignedIdx >= 0 && this.wantMask[sl.assignedIdx] && !this.claimedMask[sl.assignedIdx]) {
         sl.pendingIdx = -1;
         this.claimedMask[sl.assignedIdx] = 1;
-      } else if (sl.pendingIdx >= 0 && this.wantMask[sl.pendingIdx]) {
+      } else if (sl.pendingIdx >= 0 && this.wantMask[sl.pendingIdx] && !this.claimedMask[sl.pendingIdx]) {
         this.claimedMask[sl.pendingIdx] = 1;
+      } else {
+        // Duplicate or unwanted assignment — evict cleanly
+        if (sl.assignedIdx >= 0 && this.claimedMask[sl.assignedIdx]) sl.assignedIdx = -1;
+        sl.pendingIdx = -1;
       }
     }
 
@@ -252,8 +271,8 @@ export class LightingDirector {
     }
 
     /* 3. Smoothly fade out evicted slots, snap position near zero, and fade up new targets */
-    const fadeDown = 1 - Math.exp(-16 * safeDt);
-    const fadeUp = 1 - Math.exp(-10 * safeDt);
+    const fadeDown = wasDirty && safeDt <= 0 ? 1 : 1 - Math.exp(-16 * safeDt);
+    const fadeUp = wasDirty && safeDt <= 0 ? 1 : 1 - Math.exp(-10 * safeDt);
 
     for (let s = 0; s < slotCount; s++) {
       const sl = this.slots[s];
@@ -264,7 +283,7 @@ export class LightingDirector {
           sl.pendingIdx = -1;
           const v = this.virtuals[sl.assignedIdx];
           sl.light.position.set(v.x, v.y, v.z);
-          sl.curIntensity = 0;
+          sl.curIntensity = wasDirty && safeDt <= 0 ? this.computeVirtualTarget(sl.assignedIdx, time, lightFactors) : 0;
         }
         sl.light.intensity = sl.curIntensity;
       } else if (sl.assignedIdx >= 0) {
@@ -296,9 +315,12 @@ export class LightingDirector {
     this.burstActive = false;
     this.burstLight.intensity = 0;
     this.burstLight.position.y = -999;
+    this.dirty = true;
   }
 
   dispose(): void {
+    for (let i = 0; i < this.slots.length; i++) this.slots[i].light.dispose();
+    this.burstLight.dispose();
     this.group.clear();
     this.slots.length = 0;
   }

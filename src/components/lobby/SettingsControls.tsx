@@ -165,9 +165,9 @@ export function horizFov16x9(vDeg: number): number {
 
 export const DESKTOP_BINDS: readonly [string, string][] = [
   ['WASD', 'Move'],
-  ['CTRL / C', 'Crouch'],
+  ['SHIFT / C', 'Crouch'],
   ['SPACE', 'Jump'],
-  ['SHIFT', 'Walk'],
+  ['ALT', 'Silent Walk'],
   ['LMB / RMB', 'Fire / ADS'],
   ['1–5', 'Weapons'],
   ['6–8 / G', 'Grenades'],
@@ -225,14 +225,14 @@ export function SettingsPanel({
 
   return (
     <div>
-      <div className="mb-2 flex items-center gap-1 border-b border-[var(--orunk-border)]">
+      <div className="no-scrollbar mb-2 flex items-center gap-1 overflow-x-auto border-b border-[var(--orunk-border)]">
         {tabs.map((t) => (
           <button
             key={t.id}
             type="button"
             data-active={activeTab === t.id}
             onClick={() => setTab(t.id)}
-            className="lobby-tab flex items-center gap-1.5"
+            className="lobby-tab flex shrink-0 items-center gap-1.5 whitespace-nowrap"
           >
             {t.icon}
             {t.label}

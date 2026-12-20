@@ -14,6 +14,7 @@ import type { AABB, TorchMount } from '../types';
 import type { TextureSet } from './textures';
 import type { PerfProfile } from './perf-config';
 import { getSharedNoiseLut } from './noise-lut';
+import { raycastSolids } from '../weapons/ballistics';
 import { BRAZIER_GLB_GZIP_BASE64 } from '../assets/brazier-glb-data';
 
 const GLTF_LOADER_URL = 'https://esm.sh/three@0.171.0/examples/jsm/loaders/GLTFLoader.js';
@@ -469,6 +470,7 @@ const sQuat = new THREE.Quaternion();
 const sEuler = new THREE.Euler();
 const sScale = new THREE.Vector3();
 const sSphere = new THREE.Sphere();
+const sBlastNorm = { x: 0, y: 1, z: 0 };
 const Y_AXIS = new THREE.Vector3(0, 1, 0);
 
 async function decodeGzipBase64(b64: string): Promise<ArrayBuffer> {
@@ -537,6 +539,10 @@ export class BrazierSystem {
   private emberRate = 12;
   private smokeWispsEnabled = true;
   private lastVisibleCount = 0;
+  private stateDirty = true;
+  private prevVisMask = -1;
+  private prevBrkMask = -1;
+  private visLitIndices: number[] = [];
 
   private emberPoints: THREE.Points;
   private emberGeo: THREE.BufferGeometry;
@@ -844,7 +850,30 @@ export class BrazierSystem {
           reject,
         );
       });
-      if (this.disposed) return;
+      const disposeGltfScene = (root: THREE.Object3D): void => {
+        const mats = new Set<THREE.Material>();
+        root.traverse((obj) => {
+          const m = obj as THREE.Mesh;
+          if (!m.isMesh) return;
+          m.geometry?.dispose();
+          const list = Array.isArray(m.material) ? m.material : [m.material];
+          for (const mat of list) if (mat) mats.add(mat);
+        });
+        mats.forEach((mat) => {
+          const std = mat as THREE.MeshStandardMaterial;
+          std.map?.dispose();
+          std.normalMap?.dispose();
+          std.roughnessMap?.dispose();
+          std.metalnessMap?.dispose();
+          std.aoMap?.dispose();
+          std.emissiveMap?.dispose();
+          mat.dispose();
+        });
+      };
+      if (this.disposed) {
+        disposeGltfScene(gltf.scene);
+        return;
+      }
 
       let bracketSrc: THREE.Mesh | null = null;
       let bowlSrc: THREE.Mesh | null = null;
@@ -859,10 +888,15 @@ export class BrazierSystem {
         else if (n.includes('log')) logsSrc = m;
       });
 
+      const keptGeos = new Set<THREE.BufferGeometry>();
+      const keptMats = new Set<THREE.Material>();
+
       if (bracketSrc) {
         const src = bracketSrc as THREE.Mesh;
-        const geo = src.geometry.clone();
-        const mat = (src.material as THREE.MeshStandardMaterial).clone();
+        const geo = src.geometry;
+        const mat = src.material as THREE.MeshStandardMaterial;
+        keptGeos.add(geo);
+        keptMats.add(mat);
         // Keep forged iron legible against dim corners while preserving metallic sheen
         mat.metalness = Math.min(0.62, mat.metalness ?? 0.6);
         mat.roughness = Math.max(0.55, mat.roughness ?? 0.7);
@@ -873,10 +907,12 @@ export class BrazierSystem {
 
       if (bowlSrc) {
         const src = bowlSrc as THREE.Mesh;
-        const geo = src.geometry.clone();
+        const geo = src.geometry;
+        keptGeos.add(geo);
         // Re-centre around bowl's physical CoM so tumbling physics spins cleanly
         geo.translate(0, -BOWL_PIVOT_Y, -BOWL_PIVOT_Z);
-        const mat = (src.material as THREE.MeshStandardMaterial).clone();
+        const mat = src.material as THREE.MeshStandardMaterial;
+        keptMats.add(mat);
         // Deep charred bronze/reed woven finish with warm restrained inner ember glow
         mat.color.setHex(0x7c5e46);
         mat.metalness = 0.08;
@@ -887,10 +923,12 @@ export class BrazierSystem {
 
       if (logsSrc) {
         const src = logsSrc as THREE.Mesh;
-        const geo = src.geometry.clone();
+        const geo = src.geometry;
+        keptGeos.add(geo);
         // Re-centre around log cluster CoM for independent scatter tumble
         geo.translate(0, -LOGS_PIVOT_Y, -LOGS_PIVOT_Z);
-        const mat = (src.material as THREE.MeshStandardMaterial).clone();
+        const mat = src.material as THREE.MeshStandardMaterial;
+        keptMats.add(mat);
         // Deep matte pitch-black charred firewood with vivid orange-red coal cracks
         mat.color.setHex(0x4a3d36);
         mat.metalness = 0.0;
@@ -898,6 +936,18 @@ export class BrazierSystem {
         mat.emissiveIntensity = 1.05;
         this.swapMesh(this.logsMesh, geo, mat);
       }
+
+      // Dispose any unused meshes/materials from the parsed GLB
+      gltf.scene.traverse((obj) => {
+        const m = obj as THREE.Mesh;
+        if (!m.isMesh) return;
+        if (m.geometry && !keptGeos.has(m.geometry)) m.geometry.dispose();
+        const list = Array.isArray(m.material) ? m.material : [m.material];
+        for (const mat of list) {
+          if (mat && !keptMats.has(mat)) mat.dispose();
+        }
+      });
+      this.stateDirty = true;
     } catch {
       // Non-fatal: fallback geometry remains intact
     }
@@ -920,6 +970,7 @@ export class BrazierSystem {
     this.maxDist2 = profile.brazierMaxDist * profile.brazierMaxDist;
     this.emberRate = profile.brazierEmberRate;
     this.smokeWispsEnabled = profile.brazierSmokeWisps;
+    this.stateDirty = true;
   }
 
   get visibleCount(): number {
@@ -1149,13 +1200,13 @@ export class BrazierSystem {
       );
     }
 
+    this.stateDirty = true;
     return true;
   }
 
   /**
-   * Knock off every intact brazier inside an HE blast sphere, and shove every
-   * lamp part already lying in the blast — a grenade moves fallen debris just
-   * as readily as the lamps still on the wall.
+   * Knock off every intact brazier inside an HE blast sphere (with LOS wall shielding!),
+   * and shove every lamp part already lying in the blast.
    */
   blastNear(cx: number, cy: number, cz: number, radius: number): number {
     const r2 = radius * radius;
@@ -1170,13 +1221,19 @@ export class BrazierSystem {
         const d2 = dx * dx + dy * dy + dz * dz;
         if (d2 > r2) continue;
         const d = Math.sqrt(d2) || 0.01;
+        if (
+          d > 0.2 &&
+          raycastSolids(cx, cy, cz, dx / d, dy / d, dz / d, d - 0.12, this.solids, sBlastNorm).surface !== 'none'
+        ) {
+          continue;
+        }
         if (this.destroyAt(i, (dx / d) * 1.4, (dy / d) * 0.8 + 0.5, (dz / d) * 1.4)) {
           knocked++;
         }
         continue;
       }
 
-      /* Fallen lamp: radial impulse, linear falloff from the blast centre. */
+      /* Fallen lamp: radial impulse, linear falloff from the blast centre (respects stone cover). */
       for (let p = 0; p < 2; p++) {
         const b = p === 1 ? st.logs : st.bowl;
         const dx = b.x - cx;
@@ -1185,8 +1242,15 @@ export class BrazierSystem {
         const d2 = dx * dx + dy * dy + dz * dz;
         if (d2 > r2) continue;
         const d = Math.sqrt(d2) || 0.01;
+        if (
+          d > 0.2 &&
+          raycastSolids(cx, cy, cz, dx / d, dy / d, dz / d, d - 0.12, this.solids, sBlastNorm).surface !== 'none'
+        ) {
+          continue;
+        }
         const falloff = 1 - d / radius;
         this.kickBody(b, dx / d, Math.max(0, dy / d) + 0.55, dz / d, 1.6 + falloff * 4.8, true);
+        this.stateDirty = true;
       }
     }
     return knocked;
@@ -1335,10 +1399,13 @@ export class BrazierSystem {
     camZ?: number,
   ): void {
     const safeDt = Math.min(0.05, Math.max(0, dt));
+    if (safeDt <= 0 && !this.stateDirty) return;
+
     (this.flameMesh.material as THREE.ShaderMaterial).uniforms.uTime.value = time;
     (this.haloMesh.material as THREE.ShaderMaterial).uniforms.uTime.value = time;
     (this.smokeMesh.material as THREE.ShaderMaterial).uniforms.uTime.value = time;
 
+    let anyBrokenMoved = false;
     for (let i = 0; i < this.count; i++) {
       const st = this.states[i];
       if (!st.intact) {
@@ -1346,9 +1413,11 @@ export class BrazierSystem {
 
         if (this.stepDebrisBody(st.bowl, safeDt)) {
           this.updateBodyMatrixCache(this.bowlMats[i], st.bowl, st.mount.scale);
+          anyBrokenMoved = true;
         }
         if (this.stepDebrisBody(st.logs, safeDt)) {
           this.updateBodyMatrixCache(this.logsMats[i], st.logs, st.mount.scale);
+          anyBrokenMoved = true;
         }
 
         // Flame & halo follow falling logs then extinguish cleanly (zero floating bracket halo!)
@@ -1360,6 +1429,7 @@ export class BrazierSystem {
           this.srcHaloOff[i * 3] = st.logs.x;
           this.srcHaloOff[i * 3 + 1] = st.logs.y + 0.06;
           this.srcHaloOff[i * 3 + 2] = st.logs.z;
+          anyBrokenMoved = true;
         }
 
         // Smoothly dim light factor to 0
@@ -1375,117 +1445,171 @@ export class BrazierSystem {
           this.srcSmokeOff[i * 3 + 1] = st.logs.y + 0.04;
           this.srcSmokeOff[i * 3 + 2] = st.logs.z;
           this.srcSmokeAlpha[i] = Math.min(0.68, frac * 0.85);
+          anyBrokenMoved = true;
         } else if (this.srcSmokeAlpha[i] > 0) {
           this.srcSmokeAlpha[i] = 0;
+          anyBrokenMoved = true;
         }
       }
     }
 
-    /* Per-instance camera frustum + distance culling (independent tests for rolling debris!) */
-    let visBrk = 0;
-    let visBowl = 0;
-    let visLog = 0;
-    let visFlame = 0;
-    let visSmoke = 0;
-
+    /* Fast single-sphere visibility pass for intact mounts; independent tests for broken tumbling parts */
+    let intactMask = 0;
+    let brokenVisMask = 0;
+    this.visLitIndices.length = 0;
     for (let i = 0; i < this.count; i++) {
       const st = this.states[i];
       const s = st.mount.scale;
-      const i3 = i * 3;
+      if (st.intact) {
+        if (this.sphereVisible(st.hitX, st.hitY + 0.16 * s, st.hitZ, 0.86 * s, frustum, camX, camZ)) {
+          intactMask |= 1 << i;
+          this.visLitIndices.push(i);
+        }
+      } else {
+        if (this.sphereVisible(st.hitX, st.hitY, st.hitZ, 0.56 * s, frustum, camX, camZ)) {
+          intactMask |= 1 << i;
+        }
+        if (
+          this.sphereVisible(st.bowl.x, st.bowl.y, st.bowl.z, 0.48 * s, frustum, camX, camZ) ||
+          this.sphereVisible(st.logs.x, st.logs.y, st.logs.z, 0.65 * s, frustum, camX, camZ)
+        ) {
+          brokenVisMask |= 1 << i;
+        }
+      }
+    }
 
-      if (this.sphereVisible(st.hitX, st.hitY, st.hitZ, 0.56 * s, frustum, camX, camZ)) {
-        this.bracketMesh.setMatrixAt(visBrk++, this.bracketMats[i]);
-      }
-      if (this.sphereVisible(st.bowl.x, st.bowl.y, st.bowl.z, 0.45 * s, frustum, camX, camZ)) {
-        this.bowlMesh.setMatrixAt(visBowl++, this.bowlMats[i]);
-      }
-      if (this.sphereVisible(st.logs.x, st.logs.y, st.logs.z, 0.40 * s, frustum, camX, camZ)) {
-        this.logsMesh.setMatrixAt(visLog++, this.logsMats[i]);
-      }
+    const needRepack =
+      this.stateDirty ||
+      anyBrokenMoved ||
+      intactMask !== this.prevVisMask ||
+      brokenVisMask !== this.prevBrkMask;
 
-      if (st.flameIntensity > 0.01) {
-        const fx = this.srcFlameOff[i3];
-        const fy = this.srcFlameOff[i3 + 1];
-        const fz = this.srcFlameOff[i3 + 2];
-        if (this.sphereVisible(fx, fy + 0.22 * s, fz, 0.78 * s, frustum, camX, camZ)) {
-          this.flameOffsetAttr.setXYZ(visFlame, fx, fy, fz);
+    if (needRepack) {
+      this.stateDirty = false;
+      this.prevVisMask = intactMask;
+      this.prevBrkMask = brokenVisMask;
+
+      let visBrk = 0;
+      let visBowl = 0;
+      let visLog = 0;
+      let visFlame = 0;
+      let visSmoke = 0;
+
+      for (let i = 0; i < this.count; i++) {
+        const st = this.states[i];
+        const s = st.mount.scale;
+        const i3 = i * 3;
+        const bit = 1 << i;
+
+        if (st.intact) {
+          if ((intactMask & bit) === 0) continue;
+          this.bracketMesh.setMatrixAt(visBrk++, this.bracketMats[i]);
+          this.bowlMesh.setMatrixAt(visBowl++, this.bowlMats[i]);
+          this.logsMesh.setMatrixAt(visLog++, this.logsMats[i]);
+
+          this.flameOffsetAttr.setXYZ(visFlame, this.srcFlameOff[i3], this.srcFlameOff[i3 + 1], this.srcFlameOff[i3 + 2]);
           this.flameScaleAttr.setX(visFlame, s);
           this.flamePhaseAttr.setX(visFlame, this.srcPhase[i]);
           this.flameIntensityAttr.setX(visFlame, st.flameIntensity);
 
-          this.haloOffsetAttr.setXYZ(
-            visFlame,
-            this.srcHaloOff[i3],
-            this.srcHaloOff[i3 + 1],
-            this.srcHaloOff[i3 + 2],
-          );
+          this.haloOffsetAttr.setXYZ(visFlame, this.srcHaloOff[i3], this.srcHaloOff[i3 + 1], this.srcHaloOff[i3 + 2]);
           this.haloScaleAttr.setXY(visFlame, 1.18 * s, 1.28 * s);
           this.haloPhaseAttr.setX(visFlame, this.srcPhase[i]);
-          this.haloIntensityAttr.setX(visFlame, st.flameIntensity * (st.intact ? 1.0 : 0.32));
+          this.haloIntensityAttr.setX(visFlame, st.flameIntensity);
           visFlame++;
+
+          if (this.smokeWispsEnabled && this.srcSmokeAlpha[i] > 0.006) {
+            this.smokeOffsetAttr.setXYZ(visSmoke, this.srcSmokeOff[i3], this.srcSmokeOff[i3 + 1], this.srcSmokeOff[i3 + 2]);
+            this.smokeScaleAttr.setXY(visSmoke, 0.46 * s, 0.76 * s);
+            this.smokePhaseAttr.setX(visSmoke, this.srcPhase[i]);
+            this.smokeAlphaAttr.setX(visSmoke, this.srcSmokeAlpha[i]);
+            visSmoke++;
+          }
+        } else {
+          if ((intactMask & bit) !== 0) {
+            this.bracketMesh.setMatrixAt(visBrk++, this.bracketMats[i]);
+          }
+          if ((brokenVisMask & bit) !== 0) {
+            this.bowlMesh.setMatrixAt(visBowl++, this.bowlMats[i]);
+            this.logsMesh.setMatrixAt(visLog++, this.logsMats[i]);
+            if (st.flameIntensity > 0.01) {
+              this.flameOffsetAttr.setXYZ(visFlame, this.srcFlameOff[i3], this.srcFlameOff[i3 + 1], this.srcFlameOff[i3 + 2]);
+              this.flameScaleAttr.setX(visFlame, s);
+              this.flamePhaseAttr.setX(visFlame, this.srcPhase[i]);
+              this.flameIntensityAttr.setX(visFlame, st.flameIntensity);
+
+              this.haloOffsetAttr.setXYZ(visFlame, this.srcHaloOff[i3], this.srcHaloOff[i3 + 1], this.srcHaloOff[i3 + 2]);
+              this.haloScaleAttr.setXY(visFlame, 1.18 * s, 1.28 * s);
+              this.haloPhaseAttr.setX(visFlame, this.srcPhase[i]);
+              this.haloIntensityAttr.setX(visFlame, st.flameIntensity * 0.32);
+              visFlame++;
+            }
+            if (this.smokeWispsEnabled && this.srcSmokeAlpha[i] > 0.006) {
+              this.smokeOffsetAttr.setXYZ(visSmoke, this.srcSmokeOff[i3], this.srcSmokeOff[i3 + 1], this.srcSmokeOff[i3 + 2]);
+              this.smokeScaleAttr.setXY(visSmoke, 0.46 * s, 0.76 * s);
+              this.smokePhaseAttr.setX(visSmoke, this.srcPhase[i]);
+              this.smokeAlphaAttr.setX(visSmoke, this.srcSmokeAlpha[i]);
+              visSmoke++;
+            }
+          }
         }
       }
 
-      if (this.smokeWispsEnabled && this.srcSmokeAlpha[i] > 0.006) {
-        const sx = this.srcSmokeOff[i3];
-        const sy = this.srcSmokeOff[i3 + 1];
-        const sz = this.srcSmokeOff[i3 + 2];
-        if (this.sphereVisible(sx, sy + 0.3 * s, sz, 0.72 * s, frustum, camX, camZ)) {
-          this.smokeOffsetAttr.setXYZ(visSmoke, sx, sy, sz);
-          this.smokeScaleAttr.setXY(visSmoke, 0.46 * s, 0.76 * s);
-          this.smokePhaseAttr.setX(visSmoke, this.srcPhase[i]);
-          this.smokeAlphaAttr.setX(visSmoke, this.srcSmokeAlpha[i]);
-          visSmoke++;
-        }
+      this.bracketMesh.count = visBrk;
+      this.bowlMesh.count = visBowl;
+      this.logsMesh.count = visLog;
+      this.bracketMesh.visible = visBrk > 0;
+      this.bowlMesh.visible = visBowl > 0;
+      this.logsMesh.visible = visLog > 0;
+      if (visBrk > 0) this.bracketMesh.instanceMatrix.needsUpdate = true;
+      if (visBowl > 0) this.bowlMesh.instanceMatrix.needsUpdate = true;
+      if (visLog > 0) this.logsMesh.instanceMatrix.needsUpdate = true;
+
+      this.flameGeo.instanceCount = visFlame;
+      this.haloGeo.instanceCount = visFlame;
+      this.smokeGeo.instanceCount = visSmoke;
+      this.flameMesh.visible = visFlame > 0;
+      this.haloMesh.visible = visFlame > 0;
+      this.smokeMesh.visible = visSmoke > 0;
+      if (visFlame > 0) {
+        this.flameOffsetAttr.needsUpdate = true;
+        this.flameScaleAttr.needsUpdate = true;
+        this.flamePhaseAttr.needsUpdate = true;
+        this.flameIntensityAttr.needsUpdate = true;
+        this.haloOffsetAttr.needsUpdate = true;
+        this.haloScaleAttr.needsUpdate = true;
+        this.haloPhaseAttr.needsUpdate = true;
+        this.haloIntensityAttr.needsUpdate = true;
       }
+      if (visSmoke > 0) {
+        this.smokeOffsetAttr.needsUpdate = true;
+        this.smokeScaleAttr.needsUpdate = true;
+        this.smokePhaseAttr.needsUpdate = true;
+        this.smokeAlphaAttr.needsUpdate = true;
+      }
+      this.lastVisibleCount = Math.max(visBrk, visBowl);
     }
 
-    this.bracketMesh.count = visBrk;
-    this.bowlMesh.count = visBowl;
-    this.logsMesh.count = visLog;
-    this.bracketMesh.instanceMatrix.needsUpdate = true;
-    this.bowlMesh.instanceMatrix.needsUpdate = true;
-    this.logsMesh.instanceMatrix.needsUpdate = true;
-
-    this.flameGeo.instanceCount = visFlame;
-    this.haloGeo.instanceCount = visFlame;
-    this.smokeGeo.instanceCount = visSmoke;
-    if (visFlame > 0) {
-      this.flameOffsetAttr.needsUpdate = true;
-      this.flameScaleAttr.needsUpdate = true;
-      this.flamePhaseAttr.needsUpdate = true;
-      this.flameIntensityAttr.needsUpdate = true;
-      this.haloOffsetAttr.needsUpdate = true;
-      this.haloScaleAttr.needsUpdate = true;
-      this.haloPhaseAttr.needsUpdate = true;
-      this.haloIntensityAttr.needsUpdate = true;
-    }
-    if (visSmoke > 0) {
-      this.smokeOffsetAttr.needsUpdate = true;
-      this.smokeScaleAttr.needsUpdate = true;
-      this.smokePhaseAttr.needsUpdate = true;
-      this.smokeAlphaAttr.needsUpdate = true;
-    }
-    this.lastVisibleCount = Math.max(visBrk, visBowl);
-
-    /* Ambient rising embers from lit braziers (rate scaled by PerfProfile) */
-    this.ambientSpawnAcc += safeDt * this.emberRate;
-    while (this.ambientSpawnAcc >= 1) {
-      this.ambientSpawnAcc -= 1;
-      const pick = Math.floor(Math.random() * this.count);
-      const st = this.states[pick];
-      if (!st.intact) continue;
-      const s = st.mount.scale;
-      this.spawnEmber(
-        st.mount.x + st.fx * FLAME_OFFSET_Z * s + (Math.random() - 0.5) * 0.18 * s,
-        st.mount.y + (0.17 + Math.random() * 0.14) * s,
-        st.mount.z + st.fz * FLAME_OFFSET_Z * s + (Math.random() - 0.5) * 0.18 * s,
-        (Math.random() - 0.5) * 0.22,
-        0.52 + Math.random() * 0.58,
-        (Math.random() - 0.5) * 0.22,
-        0.65 + Math.random() * 0.80,
-        false,
-      );
+    /* Ambient rising embers sampled ONLY from visible lit braziers (no off-screen budget waste!) */
+    if (this.visLitIndices.length > 0 && safeDt > 0) {
+      this.ambientSpawnAcc += safeDt * this.emberRate;
+      while (this.ambientSpawnAcc >= 1) {
+        this.ambientSpawnAcc -= 1;
+        const pick = this.visLitIndices[Math.floor(Math.random() * this.visLitIndices.length)];
+        const st = this.states[pick];
+        if (!st || !st.intact) continue;
+        const s = st.mount.scale;
+        this.spawnEmber(
+          st.mount.x + st.fx * FLAME_OFFSET_Z * s + (Math.random() - 0.5) * 0.18 * s,
+          st.mount.y + (0.17 + Math.random() * 0.14) * s,
+          st.mount.z + st.fz * FLAME_OFFSET_Z * s + (Math.random() - 0.5) * 0.18 * s,
+          (Math.random() - 0.5) * 0.22,
+          0.52 + Math.random() * 0.58,
+          (Math.random() - 0.5) * 0.22,
+          0.65 + Math.random() * 0.80,
+          false,
+        );
+      }
     }
 
     /* Step ember particles */
@@ -1574,6 +1698,9 @@ export class BrazierSystem {
       this.emberPos[i * 3 + 1] = -999;
     }
     this.emberGeo.attributes.position.needsUpdate = true;
+    this.stateDirty = true;
+    this.prevVisMask = -1;
+    this.prevBrkMask = -1;
   }
 
   /* ----------------------------------------------------------- dispose */
@@ -1586,6 +1713,8 @@ export class BrazierSystem {
       mat.map?.dispose();
       mat.normalMap?.dispose();
       mat.roughnessMap?.dispose();
+      mat.metalnessMap?.dispose();
+      mat.aoMap?.dispose();
       mat.emissiveMap?.dispose();
       mat.dispose();
     };

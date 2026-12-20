@@ -128,13 +128,24 @@ export function OperatorStage3D({
   enabledSlots,
   subToggles,
   focusMode,
+  paused = false,
 }: {
   enabledSlots: Readonly<Record<OutfitSlotId, boolean>>;
   subToggles: Readonly<Record<string, boolean>>;
   focusMode: 'full' | 'head';
+  paused?: boolean;
 }) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const [loading, setLoading] = useState(true);
+  const [webglError, setWebglError] = useState(false);
+
+  const propsRef = useRef({ enabledSlots, subToggles });
+  propsRef.current = { enabledSlots, subToggles };
+
+  const pausedRef = useRef(paused);
+  pausedRef.current = paused;
+
+  const resumeLoopRef = useRef<(() => void) | null>(null);
 
   const stageRef = useRef<{
     rig: ModularOperatorRig | null;
@@ -149,8 +160,19 @@ export function OperatorStage3D({
     if (!host) return;
 
     let cancelled = false;
+    let renderer: THREE.WebGLRenderer;
+    try {
+      renderer = new THREE.WebGLRenderer({
+        antialias: true,
+        alpha: true,
+        powerPreference: 'high-performance',
+      });
+    } catch {
+      setWebglError(true);
+      setLoading(false);
+      return;
+    }
 
-    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -158,6 +180,7 @@ export function OperatorStage3D({
     renderer.domElement.style.display = 'block';
     renderer.domElement.style.width = '100%';
     renderer.domElement.style.height = '100%';
+    renderer.domElement.style.touchAction = 'none';
     host.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
@@ -205,7 +228,7 @@ export function OperatorStage3D({
       poseBones: null as IdlePoseBones | null,
       bundle: null as LoadedLoadoutBundle | null,
       targetDist: 3.22,
-      targetLookY: 0.90,
+      targetLookY: 0.9,
     };
     stageRef.current = st;
 
@@ -234,33 +257,52 @@ export function OperatorStage3D({
     ro.observe(host);
 
     const dom = renderer.domElement;
-    let activePtr = -1;
-    let lastX = 0;
-    let lastY = 0;
+    const pointers = new Map<number, { x: number; y: number }>();
+    let lastPinchDist = 0;
+
+    const pinchDistance = (): number => {
+      const pts = Array.from(pointers.values());
+      if (pts.length < 2) return 0;
+      return Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+    };
 
     const onDown = (e: PointerEvent): void => {
-      activePtr = e.pointerId;
-      lastX = e.clientX;
-      lastY = e.clientY;
+      pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
       dragging = true;
       userOrbited = true;
       lastDragAt = performance.now();
-      dom.setPointerCapture(e.pointerId);
+      if (pointers.size === 2) lastPinchDist = pinchDistance();
+      try {
+        dom.setPointerCapture(e.pointerId);
+      } catch {
+        /* ignore */
+      }
     };
     const onMove = (e: PointerEvent): void => {
-      if (!dragging || e.pointerId !== activePtr) return;
-      const dx = e.clientX - lastX;
-      const dy = e.clientY - lastY;
-      lastX = e.clientX;
-      lastY = e.clientY;
+      const prevPt = pointers.get(e.pointerId);
+      if (!prevPt) return;
+      const dx = e.clientX - prevPt.x;
+      const dy = e.clientY - prevPt.y;
+      prevPt.x = e.clientX;
+      prevPt.y = e.clientY;
+      lastDragAt = performance.now();
+
+      if (pointers.size >= 2) {
+        const d = pinchDistance();
+        if (lastPinchDist > 0 && d > 0) {
+          st.targetDist = Math.max(0.95, Math.min(4.0, st.targetDist - (d - lastPinchDist) * 0.008));
+        }
+        lastPinchDist = d;
+        return;
+      }
+
       targetYaw -= dx * 0.0085;
       targetPitch = Math.max(-0.22, Math.min(0.42, targetPitch + dy * 0.0055));
-      lastDragAt = performance.now();
     };
     const onUp = (e: PointerEvent): void => {
-      if (e.pointerId !== activePtr) return;
-      dragging = false;
-      activePtr = -1;
+      if (!pointers.delete(e.pointerId)) return;
+      if (pointers.size < 2) lastPinchDist = 0;
+      dragging = pointers.size > 0;
       try {
         dom.releasePointerCapture(e.pointerId);
       } catch {
@@ -272,11 +314,24 @@ export function OperatorStage3D({
       st.targetDist = Math.max(0.95, Math.min(4.0, st.targetDist + e.deltaY * 0.0014));
     };
 
+    let contextLost = false;
+    const onContextLost = (e: Event): void => {
+      e.preventDefault();
+      contextLost = true;
+    };
+    const onContextRestored = (): void => {
+      contextLost = false;
+      ensureRunning();
+    };
+
     dom.addEventListener('pointerdown', onDown);
     dom.addEventListener('pointermove', onMove);
     dom.addEventListener('pointerup', onUp);
     dom.addEventListener('pointercancel', onUp);
+    dom.addEventListener('lostpointercapture', onUp);
     dom.addEventListener('wheel', onWheel, { passive: false });
+    dom.addEventListener('webglcontextlost', onContextLost);
+    dom.addEventListener('webglcontextrestored', onContextRestored);
 
     // Load modular CT assets asynchronously (cached globally for instant match entry too!)
     void preloadLoadoutAssets(DEFAULT_CT_LOADOUT)
@@ -287,11 +342,12 @@ export function OperatorStage3D({
         st.rig = rig;
         scene.add(rig.root);
         st.poseBones = captureIdlePoseBones(rig);
-        // Apply current toggle props cleanly on mount
+        // Apply LATEST toggle props (never stale mount closure)
+        const latest = propsRef.current;
         for (const slot of OUTFIT_SLOTS) {
-          if (!enabledSlots[slot]) rig.unequipSlot(slot, false);
+          if (!latest.enabledSlots[slot]) rig.unequipSlot(slot, false);
         }
-        for (const [k, v] of Object.entries(subToggles)) {
+        for (const [k, v] of Object.entries(latest.subToggles)) {
           rig.setSubGroupVisible(k, v);
         }
         rig.syncCouplings();
@@ -305,8 +361,10 @@ export function OperatorStage3D({
     let raf = 0;
     let prev = performance.now();
     const tick = (now: number): void => {
+      raf = 0;
+      if (cancelled || contextLost || pausedRef.current || document.hidden) return;
       raf = requestAnimationFrame(tick);
-      const dt = Math.min(0.05, (now - prev) / 1000);
+      const dt = Math.min(0.05, Math.max(0, (now - prev) / 1000));
       prev = now;
 
       if (st.poseBones) {
@@ -335,17 +393,34 @@ export function OperatorStage3D({
       camera.lookAt(0, lookY, 0);
       renderer.render(scene, camera);
     };
-    raf = requestAnimationFrame(tick);
+
+    const ensureRunning = (): void => {
+      if (cancelled || contextLost || pausedRef.current || document.hidden || raf !== 0) return;
+      prev = performance.now();
+      raf = requestAnimationFrame(tick);
+    };
+
+    resumeLoopRef.current = ensureRunning;
+    const onVisibility = (): void => {
+      if (!document.hidden) ensureRunning();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    ensureRunning();
 
     return () => {
       cancelled = true;
-      cancelAnimationFrame(raf);
+      resumeLoopRef.current = null;
+      if (raf !== 0) cancelAnimationFrame(raf);
+      document.removeEventListener('visibilitychange', onVisibility);
       ro.disconnect();
       dom.removeEventListener('pointerdown', onDown);
       dom.removeEventListener('pointermove', onMove);
       dom.removeEventListener('pointerup', onUp);
       dom.removeEventListener('pointercancel', onUp);
+      dom.removeEventListener('lostpointercapture', onUp);
       dom.removeEventListener('wheel', onWheel);
+      dom.removeEventListener('webglcontextlost', onContextLost);
+      dom.removeEventListener('webglcontextrestored', onContextRestored);
       st.rig?.dispose();
       pedGeo.dispose();
       pedMat.dispose();
@@ -353,11 +428,16 @@ export function OperatorStage3D({
       ringMat.dispose();
       envMap.dispose();
       renderer.dispose();
+      renderer.forceContextLoss();
       dom.remove();
       stageRef.current = null;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Wake rAF cleanly whenever modal unpauses
+  useEffect(() => {
+    if (!paused) resumeLoopRef.current?.();
+  }, [paused]);
 
   // Sync camera framing preset smoothly (`full` vs `head` close-up)
   useEffect(() => {
@@ -368,7 +448,7 @@ export function OperatorStage3D({
       st.targetLookY = 1.54;
     } else {
       st.targetDist = 3.22;
-      st.targetLookY = 0.90;
+      st.targetLookY = 0.9;
     }
   }, [focusMode]);
 
@@ -399,9 +479,16 @@ export function OperatorStage3D({
       <div
         ref={hostRef}
         data-testid="operator-stage-3d"
-        className="h-full w-full cursor-grab active:cursor-grabbing"
+        className="h-full w-full cursor-grab touch-none active:cursor-grabbing"
       />
-      {loading && (
+      {webglError && (
+        <div className="absolute inset-0 flex items-center justify-center p-4">
+          <div className="rounded-[6px] border border-[var(--orunk-border)] bg-[rgba(9,12,17,0.88)] px-4 py-3 text-center text-[12px] text-[var(--orunk-muted)]">
+            3D preview unavailable — enable WebGL hardware acceleration to inspect the operator.
+          </div>
+        </div>
+      )}
+      {loading && !webglError && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
           <div className="rounded-[5px] border border-[var(--orunk-border)] bg-[rgba(9,12,17,0.82)] px-4 py-2 font-heading text-[12px] uppercase tracking-[0.16em] text-[var(--orunk-muted)]">
             Loading 3D Operator...

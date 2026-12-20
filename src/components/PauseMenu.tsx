@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { LogOut, Move3d, Play, RotateCcw, Settings2 } from 'lucide-react';
 import type { MatchSettings } from '../game/types';
 import { SettingsPanel } from './Lobby';
@@ -23,6 +23,17 @@ export function PauseMenu({
   layoutPreset?: string;
 }) {
   const [tab, setTab] = useState<'menu' | 'settings'>('menu');
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      if (tab === 'settings') setTab('menu');
+      else onResume();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [tab, onResume]);
 
   return (
     <div className="absolute inset-0 z-30 flex items-center justify-center bg-[rgba(6,8,12,0.78)] p-3 backdrop-blur-md">
@@ -93,7 +104,7 @@ export function PauseMenu({
               <LogOut size={13} /> EXIT TO LOBBY
             </button>
             <div className="pt-1 text-center text-[10px] text-[var(--orunk-muted)]">
-              Skins, optics, sensitivity, FOV, and audio update live. Mode/bot changes restart the match.
+              Skins, optics, sensitivity, FOV, and audio update live. Mode, bot, or starting weapon changes restart the match.
             </div>
           </div>
         ) : (

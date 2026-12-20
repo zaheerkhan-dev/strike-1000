@@ -79,6 +79,14 @@ export function rayAABB(
   return tmin;
 }
 
+export interface RaycastHit {
+  t: number;
+  index: number;
+  surface: SurfaceKind;
+}
+
+const defaultRayHit: RaycastHit = { t: 0, index: -1, surface: 'none' };
+
 /** Nearest world hit along a ray (solids + floor y=0 + ceiling y=CEILING_Y). Writes surface normal into `normalOut`. */
 export function raycastSolids(
   ox: number,
@@ -90,7 +98,8 @@ export function raycastSolids(
   maxDist: number,
   solids: AABB[],
   normalOut: V3,
-): { t: number; index: number; surface: SurfaceKind } {
+  out: RaycastHit = defaultRayHit,
+): RaycastHit {
   let best = maxDist;
   let bestIdx = -1;
   let surface: SurfaceKind = 'none';
@@ -147,7 +156,10 @@ export function raycastSolids(
     normalOut.y = -1;
     normalOut.z = 0;
   }
-  return { t: best, index: bestIdx, surface };
+  out.t = best;
+  out.index = bestIdx;
+  out.surface = surface;
+  return out;
 }
 
 /* ------------------------------------------------------------ hitboxes */

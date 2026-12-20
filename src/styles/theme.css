@@ -1,5 +1,5 @@
-@import "tailwindcss";
 @import url('https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap');
+@import "tailwindcss";
 
 /* Strike 1000 — Flagship Tactical Obsidian Theme (PUBG / CS2 inspired) */
 
@@ -542,6 +542,7 @@ input[type='range']::-moz-range-thumb {
   box-shadow: 0 6px 18px -8px rgba(0, 0, 0, 0.92);
   transition:
     transform 70ms ease,
+    scale 70ms ease,
     background 120ms ease,
     border-color 120ms ease;
   touch-action: none;
@@ -566,7 +567,7 @@ input[type='range']::-moz-range-thumb {
 }
 
 .touch-pad[data-held='true'] {
-  transform: scale(0.94);
+  scale: 0.94;
 }
 
 .touch-pad:disabled {

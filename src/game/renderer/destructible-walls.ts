@@ -207,6 +207,8 @@ export class DestructibleWallSystem {
 
   private debrisMeshes: THREE.InstancedMesh[] = [];
   private debrisPool: RubbleChunk[] = [];
+  private dirtyVariants = new Uint8Array(DEBRIS_VARIANTS);
+  private awakeDebris = 0;
   private debrisCursor = 0;
   private disposed = false;
 
@@ -651,7 +653,7 @@ export class DestructibleWallSystem {
     }
   }
 
-  private activateNeighborSkirts(brokenCell: BreakCell): void {
+  private activateNeighborSkirts(brokenCell: BreakCell, incremental = true): void {
     const bucket = this.faceBuckets.get(brokenCell.solidIdx * 4 + brokenCell.faceDir);
     if (!bucket) return;
     const arr = this.outerIndexAttr.array as Uint32Array;
@@ -689,6 +691,7 @@ export class DestructibleWallSystem {
         this.skirtIndexData.subarray(n.skirtDataOffset, n.skirtDataOffset + n.skirtDataLen),
         dst,
       );
+      if (incremental) this.outerIndexAttr.addUpdateRange(dst, allocLen);
       n.skirtTailStart = dst;
       n.skirtTailLen = allocLen;
       n.skirtActive = true;
@@ -699,15 +702,17 @@ export class DestructibleWallSystem {
   private hideCellGeometry(cell: BreakCell): void {
     const arr = this.outerIndexAttr.array as Uint32Array;
     arr.fill(0, cell.idxStart, cell.idxStart + cell.idxCount);
+    this.outerIndexAttr.addUpdateRange(cell.idxStart, cell.idxCount);
     if (cell.skirtActive && cell.skirtTailStart >= 0) {
       const len = cell.skirtTailLen > 0 ? cell.skirtTailLen : cell.skirtDataLen;
       arr.fill(0, cell.skirtTailStart, cell.skirtTailStart + len);
+      this.outerIndexAttr.addUpdateRange(cell.skirtTailStart, len);
       this.skirtFreeSlots.push({ start: cell.skirtTailStart, len });
       cell.skirtActive = false;
       cell.skirtTailStart = -1;
       cell.skirtTailLen = 0;
     }
-    this.activateNeighborSkirts(cell);
+    this.activateNeighborSkirts(cell, true);
     this.outerIndexAttr.needsUpdate = true;
 
     if (this.onCellBroken) {
@@ -750,8 +755,9 @@ export class DestructibleWallSystem {
     if (any) {
       // Activate 4.4cm beveled stone skirts ONLY on intact neighbors bordering pre-broken cavities!
       for (let i = 0; i < this.cells.length; i++) {
-        if (this.cells[i].broken) this.activateNeighborSkirts(this.cells[i]);
+        if (this.cells[i].broken) this.activateNeighborSkirts(this.cells[i], false);
       }
+      this.outerIndexAttr.clearUpdateRanges();
       this.outerIndexAttr.needsUpdate = true;
     }
   }
@@ -766,6 +772,7 @@ export class DestructibleWallSystem {
       const inst = new THREE.InstancedMesh(fb, this.outerMaterial, DEBRIS_PER_VARIANT);
       inst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
       inst.frustumCulled = false;
+      inst.visible = false;
       for (let s = 0; s < DEBRIS_PER_VARIANT; s++) {
         inst.setMatrixAt(s, ZERO_MAT);
         this.debrisPool.push({
@@ -809,18 +816,60 @@ export class DestructibleWallSystem {
           reject,
         );
       });
-      if (this.disposed) return;
+      const disposeScene = (root: THREE.Object3D): void => {
+        const mats = new Set<THREE.Material>();
+        root.traverse((obj) => {
+          const m = obj as THREE.Mesh;
+          if (!m.isMesh) return;
+          m.geometry?.dispose();
+          const list = Array.isArray(m.material) ? m.material : [m.material];
+          for (const mat of list) if (mat) mats.add(mat);
+        });
+        for (const mat of mats) {
+          const std = mat as THREE.MeshStandardMaterial;
+          std.map?.dispose();
+          std.normalMap?.dispose();
+          std.roughnessMap?.dispose();
+          std.metalnessMap?.dispose();
+          std.aoMap?.dispose();
+          mat.dispose();
+        }
+      };
+
+      if (this.disposed) {
+        disposeScene(gltf.scene);
+        return;
+      }
 
       const meshes: THREE.Mesh[] = [];
       gltf.scene.traverse((obj) => {
         if ((obj as THREE.Mesh).isMesh) meshes.push(obj as THREE.Mesh);
       });
 
+      const keptGeos = new Set<THREE.BufferGeometry>();
       for (let v = 0; v < Math.min(DEBRIS_VARIANTS, meshes.length); v++) {
         const target = this.debrisMeshes[v];
         const oldGeo = target.geometry;
-        target.geometry = meshes[v].geometry.clone();
+        target.geometry = meshes[v].geometry;
+        keptGeos.add(meshes[v].geometry);
         oldGeo.dispose();
+      }
+      // Dispose unused GLB materials/textures & any extra geometries
+      const mats = new Set<THREE.Material>();
+      for (let i = 0; i < meshes.length; i++) {
+        const m = meshes[i];
+        if (!keptGeos.has(m.geometry)) m.geometry.dispose();
+        const list = Array.isArray(m.material) ? m.material : [m.material];
+        for (const mat of list) if (mat) mats.add(mat);
+      }
+      for (const mat of mats) {
+        const std = mat as THREE.MeshStandardMaterial;
+        std.map?.dispose();
+        std.normalMap?.dispose();
+        std.roughnessMap?.dispose();
+        std.metalnessMap?.dispose();
+        std.aoMap?.dispose();
+        mat.dispose();
       }
     } catch {
       // Non-fatal: rocky dodecahedron fallback remains active
@@ -839,8 +888,10 @@ export class DestructibleWallSystem {
       // Tangent orthogonal to face normal
       const tx = cell.nz;
       const tz = -cell.nx;
+      const wasAwake = c.active && !c.sleeping;
       c.active = true;
       c.sleeping = false;
+      if (!wasAwake) this.awakeDebris++;
       c.x = cell.cx + cell.nx * 0.045 + tx * jitterT;
       c.y = Math.max(0.10, cell.cy + jitterY);
       c.z = cell.cz + cell.nz * 0.045 + tz * jitterT;
@@ -860,6 +911,7 @@ export class DestructibleWallSystem {
       c.restY = 0.024 * c.scale;
 
       this.writeChunkMatrix(c);
+      this.debrisMeshes[c.variant].visible = true;
       this.debrisMeshes[c.variant].instanceMatrix.needsUpdate = true;
     }
   }
@@ -1056,9 +1108,11 @@ export class DestructibleWallSystem {
 
   update(dt: number): void {
     const safeDt = Math.min(0.05, Math.max(0, dt));
-    if (safeDt <= 0) return;
+    if (safeDt <= 0 || this.awakeDebris <= 0) return;
 
-    const dirty = [false, false, false, false];
+    this.dirtyVariants.fill(0);
+    const dragLin = Math.pow(0.62, safeDt * 60);
+    const dragAng = Math.pow(0.52, safeDt * 60);
     for (let i = 0; i < this.debrisPool.length; i++) {
       const c = this.debrisPool[i];
       if (!c.active || c.sleeping) continue;
@@ -1107,25 +1161,26 @@ export class DestructibleWallSystem {
         } else {
           c.vy = 0;
         }
-        c.vx *= 0.62;
-        c.vz *= 0.62;
-        c.ax *= 0.52;
-        c.ay *= 0.52;
-        c.az *= 0.52;
+        c.vx *= dragLin;
+        c.vz *= dragLin;
+        c.ax *= dragAng;
+        c.ay *= dragAng;
+        c.az *= dragAng;
 
         if (Math.abs(c.vy) < 0.08 && Math.hypot(c.vx, c.vz) < 0.12) {
           c.vx = c.vy = c.vz = 0;
           c.ax = c.ay = c.az = 0;
           c.sleeping = true;
+          this.awakeDebris = Math.max(0, this.awakeDebris - 1);
         }
       }
 
       this.writeChunkMatrix(c);
-      dirty[c.variant] = true;
+      this.dirtyVariants[c.variant] = 1;
     }
 
     for (let v = 0; v < DEBRIS_VARIANTS; v++) {
-      if (dirty[v]) this.debrisMeshes[v].instanceMatrix.needsUpdate = true;
+      if (this.dirtyVariants[v]) this.debrisMeshes[v].instanceMatrix.needsUpdate = true;
     }
   }
 
@@ -1146,6 +1201,7 @@ export class DestructibleWallSystem {
     }
     this.outerSandstoneMesh.geometry.setDrawRange(0, this.frontIndexEnd);
     this.applyPreBrokenState();
+    this.outerIndexAttr.clearUpdateRanges();
     this.outerIndexAttr.needsUpdate = true;
 
     for (let i = 0; i < this.debrisPool.length; i++) {
@@ -1155,8 +1211,10 @@ export class DestructibleWallSystem {
       this.debrisMeshes[c.variant].setMatrixAt(c.slot, ZERO_MAT);
     }
     for (let v = 0; v < DEBRIS_VARIANTS; v++) {
+      this.debrisMeshes[v].visible = false;
       this.debrisMeshes[v].instanceMatrix.needsUpdate = true;
     }
+    this.awakeDebris = 0;
     this.debrisCursor = 0;
   }
 

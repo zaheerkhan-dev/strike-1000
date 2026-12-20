@@ -44,12 +44,30 @@ type TextureSwapListener = (tex: THREE.Texture) => void;
 
 const swapListeners = new WeakMap<TextureSet, Map<PbrTextureKey, TextureSwapListener[]>>();
 const loadedKeys = new WeakMap<TextureSet, Set<PbrTextureKey>>();
+const disposedSets = new WeakSet<TextureSet>();
+const decodedImageCache = new Map<PbrTextureKey, Promise<HTMLImageElement>>();
+
+function decodeWebpCached(key: PbrTextureKey, dataUrl: string): Promise<HTMLImageElement> {
+  const cached = decodedImageCache.get(key);
+  if (cached) return cached;
+  const p = new Promise<HTMLImageElement>((resolve, reject) => {
+    const img = new Image();
+    img.decoding = 'async';
+    img.onload = () => resolve(img);
+    img.onerror = (err) => {
+      decodedImageCache.delete(key);
+      reject(err);
+    };
+    img.src = dataUrl;
+  });
+  decodedImageCache.set(key, p);
+  return p;
+}
 
 /**
  * Decode an embedded WebP data URL into a **brand-new `THREE.Texture(img)`**
- * and swap it onto every bound material. Mutating a `4×4 CanvasTexture`'s
- * `.image` in place after Frame 1 can fail silently on WebGL2 drivers with
- * immutable `texStorage2D` allocation, leaving walls/floor/ceiling flat solid.
+ * and swap it onto every bound material. Reuses module-cached decoded images
+ * across match restarts and guards against StrictMode/early-unmount leaks.
  */
 function loadWebpFresh(
   set: TextureSet,
@@ -60,31 +78,33 @@ function loadWebpFresh(
   channel = 0,
 ): void {
   if (typeof Image === 'undefined') return;
-  const img = new Image();
-  img.onload = () => {
-    const oldTex = set[key];
-    const fresh = new THREE.Texture(img);
-    fresh.wrapS = THREE.RepeatWrapping;
-    fresh.wrapT = THREE.RepeatWrapping;
-    fresh.repeat.copy(oldTex.repeat);
-    fresh.colorSpace = colorSpace;
-    fresh.anisotropy = Math.max(1, oldTex.anisotropy || anisotropy);
-    fresh.channel = channel;
-    fresh.needsUpdate = true;
+  void decodeWebpCached(key, dataUrl)
+    .then((img) => {
+      if (disposedSets.has(set)) return;
+      const oldTex = set[key];
+      const fresh = new THREE.Texture(img);
+      fresh.wrapS = THREE.RepeatWrapping;
+      fresh.wrapT = THREE.RepeatWrapping;
+      fresh.repeat.copy(oldTex.repeat);
+      fresh.colorSpace = colorSpace;
+      fresh.anisotropy = Math.max(1, oldTex.anisotropy || anisotropy);
+      fresh.channel = channel;
+      fresh.needsUpdate = true;
 
-    set[key] = fresh;
-    loadedKeys.get(set)?.add(key);
+      set[key] = fresh;
+      loadedKeys.get(set)?.add(key);
 
-    const list = swapListeners.get(set)?.get(key);
-    if (list) {
-      for (let i = 0; i < list.length; i++) list[i](fresh);
-    }
-    oldTex.dispose();
-  };
-  img.onerror = (err) => {
-    console.warn(`[textures] failed to decode ${key}`, err);
-  };
-  img.src = dataUrl;
+      const map = swapListeners.get(set);
+      const list = map?.get(key);
+      if (list) {
+        for (let i = 0; i < list.length; i++) list[i](fresh);
+        map?.delete(key);
+      }
+      oldTex.dispose();
+    })
+    .catch((err) => {
+      console.warn(`[textures] failed to decode ${key}`, err);
+    });
 }
 
 /**
@@ -367,6 +387,7 @@ export function applyTextureAnisotropy(t: TextureSet, anisotropy: number): void 
 }
 
 export function disposeTextures(t: TextureSet): void {
+  disposedSets.add(t);
   swapListeners.get(t)?.clear();
   Object.values(t).forEach((tex) => tex.dispose());
 }

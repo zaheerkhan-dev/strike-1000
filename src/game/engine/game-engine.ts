@@ -55,7 +55,7 @@ import type {
   WeaponId,
 } from '../types';
 import { BotController, createBot, type Bot, type BotWorld } from '../ai/bot-controller';
-import { createBody, horizSpeed, stepPlayer, unstuck, type PlayerBody } from '../physics/player-physics';
+import { createBody, horizSpeed, stepPlayer, unstuck, type MoveInput, type PlayerBody } from '../physics/player-physics';
 import {
   applyTextureAnisotropy,
   buildTextures,
@@ -113,6 +113,37 @@ const WALL_PROBE_Y = [0.0, -0.06, -0.14, -0.24];
 /** How far ahead the wall probe looks — past the rifle's 1.3 m reach plus the
  *  viewmodel's lead-in band, so the gun starts lifting before the tip is buried. */
 const WALL_PROBE_RANGE = 2.6;
+
+/** All keyboard codes owned by gameplay — suppressed from browser shortcuts while live. */
+const BOUND_GAME_CODES = new Set([
+  'KeyW',
+  'KeyA',
+  'KeyS',
+  'KeyD',
+  'KeyC',
+  'KeyR',
+  'KeyQ',
+  'KeyV',
+  'KeyG',
+  'Space',
+  'ShiftLeft',
+  'ShiftRight',
+  'AltLeft',
+  'AltRight',
+  'Digit1',
+  'Digit2',
+  'Digit3',
+  'Digit4',
+  'Digit5',
+  'Digit6',
+  'Digit7',
+  'Digit8',
+  'Tab',
+]);
+/** Ignore Chromium pointer-lock transition spikes larger than this in one event. */
+const MAX_MOUSE_DELTA = 350;
+/** Minimum ms between wheel weapon switches so high-res trackpads never double-skip. */
+const WHEEL_DEBOUNCE_MS = 120;
 
 export interface EngineOptions {
   canvas: HTMLCanvasElement;
@@ -236,6 +267,20 @@ export class GameEngine {
   private mouseDx = 0;
   private mouseDy = 0;
   private jumpQueued = false;
+  private pointerLockAt = 0;
+  private lastWheelAt = 0;
+  private moveInputScratch: MoveInput = {
+    wishX: 0,
+    wishZ: 0,
+    wishSpeed: 0,
+    jump: false,
+    crouch: false,
+    walk: false,
+    scoped: false,
+    maxSpeed: 0,
+  };
+  private canTakeGrenade = (kind: GrenadeKind): boolean =>
+    this.grenadeCounts[kind] < GRENADE_MAX_COUNT;
 
   /* touch input — driven by the React overlay, consumed here */
   private touchMode = false;
@@ -303,6 +348,8 @@ export class GameEngine {
   private alpha = 0;
   private running = false;
   private paused = true;
+  private pausedRenderDirty = true;
+  private pausedWarmFrames = 90;
   private disposed = false;
   private ro: ResizeObserver | null = null;
   private time = 0;
@@ -311,6 +358,7 @@ export class GameEngine {
   private scratchDir = { x: 0, y: 0, z: 0 };
   private scratchNormal = { x: 0, y: 0, z: 0 };
   private scratchMuzzle = { x: 0, y: 0, z: 0 };
+  private corpsePosScratch = new THREE.Vector3();
   private zone = { zone: -1 };
 
   /* Performance control plane, frustum culling & zero-GC render scratch */
@@ -497,6 +545,27 @@ export class GameEngine {
     document.addEventListener('pointerlockchange', this.onPointerLockChange);
     this.viewmodel.setWeapon(this.weaponId, this.silenced);
     this.applyAudioSettings();
+    this.warmUp();
+  }
+
+  /** Pre-compile world, volumetric smoke/blast, and viewmodel shaders at boot so
+   *  the first gunshot or grenade detonation never stalls on WebGL shader link. */
+  private warmUp(): void {
+    try {
+      const restoreGrenades = this.grenades.prepareShaderWarmup();
+      this.camera.position.set(
+        this.body.pos.x,
+        this.body.pos.y + this.body.eye,
+        this.body.pos.z,
+      );
+      this.camera.rotation.y = this.baseYaw;
+      this.camera.updateMatrixWorld();
+      this.renderer.compile(this.scene, this.camera);
+      this.renderer.compile(this.viewmodel.scene, this.viewmodel.camera);
+      restoreGrenades();
+    } catch {
+      /* software WebGL or context loss fallback */
+    }
   }
 
   /* ------------------------------------------------------------- setup */
@@ -627,6 +696,8 @@ export class GameEngine {
     this.pendingRescope = 0;
     this.zoomHeld = false;
     this.rmbHeld = false;
+    this.fireHeld = false;
+    this.shotIndex = 0;
     this.boltTimer = 0;
     this.reloadTimer = 0;
     this.fireCooldown = 0;
@@ -654,7 +725,9 @@ export class GameEngine {
     this.bots.setDifficulty(this.settings.difficulty);
 
     const total = Math.max(1, Math.min(MAX_COMBATANTS - 1, this.settings.botCount));
-    const ctCount = Math.ceil(total / 2);
+    // Human player occupies 1 CT slot, so floor(total / 2) CT bots + remaining T bots
+    // keeps teams evenly balanced (4v4 at 7 bots, 3v3 at 5 bots, 1v1 at 1 bot).
+    const ctCount = Math.floor(total / 2);
     const tCount = total - ctCount;
     const ffa = this.settings.mode === 'FFA';
     // Distinct non-overlapping spawn indices (index 0 in CT_SPAWNS is reserved for the player).
@@ -702,12 +775,24 @@ export class GameEngine {
   private setupInput(): void {
     window.addEventListener('keydown', this.onKeyDown);
     window.addEventListener('keyup', this.onKeyUp);
+    window.addEventListener('blur', this.onWindowBlur);
     this.canvas.addEventListener('mousedown', this.onMouseDown);
     window.addEventListener('mouseup', this.onMouseUp);
     window.addEventListener('mousemove', this.onMouseMove);
     this.canvas.addEventListener('wheel', this.onWheel, { passive: false });
     this.canvas.addEventListener('contextmenu', this.onContextMenu);
   }
+
+  private onWindowBlur = (): void => {
+    this.keys.clear();
+    this.fireHeld = false;
+    this.rmbHeld = false;
+    this.zoomHeld = false;
+    this.jumpQueued = false;
+    this.clearTouchState();
+    this.resetLookAccumulator();
+    if (!this.paused && !this.matchOver) this.pause();
+  };
 
   private onContextMenu = (e: Event): void => {
     e.preventDefault();
@@ -723,10 +808,15 @@ export class GameEngine {
       this.pause();
       return;
     }
+    // Prevent browser default shortcuts (Alt menu focus, Space scroll, Ctrl+A/S/D/R/1..8)
+    // whenever gameplay owns keyboard focus, including while waiting to respawn.
+    if (!e.metaKey && (BOUND_GAME_CODES.has(e.code) || e.ctrlKey || e.altKey)) {
+      e.preventDefault();
+    }
     this.keys.add(e.code);
+    if (e.repeat) return;
     if (!this.alive) return;
     if (e.code === 'Space') {
-      e.preventDefault();
       this.jumpQueued = true;
     }
     if (e.code === 'KeyR') this.startReload();
@@ -740,7 +830,6 @@ export class GameEngine {
       else if (n === 7) this.equipGrenade('flash');
       else if (n === 8) this.equipGrenade('smoke');
     }
-    if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'Space'].includes(e.code)) e.preventDefault();
   };
 
   private onKeyUp = (e: KeyboardEvent): void => {
@@ -773,15 +862,19 @@ export class GameEngine {
   };
 
   private onMouseUp = (e: MouseEvent): void => {
-    if (this.paused) return;
+    // Always release held buttons even if the game paused mid-hold so fire/ADS never stick.
     if (e.button === 0) {
       this.fireHeld = false;
-      if (this.activeGrenade && this.grenadePriming && this.grenadePrimeMode === 'over') {
+      if (!this.paused && this.activeGrenade && this.grenadePriming && this.grenadePrimeMode === 'over') {
         this.releaseGrenadeThrow();
       }
     }
     if (e.button === 2) {
       this.rmbHeld = false;
+      if (this.paused) {
+        this.zoomHeld = false;
+        return;
+      }
       if (this.activeGrenade && this.grenadePriming && this.grenadePrimeMode === 'under') {
         this.zoomHeld = false;
         this.releaseGrenadeThrow();
@@ -798,6 +891,14 @@ export class GameEngine {
 
   private onMouseMove = (e: MouseEvent): void => {
     if (this.paused || document.pointerLockElement !== this.canvas) return;
+    // Ignore Chromium pointer-lock entry spikes and absurd single-event warps.
+    if (
+      performance.now() - this.pointerLockAt < 40 ||
+      Math.abs(e.movementX) > MAX_MOUSE_DELTA ||
+      Math.abs(e.movementY) > MAX_MOUSE_DELTA
+    ) {
+      return;
+    }
     this.mouseDx += e.movementX;
     this.mouseDy += e.movementY;
   };
@@ -805,6 +906,10 @@ export class GameEngine {
   private onWheel = (e: WheelEvent): void => {
     if (this.paused) return;
     e.preventDefault();
+    if (Math.abs(e.deltaY) < 4) return;
+    const now = performance.now();
+    if (now - this.lastWheelAt < WHEEL_DEBOUNCE_MS) return;
+    this.lastWheelAt = now;
     const order: WeaponId[] = ([1, 2, 3, 4, 5] as WeaponId[]).filter((id) => this.canUse(id));
     if (order.length <= 1) return;
     const i = Math.max(0, order.indexOf(this.weaponId));
@@ -817,9 +922,14 @@ export class GameEngine {
   };
 
   private onPointerLockChange = (): void => {
+    if (document.pointerLockElement === this.canvas) {
+      this.pointerLockAt = performance.now();
+      this.resetLookAccumulator();
+      return;
+    }
     // Touch play never acquires pointer lock, so losing it is not a pause signal.
     if (this.touchMode) return;
-    if (document.pointerLockElement !== this.canvas && !this.paused && !this.matchOver) {
+    if (!this.paused && !this.matchOver) {
       this.pause();
     }
   };
@@ -1131,7 +1241,11 @@ export class GameEngine {
       if (b.alive) continue;
       const model = this.botModels.get(b.id);
       if (!model) continue;
-      if (!this.hasBlastLos(x, by + 0.3, z, b.pos.x, 0.45, b.pos.z)) continue;
+      const hasRag = model.getCorpseCenter(this.corpsePosScratch);
+      const cx = hasRag ? this.corpsePosScratch.x : b.pos.x;
+      const cy = hasRag ? Math.max(0.35, this.corpsePosScratch.y) : 0.45;
+      const cz = hasRag ? this.corpsePosScratch.z : b.pos.z;
+      if (!this.hasBlastLos(x, by + 0.3, z, cx, cy, cz)) continue;
       model.blastKick(x, by + 0.3, z, HE_BLAST_RADIUS, 8.2);
     }
   }
@@ -2134,6 +2248,12 @@ export class GameEngine {
     this.roundState = 'MATCH_OVER';
     this.roundBanner = '';
     this.paused = true;
+    this.pausedRenderDirty = true;
+    this.keys.clear();
+    this.fireHeld = false;
+    this.rmbHeld = false;
+    this.zoomHeld = false;
+    this.jumpQueued = false;
     this.clearTouchState();
     this.clearPlayerFlash();
     this.sound.setAmbience(false);
@@ -2154,9 +2274,14 @@ export class GameEngine {
     this.roundTime -= dt;
 
     if (this.settings.mode === 'ELIMINATION') {
-      const ctAlive =
-        (this.alive ? 1 : 0) + this.bots.bots.filter((b) => b.alive && b.team === 'CT').length;
-      const tAlive = this.bots.bots.filter((b) => b.alive && b.team === 'T').length;
+      let ctAlive = this.alive ? 1 : 0;
+      let tAlive = 0;
+      for (let i = 0; i < this.bots.bots.length; i++) {
+        const b = this.bots.bots[i];
+        if (!b.alive) continue;
+        if (b.team === 'CT') ctAlive++;
+        else tAlive++;
+      }
       if (ctAlive === 0 || tAlive === 0 || this.roundTime <= 0) {
         if (ctAlive > tAlive) {
           this.scoreCT++;
@@ -2231,6 +2356,8 @@ export class GameEngine {
     b.deathKickZ = 0;
     b.crouch = 0;
     b.crouchWanted = false;
+    b.height = H_STAND;
+    b.eye = EYE_STAND;
     b.mag = WEAPONS[b.weapon].mag;
     b.reserve = WEAPONS[b.weapon].reserve;
     b.reloadT = 0;
@@ -2241,14 +2368,24 @@ export class GameEngine {
     b.hasTarget = false;
     b.targetVisible = false;
     b.targetBot = null;
+    b.lastTargetBot = null;
+    b.lastTargetIsPlayer = false;
     b.lastKnownT = 99;
     b.state = 'PATROL';
     b.stateT = 0;
     b.path.length = 0;
     b.pathIdx = 0;
+    b.goalNode = -1;
+    b.stuckX = s.x;
+    b.stuckZ = s.z;
     b.stuckT = 0;
     b.stuckN = 0;
     b.blindedT = 0;
+    b.hearingCooldown = 0;
+    b.scopeSettleT = 0;
+    b.coverPeekT = 0;
+    b.aimJitterYaw = 0;
+    b.aimJitterPitch = 0;
     b.spawnProtect = spawnProtect;
     /* A bot killed mid-burst used to respawn still "alerted", with a stale fire
        delay and a half-spent burst — so it opened the next round already hunting. */
@@ -2469,13 +2606,15 @@ export class GameEngine {
       const rz = -Math.sin(this.baseYaw);
       const wishX = fx * forward + rx * strafe;
       const wishZ = fz * forward + rz * strafe;
+      // Browser-safe stance bindings: Shift / C for Crouch (never Ctrl, which triggers
+      // browser-reserved Ctrl+W tab-close / Ctrl+D / Ctrl+A while strafing), Alt for Silent Walk.
       const crouch =
         this.touchCrouch ||
-        this.keys.has('ControlLeft') ||
-        this.keys.has('KeyC') ||
-        this.keys.has('ControlRight');
+        this.keys.has('ShiftLeft') ||
+        this.keys.has('ShiftRight') ||
+        this.keys.has('KeyC');
       const walk =
-        this.touchWalk || this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
+        this.touchWalk || this.keys.has('AltLeft') || this.keys.has('AltRight');
       /* Opt-in sprint aid: pegged forward stick, unscoped, standing. */
       let sprint = 1;
       if (
@@ -2489,24 +2628,19 @@ export class GameEngine {
         sprint = SPRINT_AID_MULT;
       }
 
-      stepPlayer(
-        this.body,
-        {
-          wishX,
-          wishZ,
-          wishSpeed: spec.maxSpeed * analog * sprint * stunSlow,
-          jump: this.jumpQueued,
-          crouch,
-          walk,
-          scoped: this.scoped > 0,
-          maxSpeed: spec.maxSpeed,
-        },
-        SOLIDS,
-        dt,
-      );
+      const mi = this.moveInputScratch;
+      mi.wishX = wishX;
+      mi.wishZ = wishZ;
+      mi.wishSpeed = spec.maxSpeed * analog * sprint * stunSlow;
+      mi.jump = this.jumpQueued;
+      mi.crouch = crouch;
+      mi.walk = walk;
+      mi.scoped = this.scoped > 0;
+      mi.maxSpeed = spec.maxSpeed;
+      stepPlayer(this.body, mi, SOLIDS, dt);
       this.jumpQueued = false;
 
-      // Stride-synced player footsteps (silent while walking with Shift or crouching!)
+      // Stride-synced player footsteps (silent while walking with Alt or crouching!)
       const spd = horizSpeed(this.body.vel);
       if (this.body.grounded && !crouch && !walk && spd > 1.3) {
         this.playerStepDist += spd * dt;
@@ -2541,7 +2675,7 @@ export class GameEngine {
       const picked = this.grenades.tryCollectFloorPickup(
         this.body.pos.x,
         this.body.pos.z,
-        (kind) => this.grenadeCounts[kind] < GRENADE_MAX_COUNT,
+        this.canTakeGrenade,
       );
       if (picked) {
         this.grenadeCounts[picked] = Math.min(GRENADE_MAX_COUNT, this.grenadeCounts[picked] + 1);
@@ -2563,6 +2697,8 @@ export class GameEngine {
       let bestUnlock = false;
       for (let i = 0; i < PICKUPS.length; i++) {
         const p = PICKUPS[i];
+        const py = this.staticScene.pickupY(i);
+        if (Math.abs(py - this.body.pos.y) > 1.8) continue;
         const px = this.staticScene.pickupX(i);
         const pz = this.staticScene.pickupZ(i);
         const d = Math.hypot(px - this.body.pos.x, pz - this.body.pos.z);
@@ -2583,10 +2719,13 @@ export class GameEngine {
         this.unlockedWeapons.add(p.weapon);
         st.mag = full.mag;
         st.reserve = full.reserve;
+        if (p.weapon === this.weaponId && this.reloadTimer > 0) {
+          this.reloadTimer = 0;
+          this.viewmodel.cancelReload();
+        }
         this.pickupCooldown = 0.9;
         if (bestUnlock) {
           this.switchWeapon(p.weapon);
-          this.sound.weaponDraw();
         } else {
           this.sound.ammoPickup();
         }
@@ -2755,7 +2894,11 @@ export class GameEngine {
         this.botSphere.radius = 1.55;
         skipDetail = !this.frustum.intersectsSphere(this.botSphere);
       } else {
-        this.botSphere.center.set(bx, 0.45, bz);
+        const hasRag = model.getCorpseCenter(this.corpsePosScratch);
+        const cx = hasRag ? this.corpsePosScratch.x : bx;
+        const cy = hasRag ? Math.max(0.45, this.corpsePosScratch.y) : 0.45;
+        const cz = hasRag ? this.corpsePosScratch.z : bz;
+        this.botSphere.center.set(cx, cy, cz);
         this.botSphere.radius = 2.25;
         skipDetail = !this.frustum.intersectsSphere(this.botSphere);
       }
@@ -2794,6 +2937,7 @@ export class GameEngine {
 
     this.staticScene.update(this.time, dt, this.frustum, px, pz, this.camFwd.x, this.camFwd.z);
     this.grenades.cullPickups(this.frustum, px, pz, Math.min(20, this.perfProfile.brazierMaxDist));
+    this.grenades.syncVisuals();
     this.effects.update(dt);
 
     this.renderer.clear();
@@ -2905,7 +3049,7 @@ export class GameEngine {
   }
 
   private emitScreenFx(): void {
-    this.screenFxListeners.forEach((cb) => cb(this.screenFx));
+    for (const cb of this.screenFxListeners) cb(this.screenFx);
   }
 
   /** Subscribe to 60 fps full-screen stun & smoke FX updates (used by `<FlashOverlay />`). */
@@ -2920,11 +3064,28 @@ export class GameEngine {
   private frame = (now: number): void => {
     if (this.disposed) return;
     this.raf = requestAnimationFrame(this.frame);
-    if (this.lastTime === 0) this.lastTime = now;
+    if (this.lastTime === 0) {
+      this.lastTime = now;
+      this.pausedRenderDirty = false;
+      this.render(0);
+      return;
+    }
     let dt = (now - this.lastTime) / 1000;
     this.lastTime = now;
     if (dt > MAX_DT) dt = MAX_DT;
     if (dt <= 0) return;
+
+    if (this.paused) {
+      if (this.pausedWarmFrames > 0) {
+        this.pausedWarmFrames--;
+        this.pausedRenderDirty = false;
+        this.render(0);
+      } else if (this.pausedRenderDirty) {
+        this.pausedRenderDirty = false;
+        this.render(0);
+      }
+      return;
+    }
 
     this.fpsAccum += dt;
     this.fpsFrames++;
@@ -2935,30 +3096,25 @@ export class GameEngine {
       this.fpsFrames = 0;
     }
 
-    if (!this.paused) {
-      const nextDpr = this.drsGovernor.sample(dt * 1000, dt);
-      if (nextDpr !== null) {
-        this.renderer.setPixelRatio(nextDpr);
-      }
-      this.accumulator += dt;
-      let steps = 0;
-      while (this.accumulator >= FIXED_DT && steps < MAX_STEPS) {
-        this.prevPos.x = this.body.pos.x;
-        this.prevPos.y = this.body.pos.y;
-        this.prevPos.z = this.body.pos.z;
-        this.prevEye = this.body.eye;
-        this.fixedStep(FIXED_DT);
-        this.accumulator -= FIXED_DT;
-        steps++;
-      }
-      if (steps === MAX_STEPS) this.accumulator = 0;
-      this.alpha = this.accumulator / FIXED_DT;
+    const nextDpr = this.drsGovernor.sample(dt * 1000, dt);
+    if (nextDpr !== null) {
+      this.renderer.setPixelRatio(nextDpr);
     }
+    this.accumulator += dt;
+    let steps = 0;
+    while (this.accumulator >= FIXED_DT && steps < MAX_STEPS) {
+      this.prevPos.x = this.body.pos.x;
+      this.prevPos.y = this.body.pos.y;
+      this.prevPos.z = this.body.pos.z;
+      this.prevEye = this.body.eye;
+      this.fixedStep(FIXED_DT);
+      this.accumulator -= FIXED_DT;
+      steps++;
+    }
+    if (steps === MAX_STEPS) this.accumulator = 0;
+    this.alpha = this.accumulator / FIXED_DT;
 
-    /* A paused frame must not age the world: `render` also ticks the physics
-       props (rifles, rubble, sparks), which used to keep sliding behind the
-       pause menu and resume into a scene that had moved without you. */
-    this.render(this.paused ? 0 : dt);
+    this.render(dt);
   };
 
   /* --------------------------------------------------------------- api */
@@ -2967,6 +3123,8 @@ export class GameEngine {
     if (this.running) return;
     this.running = true;
     this.paused = true;
+    this.pausedRenderDirty = true;
+    this.pausedWarmFrames = 90;
     this.lastTime = 0;
     this.raf = requestAnimationFrame(this.frame);
   }
@@ -2974,7 +3132,12 @@ export class GameEngine {
   pause(): void {
     if (this.paused) return;
     this.paused = true;
+    this.pausedRenderDirty = true;
     this.keys.clear();
+    this.fireHeld = false;
+    this.rmbHeld = false;
+    this.zoomHeld = false;
+    this.jumpQueued = false;
     this.clearTouchState();
     this.resetLookAccumulator();
     this.sound.setAmbience(false);
@@ -3019,6 +3182,10 @@ export class GameEngine {
   private resetMatchState(): void {
     this.matchOver = false;
     this.winner = '';
+    this.matchTime = 0;
+    this.world.noiseT = 0;
+    this.keys.clear();
+    this.pausedRenderDirty = true;
     this.scoreCT = 0;
     this.scoreT = 0;
     this.round = 1;
@@ -3078,6 +3245,7 @@ export class GameEngine {
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.viewmodel.resize(w / h);
+    this.pausedRenderDirty = true;
   };
 
   /** Mobile browsers report stale dimensions at the moment of rotation. */
@@ -3120,6 +3288,8 @@ export class GameEngine {
       /* A rebuild restarts the match cleanly, clearing all stale HUD/combat state. */
       this.resetMatchState();
     }
+    this.pausedWarmFrames = Math.max(this.pausedWarmFrames, 4);
+    this.pausedRenderDirty = true;
     this.resize();
   }
 
@@ -3504,6 +3674,7 @@ export class GameEngine {
     document.removeEventListener('pointerlockchange', this.onPointerLockChange);
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('keyup', this.onKeyUp);
+    window.removeEventListener('blur', this.onWindowBlur);
     this.canvas.removeEventListener('mousedown', this.onMouseDown);
     window.removeEventListener('mouseup', this.onMouseUp);
     window.removeEventListener('mousemove', this.onMouseMove);
@@ -3526,6 +3697,7 @@ export class GameEngine {
     disposeTextures(this.textures);
     this.sound.dispose();
     this.renderer.dispose();
+    this.renderer.forceContextLoss();
     this.scene.clear();
     void CEILING_Y;
   }

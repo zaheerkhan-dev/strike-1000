@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Eye, EyeOff, Grid3x3, RotateCcw, X } from 'lucide-react';
 import {
   ALL_ACTIONS,
@@ -44,6 +44,17 @@ export function TouchLayoutEditor({
   const drag = useRef<DragState | null>(null);
   const [draft, setDraft] = useState<TouchLayout>(() => cloneLayout(initial));
   const [selected, setSelected] = useState<DragTarget | null>(null);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopPropagation();
+      onCancel();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onCancel]);
 
   const frameRect = (): DOMRect | null =>
     frameRef.current ? frameRef.current.getBoundingClientRect() : null;

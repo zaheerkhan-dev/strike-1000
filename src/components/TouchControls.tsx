@@ -76,6 +76,7 @@ function Pad({ def, active = false, dim = false, onDown, onUp, onTap, onDrag }: 
   return (
     <button
       type="button"
+      disabled={dim}
       aria-label={meta.label}
       data-held={held}
       data-active={active}
@@ -88,7 +89,7 @@ function Pad({ def, active = false, dim = false, onDown, onUp, onTap, onDrag }: 
         width: size,
         height: size,
         opacity: def.opacity,
-        pointerEvents: 'auto',
+        pointerEvents: dim ? 'none' : 'auto',
         touchAction: 'none',
       }}
       onPointerDown={(e) => {
@@ -156,12 +157,14 @@ function Pad({ def, active = false, dim = false, onDown, onUp, onTap, onDrag }: 
 function WeaponStrip({
   def,
   engine,
-  current,
+  weapon,
+  activeWeapon,
   allWeapons,
 }: {
   def: TouchButtonDef;
   engine: GameEngine;
-  current: WeaponId | null;
+  weapon: WeaponId;
+  activeWeapon: WeaponId | null;
   allWeapons: boolean;
 }) {
   const tapStart = useRef({ id: -1, x: 0, y: 0 });
@@ -176,13 +179,14 @@ function WeaponStrip({
       }}
     >
       {WEAPON_IDS.map((id) => {
-        const usable = allWeapons || current === id;
+        // Keep the player's equipped weapon tappable even while holding a grenade in Single-Weapon mode.
+        const usable = allWeapons || weapon === id;
         return (
           <button
             key={id}
             type="button"
             disabled={!usable}
-            data-active={current === id}
+            data-active={activeWeapon === id}
             aria-label={WEAPONS[id].name}
             className="touch-slot select-none"
             onPointerDown={(e) => {
@@ -511,6 +515,7 @@ export function TouchControls({
         onPointerMove={onLookMove}
         onPointerUp={onLookUp}
         onPointerCancel={onLookUp}
+        onLostPointerCapture={onLookUp}
       />
 
       {/* -------------------------------------------------------- joystick */}
@@ -531,6 +536,7 @@ export function TouchControls({
             onPointerMove={onStickMove}
             onPointerUp={onStickUp}
             onPointerCancel={onStickUp}
+            onLostPointerCapture={onStickUp}
           />
           {/* home ghost — shows where the thumb zone lives without stealing it */}
           <div
@@ -583,6 +589,7 @@ export function TouchControls({
           onPointerMove={onStickMove}
           onPointerUp={onStickUp}
           onPointerCancel={onStickUp}
+          onLostPointerCapture={onStickUp}
         >
           <div className="joystick-base">
             <div className="joystick-ring" />
@@ -602,7 +609,8 @@ export function TouchControls({
               key={def.id}
               def={def}
               engine={engine}
-              current={ts.activeGrenade ? null : ts.weapon}
+              weapon={ts.weapon}
+              activeWeapon={ts.activeGrenade ? null : ts.weapon}
               allWeapons={settings.allWeapons}
             />
           );

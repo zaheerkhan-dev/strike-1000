@@ -193,6 +193,7 @@ export class PickupSystem {
       this.count,
     );
     this.procedural.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.procedural.frustumCulled = false;
 
     this.glowGeo = new THREE.PlaneGeometry(0.9, 0.9);
     this.glowMat = new THREE.MeshBasicMaterial({
@@ -205,6 +206,7 @@ export class PickupSystem {
     });
     this.glow = new THREE.InstancedMesh(this.glowGeo, this.glowMat, this.count);
     this.glow.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.glow.frustumCulled = false;
     this.glow.renderOrder = 1;
 
     this.group.add(this.procedural);
@@ -248,6 +250,11 @@ export class PickupSystem {
   /** Live X of pad `i` — pads move once they have been shot. */
   x(i: number): number {
     return this.bodies[i]?.x ?? this.pickups[i].x;
+  }
+
+  /** Live Y of pad `i` — prevents grabbing rifles blasted high overhead. */
+  y(i: number): number {
+    return this.bodies[i]?.y ?? REST_Y;
   }
 
   /** Live Z of pad `i`. */
@@ -579,9 +586,9 @@ export class PickupSystem {
     /* ---- wall contact: three sample points, shallowest axis push-out ---- */
     for (let s = -1; s <= 1; s++) {
       const off = s * HALF_LEN;
-      const px = b.x + b.rot[6] * off;
+      let px = b.x + b.rot[6] * off;
       const py = b.y + b.rot[7] * off;
-      const pz = b.z + b.rot[8] * off;
+      let pz = b.z + b.rot[8] * off;
 
       for (let k = 0; k < this.solids.length; k++) {
         const box = this.solids[k];
@@ -623,6 +630,9 @@ export class PickupSystem {
             b.ay += armX * 1.5;
           }
         }
+        // Refresh sample coords after push-out so multi-wall corners never over-push!
+        px = b.x + b.rot[6] * off;
+        pz = b.z + b.rot[8] * off;
       }
     }
 
@@ -698,10 +708,15 @@ export class PickupSystem {
     if (indices.length === 0) return;
 
     void loadWeaponPickupGeometry(weaponId).then((asset) => {
-      if (this.disposed || !asset) return;
+      if (this.disposed) {
+        asset?.geometry.dispose();
+        return;
+      }
+      if (!asset) return;
       const inst = new THREE.InstancedMesh(asset.geometry, asset.material, indices.length);
       inst.name = `floor-pickup-lod2-${weaponId}`;
       inst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      inst.frustumCulled = false;
       for (let k = 0; k < indices.length; k++) {
         const idx = indices[k];
         this.authored[idx] = { mesh: inst, k };

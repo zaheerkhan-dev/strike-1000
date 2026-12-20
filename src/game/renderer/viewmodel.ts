@@ -232,6 +232,7 @@ export class ViewModel {
   private flash: THREE.Group;
   private flashMat: THREE.MeshBasicMaterial;
   private flashLife = 0;
+  private flashFresh = false;
   private bobT = 0;
   private breathT = 0;
   /* 2nd-order Hooke's Law spring-damper recoil states (displacement + velocity) */
@@ -783,10 +784,11 @@ export class ViewModel {
         if (this.weaponId === id && this.grenadeMode === null) {
           this.current = build;
           this.attachHands(build);
+          // Synthesize custom skin lazily only for the active weapon!
+          rig.applySkin(this.skinId);
         } else {
           rig.group.visible = false;
         }
-        rig.applySkin(this.skinId);
       })
       .catch((err: unknown) => {
         console.warn(`[viewmodel] Weapon ${id} authored asset unavailable, keeping procedural build`, err);
@@ -805,7 +807,8 @@ export class ViewModel {
     (Object.keys(skin.proc) as ProcSlot[]).forEach((slot) => {
       this.mats[slot].color.setHex(skin.proc[slot]);
     });
-    this.authoredRigs.forEach((rig) => rig.applySkin(this.skinId));
+    // Synthesize custom PBR skin lazily for the currently equipped weapon (other rifles apply on equip!)
+    this.authoredRigs.get(this.weaponId)?.applySkin(this.skinId);
   }
 
   /** Toggle optional tactical red-dot optics on authored AK-47 & M4A1 viewmodels live. */
@@ -892,6 +895,11 @@ export class ViewModel {
   /** Equip a tactical grenade in first-person (`he` | `flash` | `smoke`). */
   setGrenade(kind: GrenadeKind): void {
     this.grenadeMode = kind;
+    this.resetActiveMagazine();
+    this.adsBlend = 0;
+    this.vmAdsOff.set(0, 0, 0);
+    this.swayAccX = 0;
+    this.swayAccY = 0;
     this.builds.forEach((b) => {
       b.group.visible = false;
     });
@@ -950,12 +958,17 @@ export class ViewModel {
     });
     this.current = this.builds.get(id) ?? null;
     if (this.current) this.attachHands(this.current);
+    this.authoredRigs.get(id)?.applySkin(this.skinId);
     this.setSilenced(silenced);
     this.drawT = 0;
     this.drawDur = WEAPONS[id].drawTime;
     this.reloadT = 0;
+    this.adsBlend = 0;
+    this.swayAccX = 0;
+    this.swayAccY = 0;
     this.vmAdsOff.set(0, 0, 0);
     this.flashLife = 0;
+    this.flashFresh = false;
     this.flash.visible = false;
     this.recoilZ = 0;
     this.recoilZVel = 0;
@@ -1016,6 +1029,7 @@ export class ViewModel {
       const s = 0.72 + Math.random() * 0.44;
       this.flash.scale.set(s, s, s);
     }
+    this.flashFresh = true;
     this.flash.visible = true;
   }
 
@@ -1112,8 +1126,8 @@ export class ViewModel {
   }
 
   addSway(dx: number, dy: number): void {
-    this.swayAccX += dx * 0.00035;
-    this.swayAccY += dy * 0.00035;
+    this.swayAccX = Math.max(-0.045, Math.min(0.045, this.swayAccX + dx * 0.00035));
+    this.swayAccY = Math.max(-0.045, Math.min(0.045, this.swayAccY + dy * 0.00035));
   }
 
   /** Subtle downward dip impulse when the player lands from a jump. */
@@ -1272,9 +1286,9 @@ export class ViewModel {
             rig.magazineRestPos.z + fwd,
           );
           mag.rotation.set(
-            rig.magazineRestRot.x + tIn * (isAk ? 0.44 : 0.06),
+            rig.magazineRestRot.x + tIn * (isAk ? 0.48 : 0.08),
             rig.magazineRestRot.y,
-            rig.magazineRestRot.z + tIn * (isAk ? 0.10 : 0.03),
+            rig.magazineRestRot.z + tIn * (isAk ? 0.12 : 0.04),
           );
           magHandX = side * magScale;
           magHandY = -drop * magScale;
@@ -1353,8 +1367,8 @@ export class ViewModel {
       targetAdsY = -(b.base.y + activeSight.y) * this.adsBlend;
       targetAdsZ = (rig.opticVisible ? 0.095 : 0.055) * this.adsBlend;
     }
-    /* Smoothly damp ADS offset so toggling M4 DOT / AK DOT live in ADS never snaps 4 cm in 1 frame */
-    const adsOffEase = dt > 0 ? 1 - Math.exp(-26 * dt) : 1;
+    /* Smoothly damp ADS offset so toggling M4 DOT / AK DOT live in ADS never snaps 4 cm in 1 frame (frozen when dt === 0) */
+    const adsOffEase = dt > 0 ? 1 - Math.exp(-26 * dt) : 0;
     this.vmAdsOff.x += (targetAdsX - this.vmAdsOff.x) * adsOffEase;
     this.vmAdsOff.y += (targetAdsY - this.vmAdsOff.y) * adsOffEase;
     this.vmAdsOff.z += (targetAdsZ - this.vmAdsOff.z) * adsOffEase;
@@ -1373,7 +1387,7 @@ export class ViewModel {
     );
     const swayRoll = Math.max(-0.025, Math.min(0.025, -(this.swayX + this.swayAccX) * 1.4)) * this.adsBlend;
     const rx = this.recoilPitch + reloadPitch - dipAmt * 0.45;
-    const ry = this.recoilYaw + this.swayX * 0.55 * adsRotDamp;
+    const ry = this.recoilYaw + (this.swayX + this.swayAccX) * 0.55 * adsRotDamp;
     const rz = reloadRoll + this.recoilRoll + swayRoll;
 
     /* Sight-anchored recoil pivot in ADS:
@@ -1424,15 +1438,21 @@ export class ViewModel {
       lw.rotation.z = Math.max(-0.35, Math.min(0.35, reloadArc * 0.25));
     }
 
-    /* muzzle flash follows the rotated & recoiling barrel tip (+3 cm forward in ADS for clean sight clarity) */
-    if (this.flashLife > 0) {
-      this.flashLife -= dt;
+    /* muzzle flash follows the rotated & recoiling barrel tip (guaranteed >= 1 rendered frame; frozen when dt === 0) */
+    if (this.flashLife > 0 || this.flashFresh) {
       b.group.updateMatrixWorld(true);
       this.vmTmp.copy(b.tip);
       if (this.adsBlend > 0.35) this.vmTmp.z -= 0.05;
       this.flash.position.copy(this.vmTmp).applyMatrix4(b.group.matrixWorld);
-      this.flash.rotation.z = Math.random() * Math.PI;
-      if (this.flashLife <= 0) this.flash.visible = false;
+      if (dt > 0) {
+        this.flash.rotation.z = Math.random() * Math.PI;
+        if (this.flashFresh) {
+          this.flashFresh = false;
+        } else {
+          this.flashLife -= dt;
+          if (this.flashLife <= 0) this.flash.visible = false;
+        }
+      }
     }
 
     // Only AWP hides the 3D viewmodel when its sniper scope overlay is active.
@@ -1530,7 +1550,7 @@ export class ViewModel {
     );
     this.grenadeRoot.rotation.set(
       cockPitch + throwPitch - this.landDip * 0.5 + this.wallTuck * 0.85,
-      this.swayX * 0.55 - approach * 0.12,
+      (this.swayX + this.swayAccX) * 0.55 - approach * 0.12,
       cockRoll - this.wallTuck * 0.1,
     );
 

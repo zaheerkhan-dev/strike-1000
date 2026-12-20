@@ -131,7 +131,8 @@ export function resolvePerfProfile(mode: string | undefined): PerfProfile {
 /**
  * Hysteresis-protected Dynamic Resolution Scaling (DRS) governor.
  * Steps DPR down cleanly when sustained frame time exceeds 19.2 ms (< 52 fps),
- * and recovers sharpness slowly only after sustained headroom below 13.2 ms (> 75 fps).
+ * and recovers sharpness slowly after sustained >= 58 fps headroom (< 17.2 ms)
+ * so 60 Hz VSync displays recover cleanly after transient spikes without oscillation.
  */
 export class DynamicResolutionGovernor {
   private profile: PerfProfile;
@@ -184,13 +185,13 @@ export class DynamicResolutionGovernor {
         this.cooldown = 1.25;
         return this.currentDpr;
       }
-    } else if (this.emaMs < 13.2 && this.currentDpr < maxCap - 0.01) {
+    } else if (this.emaMs < 17.2 && this.currentDpr < maxCap - 0.01) {
       this.fastStreak++;
       this.slowStreak = 0;
-      if (this.fastStreak >= 90) {
+      if (this.fastStreak >= 150) {
         this.currentDpr = Math.min(maxCap, Math.round((this.currentDpr + 0.06) * 100) / 100);
         this.fastStreak = 0;
-        this.cooldown = 1.6;
+        this.cooldown = 3.0;
         return this.currentDpr;
       }
     } else {

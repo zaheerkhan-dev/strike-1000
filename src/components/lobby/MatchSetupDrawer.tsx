@@ -67,7 +67,7 @@ export function MatchSetupDrawer({
             type="button"
             onClick={onClose}
             aria-label="Close match setup"
-            className="flex h-8 w-8 items-center justify-center rounded-[4px] border border-[var(--orunk-border)] bg-[rgba(255,255,255,0.04)] text-[#cbd5e1] transition-colors hover:border-[rgba(255,255,255,0.28)] hover:text-white"
+            className="flex h-9 w-9 items-center justify-center rounded-[4px] border border-[var(--orunk-border)] bg-[rgba(255,255,255,0.04)] text-[#cbd5e1] transition-colors hover:border-[rgba(255,255,255,0.28)] hover:text-white sm:h-8 sm:w-8"
           >
             <X size={16} />
           </button>

@@ -41,10 +41,20 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
   }, [showBoard, engine]);
 
   useEffect(() => {
-    const id = window.setInterval(
-      () => setSnap(engine.getSnapshot(showBoardRef.current)),
-      1000 / 12,
-    );
+    let wasPaused = engine.isPaused();
+    let lastPausedSync = performance.now();
+    const id = window.setInterval(() => {
+      if (document.hidden) return;
+      const isPaused = engine.isPaused();
+      if (isPaused) {
+        const now = performance.now();
+        // Sync once on pause entry, then at a quiet 2 Hz cadence so Pause-menu toggles stay live without 12 Hz churn.
+        if (wasPaused && now - lastPausedSync < 500) return;
+        lastPausedSync = now;
+      }
+      wasPaused = isPaused;
+      setSnap(engine.getSnapshot(showBoardRef.current));
+    }, 1000 / 12);
     return () => window.clearInterval(id);
   }, [engine]);
 
@@ -52,6 +62,7 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
     const down = (e: KeyboardEvent): void => {
       if (e.code === 'Tab') {
         e.preventDefault();
+        if (engine.isPaused()) return;
         setShowBoard(true);
       }
     };
@@ -61,13 +72,22 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
         setShowBoard(false);
       }
     };
+    const clearBoard = (): void => setShowBoard(false);
+    const onVisibility = (): void => {
+      if (document.hidden) setShowBoard(false);
+      else setSnap(engine.getSnapshot(showBoardRef.current));
+    };
     window.addEventListener('keydown', down);
     window.addEventListener('keyup', up);
+    window.addEventListener('blur', clearBoard);
+    document.addEventListener('visibilitychange', onVisibility);
     return () => {
       window.removeEventListener('keydown', down);
       window.removeEventListener('keyup', up);
+      window.removeEventListener('blur', clearBoard);
+      document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, []);
+  }, [engine]);
 
   const gap = Math.max(4, Math.min(46, 4 + snap.spread * 620));
   const sniperScoped = snap.weapon === 5 && snap.scoped > 0;
@@ -323,7 +343,9 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
                   ? snap.grenadePrimeMode === 'under'
                     ? 'LOB READY'
                     : 'PIN PULLED'
-                  : 'LMB THROW · RMB LOB'}
+                  : compact
+                    ? 'FIRE THROW · ZOOM LOB'
+                    : 'LMB THROW · RMB LOB'}
               </span>
             ) : (
               !compact && (
@@ -380,19 +402,49 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
     </div>
   );
 
+  const perfPill = snap.perf ? (
+    <div
+      data-testid="perf-telemetry"
+      className="hud-pill flex items-center gap-2 px-2.5 py-1 font-mono-t text-[10px]"
+    >
+      <span
+        style={{
+          color:
+            snap.perf.frameMs < 17.5
+              ? '#3dd68c'
+              : snap.perf.frameMs < 23
+                ? '#f5a623'
+                : '#f05a4a',
+        }}
+      >
+        {snap.perf.fps} FPS
+      </span>
+      <span className="text-[var(--orunk-muted)]">{snap.perf.frameMs.toFixed(1)}ms</span>
+      <span className="text-[#f4f6f8]">{snap.perf.drawCalls} DC</span>
+      <span className="text-[var(--orunk-muted)]">
+        {(snap.perf.triangles / 1000).toFixed(1)}kΔ
+      </span>
+      <span className="text-[var(--orunk-muted)]">{snap.perf.dpr.toFixed(2)}×</span>
+      <span className="text-[var(--orunk-accent)]">{snap.perf.activeLights}L</span>
+    </div>
+  ) : null;
+
   const feedBlock = (
     <>
-      {!compact && !snap.perf && (
-        <div className="hud-pill mb-1 flex items-center gap-2 px-2.5 py-1">
-          <span className="hud-caption text-[8.5px]">FPS</span>
-          <span className="font-mono-t text-[11px] font-semibold text-[#f4f6f8]">
-            {snap.fps}
-          </span>
-          <span className="font-mono-t text-[10px] text-[var(--orunk-muted)]">
-            {snap.frameMs.toFixed(1)}ms
-          </span>
-        </div>
-      )}
+      {!compact &&
+        (perfPill ? (
+          <div className="mb-1">{perfPill}</div>
+        ) : (
+          <div className="hud-pill mb-1 flex items-center gap-2 px-2.5 py-1">
+            <span className="hud-caption text-[8.5px]">FPS</span>
+            <span className="font-mono-t text-[11px] font-semibold text-[#f4f6f8]">
+              {snap.fps}
+            </span>
+            <span className="font-mono-t text-[10px] text-[var(--orunk-muted)]">
+              {snap.frameMs.toFixed(1)}ms
+            </span>
+          </div>
+        ))}
       {snap.killfeed.slice(compact ? -3 : -5).map((k) => (
         <div
           key={k.id}
@@ -691,32 +743,9 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
         {scoreBlock}
       </div>
 
-      {/* perf telemetry */}
-      {snap.perf && (
-        <div
-          data-testid="perf-telemetry"
-          className="hud-pill absolute right-4 top-3 flex items-center gap-2 px-2.5 py-1 font-mono-t text-[10px]"
-        >
-          <span
-            style={{
-              color:
-                snap.perf.frameMs < 17.5
-                  ? '#3dd68c'
-                  : snap.perf.frameMs < 23
-                    ? '#f5a623'
-                    : '#f05a4a',
-            }}
-          >
-            {snap.perf.fps} FPS
-          </span>
-          <span className="text-[var(--orunk-muted)]">{snap.perf.frameMs.toFixed(1)}ms</span>
-          <span className="text-[#f4f6f8]">{snap.perf.drawCalls} DC</span>
-          <span className="text-[var(--orunk-muted)]">
-            {(snap.perf.triangles / 1000).toFixed(1)}kΔ
-          </span>
-          <span className="text-[var(--orunk-muted)]">{snap.perf.dpr.toFixed(2)}×</span>
-          <span className="text-[var(--orunk-accent)]">{snap.perf.activeLights}L</span>
-        </div>
+      {/* mobile perf telemetry (docked cleanly below score bar, never overlaps PAUSE/feed) */}
+      {compact && perfPill && (
+        <div className="absolute left-1/2 top-[56px] -translate-x-1/2">{perfPill}</div>
       )}
 
       {/* round end banner */}
@@ -761,7 +790,7 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
                 <div className="hud-caption text-[var(--orunk-accent)]">
                   {snap.mode} · ROUND {snap.round}/{snap.roundLimit}
                 </div>
-                <span className="font-heading text-xl font-bold tracking-[0.14em] text-[#f8fafc]">
+                <span className="font-heading text-xl font-bold uppercase tracking-[0.14em] text-[#f8fafc]">
                   {MAP_META.name} SCOREBOARD
                 </span>
               </div>
@@ -779,49 +808,51 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
                 )}
               </div>
             </div>
-            <table className="w-full text-left text-[12px]">
-              <thead>
-                <tr className="hud-caption border-b border-[var(--orunk-border)]">
-                  <th className="pb-1.5 font-semibold">Player</th>
-                  <th className="pb-1.5 font-semibold">Side</th>
-                  <th className="pb-1.5 text-right font-semibold">K</th>
-                  <th className="pb-1.5 text-right font-semibold">D</th>
-                  <th className="pb-1.5 text-right font-semibold">A</th>
-                  <th className="pb-1.5 text-right font-semibold">DMG</th>
-                  <th className="pb-1.5 text-right font-semibold">Ping</th>
-                </tr>
-              </thead>
-              <tbody className="font-mono-t">
-                {snap.scoreboard.map((r, i) => (
-                  <tr
-                    key={`${r.name}-${i}`}
-                    className="border-b border-[rgba(255,255,255,0.04)]"
-                    style={{
-                      background: r.isPlayer ? 'rgba(245,166,35,0.12)' : 'transparent',
-                      opacity: r.alive ? 1 : 0.46,
-                    }}
-                  >
-                    <td
-                      className="py-1.5 font-semibold"
-                      style={{ color: r.isPlayer ? 'var(--orunk-accent)' : '#f4f6f8' }}
-                    >
-                      {r.name}
-                    </td>
-                    <td
-                      className="py-1.5 text-[10.5px] font-semibold"
-                      style={{ color: r.team === 'CT' ? '#8fc7f8' : '#f8a596' }}
-                    >
-                      {r.team}
-                    </td>
-                    <td className="py-1.5 text-right font-semibold">{r.kills}</td>
-                    <td className="py-1.5 text-right text-[var(--orunk-muted)]">{r.deaths}</td>
-                    <td className="py-1.5 text-right text-[var(--orunk-muted)]">{r.assists}</td>
-                    <td className="py-1.5 text-right text-[var(--orunk-muted)]">{r.damage}</td>
-                    <td className="py-1.5 text-right text-[var(--orunk-muted)]">{r.ping}ms</td>
+            <div className="no-scrollbar overflow-x-auto">
+              <table className="w-full min-w-[360px] text-left text-[12px]">
+                <thead>
+                  <tr className="hud-caption border-b border-[var(--orunk-border)]">
+                    <th className="pb-1.5 font-semibold">Player</th>
+                    <th className="pb-1.5 font-semibold">Side</th>
+                    <th className="pb-1.5 text-right font-semibold">K</th>
+                    <th className="pb-1.5 text-right font-semibold">D</th>
+                    <th className="pb-1.5 text-right font-semibold">A</th>
+                    <th className="pb-1.5 text-right font-semibold">DMG</th>
+                    <th className="pb-1.5 text-right font-semibold">Ping</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody className="font-mono-t">
+                  {snap.scoreboard.map((r, i) => (
+                    <tr
+                      key={`${r.name}-${i}`}
+                      className="border-b border-[rgba(255,255,255,0.04)]"
+                      style={{
+                        background: r.isPlayer ? 'rgba(245,166,35,0.12)' : 'transparent',
+                        opacity: r.alive ? 1 : 0.46,
+                      }}
+                    >
+                      <td
+                        className="py-1.5 font-semibold"
+                        style={{ color: r.isPlayer ? 'var(--orunk-accent)' : '#f4f6f8' }}
+                      >
+                        {r.name}
+                      </td>
+                      <td
+                        className="py-1.5 text-[10.5px] font-semibold"
+                        style={{ color: r.team === 'CT' ? '#8fc7f8' : '#f8a596' }}
+                      >
+                        {r.team}
+                      </td>
+                      <td className="py-1.5 text-right font-semibold">{r.kills}</td>
+                      <td className="py-1.5 text-right text-[var(--orunk-muted)]">{r.deaths}</td>
+                      <td className="py-1.5 text-right text-[var(--orunk-muted)]">{r.assists}</td>
+                      <td className="py-1.5 text-right text-[var(--orunk-muted)]">{r.damage}</td>
+                      <td className="py-1.5 text-right text-[var(--orunk-muted)]">{r.ping}ms</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
             <div className="mt-3 flex flex-wrap items-center justify-between gap-2 pt-1">
               <span className="hud-caption">
                 {compact ? 'TAP TO CLOSE' : 'TAB TO CLOSE · ESC MENU'}

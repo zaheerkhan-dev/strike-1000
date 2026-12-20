@@ -63,11 +63,41 @@ const trackedGeos = new Set<THREE.BufferGeometry>();
 const trackedMats = new Set<THREE.Material>();
 const trackedTexs = new Set<THREE.Texture>();
 
+let assetEpoch = 0;
+
+function disposeSceneResources(scene: THREE.Object3D): void {
+  const geos = new Set<THREE.BufferGeometry>();
+  const mats = new Set<THREE.Material>();
+  scene.traverse((obj) => {
+    const m = obj as THREE.Mesh;
+    if (!m.isMesh) return;
+    if (m.geometry) geos.add(m.geometry);
+    const list = Array.isArray(m.material) ? m.material : [m.material];
+    for (const mat of list) if (mat) mats.add(mat);
+  });
+  geos.forEach((g) => g.dispose());
+  mats.forEach((mat) => {
+    const std = mat as THREE.MeshStandardMaterial;
+    std.map?.dispose();
+    std.normalMap?.dispose();
+    std.roughnessMap?.dispose();
+    std.metalnessMap?.dispose();
+    std.aoMap?.dispose();
+    std.emissiveMap?.dispose();
+    mat.dispose();
+  });
+}
+
 /* ----------------------------------------------------------- helpers */
 
 async function getLoader() {
   if (!gltfLoaderPromise) {
-    gltfLoaderPromise = import(GLTF_LOADER_URL).then((mod) => new mod.GLTFLoader());
+    gltfLoaderPromise = import(GLTF_LOADER_URL)
+      .then((mod) => new mod.GLTFLoader())
+      .catch((err) => {
+        gltfLoaderPromise = null;
+        throw err;
+      });
   }
   return gltfLoaderPromise;
 }
@@ -80,10 +110,8 @@ async function decodeGzipBase64(b64: string): Promise<ArrayBuffer> {
     throw new Error('DecompressionStream unavailable');
   }
   const ds = new DecompressionStream('gzip');
-  const writer = ds.writable.getWriter();
-  void writer.write(bytes);
-  void writer.close();
-  return new Response(ds.readable).arrayBuffer();
+  const stream = new Blob([bytes]).stream().pipeThrough(ds);
+  return new Response(stream).arrayBuffer();
 }
 
 async function parseGlbFromGzB64(b64: string): Promise<THREE.Group> {
@@ -214,29 +242,39 @@ export function setCharacterAnisotropy(aniso: number): void {
 export function loadBaseOperatorTemplate(): Promise<BaseOperatorTemplate> {
   if (baseCached) return Promise.resolve(baseCached);
   if (!basePromise) {
+    const epoch = assetEpoch;
     basePromise = (async () => {
-      const b64 = await BASE_OPERATOR_LOADER();
-      const scene = await parseGlbFromGzB64(b64);
-      calibrateSlotMaterials(scene, true);
-      scene.updateMatrixWorld(true);
+      try {
+        const b64 = await BASE_OPERATOR_LOADER();
+        const scene = await parseGlbFromGzB64(b64);
+        if (epoch !== assetEpoch) {
+          disposeSceneResources(scene);
+          throw new Error('BaseOperator load aborted after dispose');
+        }
+        calibrateSlotMaterials(scene, true);
+        scene.updateMatrixWorld(true);
 
-      const skel = findFirstSkeleton(scene);
-      if (!skel || skel.bones.length !== 19) {
-        throw new Error(`Expected 19-bone OperatorRig on BaseOperator, got ${skel?.bones.length ?? 0}`);
+        const skel = findFirstSkeleton(scene);
+        if (!skel || skel.bones.length !== 19) {
+          throw new Error(`Expected 19-bone OperatorRig on BaseOperator, got ${skel?.bones.length ?? 0}`);
+        }
+
+        const hips = skel.bones.find((b) => b.name === 'Hips');
+        const hipsPos = new THREE.Vector3(0, 0.9, 0);
+        if (hips) hips.getWorldPosition(hipsPos);
+
+        const tpl: BaseOperatorTemplate = {
+          scene,
+          hipsHeight: hipsPos.y || 0.9,
+          jointNames: skel.bones.map((b) => b.name),
+          boneInverses: skel.boneInverses.map((m) => m.clone()),
+        };
+        baseCached = tpl;
+        return tpl;
+      } catch (err) {
+        if (epoch === assetEpoch) basePromise = null;
+        throw err;
       }
-
-      const hips = skel.bones.find((b) => b.name === 'Hips');
-      const hipsPos = new THREE.Vector3(0, 0.9, 0);
-      if (hips) hips.getWorldPosition(hipsPos);
-
-      const tpl: BaseOperatorTemplate = {
-        scene,
-        hipsHeight: hipsPos.y || 0.9,
-        jointNames: skel.bones.map((b) => b.name),
-        boneInverses: skel.boneInverses.map((m) => m.clone()),
-      };
-      baseCached = tpl;
-      return tpl;
     })();
   }
   return basePromise;
@@ -249,65 +287,75 @@ export function loadOutfitItemTemplate(itemId: string): Promise<SlotAssetTemplat
 
   let p = slotPromises.get(itemId);
   if (!p) {
+    const epoch = assetEpoch;
     p = (async () => {
-      const def = getOutfitItem(itemId);
-      if (!def) throw new Error(`Unknown outfit item: ${itemId}`);
+      try {
+        const def = getOutfitItem(itemId);
+        if (!def) throw new Error(`Unknown outfit item: ${itemId}`);
 
-      const [base, b64] = await Promise.all([loadBaseOperatorTemplate(), def.loadGlbGzB64()]);
-      const scene = await parseGlbFromGzB64(b64);
-      calibrateSlotMaterials(scene, false);
-      scene.updateMatrixWorld(true);
+        const [base, b64] = await Promise.all([loadBaseOperatorTemplate(), def.loadGlbGzB64()]);
+        const scene = await parseGlbFromGzB64(b64);
+        if (epoch !== assetEpoch) {
+          disposeSceneResources(scene);
+          throw new Error(`Slot "${itemId}" load aborted after dispose`);
+        }
+        calibrateSlotMaterials(scene, false);
+        scene.updateMatrixWorld(true);
 
-      const baseIndexByName = new Map<string, number>();
-      base.jointNames.forEach((name, idx) => baseIndexByName.set(name, idx));
+        const baseIndexByName = new Map<string, number>();
+        base.jointNames.forEach((name, idx) => baseIndexByName.set(name, idx));
 
-      const groups = new Map<string, SlotMeshSpec[]>();
-      for (const groupName of def.meshGroups) {
-        const node = scene.getObjectByName(groupName);
-        if (!node) continue;
-        const specs: SlotMeshSpec[] = [];
-        node.traverse((obj) => {
-          const sm = obj as THREE.SkinnedMesh;
-          if (!sm.isSkinnedMesh || !sm.skeleton) return;
-          const sk = sm.skeleton;
-          const boneRemap: number[] = [];
-          let isIdentityOrder = sk.bones.length === base.jointNames.length;
+        const groups = new Map<string, SlotMeshSpec[]>();
+        for (const groupName of def.meshGroups) {
+          const node = scene.getObjectByName(groupName);
+          if (!node) continue;
+          const specs: SlotMeshSpec[] = [];
+          node.traverse((obj) => {
+            const sm = obj as THREE.SkinnedMesh;
+            if (!sm.isSkinnedMesh || !sm.skeleton) return;
+            const sk = sm.skeleton;
+            const boneRemap: number[] = [];
+            let isIdentityOrder = sk.bones.length === base.jointNames.length;
 
-          for (let i = 0; i < sk.bones.length; i++) {
-            const masterIdx = baseIndexByName.get(sk.bones[i].name);
-            if (masterIdx === undefined) {
-              throw new Error(`Slot "${itemId}" joint "${sk.bones[i].name}" missing from BaseOperator`);
-            }
-            boneRemap.push(masterIdx);
-            if (masterIdx !== i) isIdentityOrder = false;
+            for (let i = 0; i < sk.bones.length; i++) {
+              const masterIdx = baseIndexByName.get(sk.bones[i].name);
+              if (masterIdx === undefined) {
+                throw new Error(`Slot "${itemId}" joint "${sk.bones[i].name}" missing from BaseOperator`);
+              }
+              boneRemap.push(masterIdx);
+              if (masterIdx !== i) isIdentityOrder = false;
 
-            const se = sk.boneInverses[i].elements;
-            const be = base.boneInverses[masterIdx].elements;
-            for (let k = 0; k < 16; k++) {
-              if (Math.abs(se[k] - be[k]) > 1e-3) {
-                throw new Error(
-                  `Incompatible bind pose on slot "${itemId}" bone "${sk.bones[i].name}" (delta=${Math.abs(se[k] - be[k]).toFixed(5)})`,
-                );
+              const se = sk.boneInverses[i].elements;
+              const be = base.boneInverses[masterIdx].elements;
+              for (let k = 0; k < 16; k++) {
+                if (Math.abs(se[k] - be[k]) > 1e-3) {
+                  throw new Error(
+                    `Incompatible bind pose on slot "${itemId}" bone "${sk.bones[i].name}" (delta=${Math.abs(se[k] - be[k]).toFixed(5)})`,
+                  );
+                }
               }
             }
-          }
 
-          specs.push({
-            groupName,
-            templateMesh: sm,
-            boneRemap,
-            isIdentityOrder,
-            bindMatrix: sm.bindMatrix.clone(),
+            specs.push({
+              groupName,
+              templateMesh: sm,
+              boneRemap,
+              isIdentityOrder,
+              bindMatrix: sm.bindMatrix.clone(),
+            });
           });
-        });
-        if (specs.length > 0) {
-          groups.set(groupName, specs);
+          if (specs.length > 0) {
+            groups.set(groupName, specs);
+          }
         }
-      }
 
-      const tpl: SlotAssetTemplate = { itemId, def, groups };
-      slotCached.set(itemId, tpl);
-      return tpl;
+        const tpl: SlotAssetTemplate = { itemId, def, groups };
+        slotCached.set(itemId, tpl);
+        return tpl;
+      } catch (err) {
+        if (epoch === assetEpoch) slotPromises.delete(itemId);
+        throw err;
+      }
     })();
     slotPromises.set(itemId, p);
   }
@@ -337,6 +385,7 @@ export async function preloadLoadoutAssets(loadout: CharacterLoadout): Promise<L
 
 /** Dispose all cached character geometries, materials, and textures on match teardown. */
 export function disposeCharacterAssets(): void {
+  assetEpoch++;
   trackedGeos.forEach((g) => g.dispose());
   trackedGeos.clear();
   trackedMats.forEach((m) => m.dispose());

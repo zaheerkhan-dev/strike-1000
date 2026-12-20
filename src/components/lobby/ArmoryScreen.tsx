@@ -44,9 +44,11 @@ function StatBar({ label, value, pct }: { label: string; value: string; pct: num
 export function ArmoryScreen({
   settings,
   onChange,
+  paused = false,
 }: {
   settings: MatchSettings;
   onChange: (s: MatchSettings) => void;
+  paused?: boolean;
 }) {
   const [inspectId, setInspectId] = useState<WeaponId>(settings.startWeapon);
   const [previewSilenced, setPreviewSilenced] = useState(false);
@@ -76,21 +78,21 @@ export function ArmoryScreen({
   return (
     <main
       data-testid="armory-screen"
-      className="stage-shell relative grid min-h-0 flex-1 grid-cols-1 overflow-hidden lg:grid-cols-[1fr_360px]"
+      className="stage-shell no-scrollbar relative grid min-h-0 flex-1 grid-cols-1 overflow-y-auto sm:grid-cols-[1fr_290px] sm:overflow-hidden lg:grid-cols-[1fr_360px]"
     >
       {/* Left/Center: Full 3D Interactive Weapon Stage + Bottom 5-Weapon Selector Rail */}
-      <div className="relative flex min-h-[280px] flex-col">
+      <div className="relative flex min-h-[240px] flex-col sm:min-h-0">
         {/* Top-Left Weapon Title Overlay */}
-        <div className="pointer-events-none absolute left-5 top-4 z-10">
+        <div className="pointer-events-none absolute left-4 top-3 z-10 sm:left-5 sm:top-4">
           <div className="font-heading text-[11px] font-semibold uppercase tracking-[0.18em] text-[var(--orunk-accent)]">
             {WEAPON_ROLES[inspectId]}
           </div>
-          <h1 className="font-heading text-[32px] font-bold uppercase leading-none tracking-[0.06em] text-[#f8fafc] sm:text-[38px]">
+          <h1 className="font-heading text-[28px] font-bold uppercase leading-none tracking-[0.06em] text-[#f8fafc] sm:text-[38px]">
             {w.name}
           </h1>
           <div className="mt-1.5 flex items-center gap-2 text-[11px] text-[var(--orunk-muted)]">
             <MoveHorizontal size={12} />
-            <span>Drag to rotate · Scroll to zoom</span>
+            <span>Drag to rotate · Scroll / Pinch to zoom</span>
             {!isAuthored && (
               <span className="rounded-[3px] border border-[rgba(255,255,255,0.12)] bg-[rgba(255,255,255,0.05)] px-1.5 py-0.5 text-[10px] text-[#cbd5e1]">
                 High-detail model coming soon
@@ -106,12 +108,13 @@ export function ArmoryScreen({
             skinId={settings.skin}
             opticVisible={opticOn}
             silenced={inspectId === 2 && previewSilenced}
+            paused={paused}
           />
         </div>
 
         {/* Bottom 5-Weapon Selector Rail */}
-        <div className="relative z-10 border-t border-[var(--orunk-border)] bg-[rgba(8,10,14,0.78)] px-4 py-3 backdrop-blur-md">
-          <div className="mx-auto grid max-w-[720px] grid-cols-5 gap-2">
+        <div className="relative z-10 border-t border-[var(--orunk-border)] bg-[rgba(8,10,14,0.78)] px-2.5 py-2.5 backdrop-blur-md sm:px-4 sm:py-3">
+          <div className="mx-auto grid max-w-[720px] grid-cols-5 gap-1 sm:gap-2">
             {WEAPON_ORDER.map((id) => {
               const item = WEAPONS[id];
               const viewing = inspectId === id;
@@ -123,20 +126,20 @@ export function ArmoryScreen({
                   data-testid={`armory-weapon-${id}`}
                   data-active={viewing}
                   onClick={() => setInspectId(id)}
-                  className="skin-card relative flex-col gap-1 px-3 py-2"
+                  className="skin-card relative flex-col gap-0.5 px-1.5 py-1.5 sm:gap-1 sm:px-3 sm:py-2"
                 >
                   <div className="flex items-center justify-between">
-                    <span className="font-mono-t text-[10px] font-bold text-[var(--orunk-muted)]">
+                    <span className="font-mono-t text-[9.5px] font-bold text-[var(--orunk-muted)] sm:text-[10px]">
                       0{id}
                     </span>
                     {equipped && (
                       <span className="h-2 w-2 rounded-full bg-[var(--orunk-accent)] shadow-[0_0_8px_rgba(245,166,35,0.9)]" />
                     )}
                   </div>
-                  <div className="font-heading text-[15px] font-bold uppercase leading-tight tracking-[0.06em] text-[#f8fafc]">
+                  <div className="font-heading truncate text-[12px] font-bold uppercase leading-tight tracking-[0.05em] text-[#f8fafc] sm:text-[15px] sm:tracking-[0.06em]">
                     {item.short}
                   </div>
-                  <div className="font-mono-t text-[9.5px] text-[var(--orunk-muted)]">
+                  <div className="font-mono-t text-[9px] text-[var(--orunk-muted)] sm:text-[9.5px]">
                     {item.mag}/{item.reserve}
                   </div>
                 </button>
@@ -147,7 +150,7 @@ export function ArmoryScreen({
       </div>
 
       {/* Right Inspector Panel: Stats, 7 Skins, Attachments & Equip CTA */}
-      <aside className="no-scrollbar flex flex-col justify-between gap-4 overflow-y-auto border-t border-[var(--orunk-border)] bg-[rgba(11,14,20,0.92)] p-5 backdrop-blur-md lg:border-l lg:border-t-0">
+      <aside className="no-scrollbar flex flex-col justify-between gap-4 border-t border-[var(--orunk-border)] bg-[rgba(11,14,20,0.92)] p-4 backdrop-blur-md sm:min-h-0 sm:overflow-y-auto sm:border-l sm:border-t-0 sm:p-5">
         <div className="space-y-5">
           {/* Performance Stats */}
           <div className="space-y-2.5">
@@ -174,7 +177,7 @@ export function ArmoryScreen({
                 {SKINS[settings.skin]?.name ?? 'FACTORY'}
               </span>
             </div>
-            <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3 lg:grid-cols-2">
+            <div className="grid grid-cols-2 gap-1.5">
               {SKIN_ORDER.map((id) => {
                 const skin = SKINS[id];
                 const active = settings.skin === id;
@@ -186,9 +189,9 @@ export function ArmoryScreen({
                     data-testid={`armory-skin-${id}`}
                     data-active={active}
                     onClick={() => onChange({ ...settings, skin: id })}
-                    className="skin-card flex-row items-center gap-2.5 px-2.5 py-2"
+                    className="skin-card flex-row items-center gap-1.5 px-2 py-2 lg:gap-2.5 lg:px-2.5"
                   >
-                    <span className="flex h-5 w-8 shrink-0 overflow-hidden rounded-[3px] border border-[rgba(0,0,0,0.45)]">
+                    <span className="flex h-5 w-6 shrink-0 overflow-hidden rounded-[3px] border border-[rgba(0,0,0,0.45)] lg:w-8">
                       <span className="flex-[2]" style={{ backgroundColor: c0 }} />
                       <span className="flex-[1.5]" style={{ backgroundColor: c1 }} />
                       <span className="flex-1" style={{ backgroundColor: c2 }} />

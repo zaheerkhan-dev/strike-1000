@@ -26,6 +26,7 @@ export function SettingsModal({
   onCustomizeControls,
   onSelectPreset,
   layoutPreset,
+  suppressEscape = false,
 }: {
   settings: MatchSettings;
   onChange: (s: MatchSettings) => void;
@@ -33,18 +34,20 @@ export function SettingsModal({
   onCustomizeControls?: () => void;
   onSelectPreset?: (presetId: string) => void;
   layoutPreset?: string;
+  suppressEscape?: boolean;
 }) {
   const [tab, setTab] = useState<ModalTab>('controls');
   const set = <K extends keyof MatchSettings>(k: K, v: MatchSettings[K]): void =>
     onChange({ ...settings, [k]: v });
 
   useEffect(() => {
+    if (suppressEscape) return;
     const onKey = (e: KeyboardEvent): void => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  }, [onClose, suppressEscape]);
 
   const tabs: { id: ModalTab; label: string; icon: React.ReactNode }[] = [
     { id: 'controls', label: 'Controls & Aim', icon: <Crosshair size={14} /> },
@@ -80,15 +83,15 @@ export function SettingsModal({
             type="button"
             onClick={onClose}
             aria-label="Close settings"
-            className="flex h-8 w-8 items-center justify-center rounded-[4px] border border-[var(--orunk-border)] bg-[rgba(255,255,255,0.04)] text-[#cbd5e1] transition-colors hover:border-[rgba(255,255,255,0.28)] hover:text-white"
+            className="flex h-9 w-9 items-center justify-center rounded-[4px] border border-[var(--orunk-border)] bg-[rgba(255,255,255,0.04)] text-[#cbd5e1] transition-colors hover:border-[rgba(255,255,255,0.28)] hover:text-white sm:h-8 sm:w-8"
           >
             <X size={16} />
           </button>
         </div>
 
         {/* Body: Left Rail Tabs + Right Scrollable Content */}
-        <div className="grid min-h-0 flex-1 grid-cols-1 sm:grid-cols-[188px_1fr]">
-          <aside className="flex gap-1 overflow-x-auto border-b border-[var(--orunk-border)] bg-[rgba(0,0,0,0.22)] p-2.5 sm:flex-col sm:border-b-0 sm:border-r">
+        <div className="grid min-h-0 flex-1 grid-cols-1 grid-rows-[auto_minmax(0,1fr)] sm:grid-cols-[188px_1fr] sm:grid-rows-1">
+          <aside className="no-scrollbar flex gap-1 overflow-x-auto border-b border-[var(--orunk-border)] bg-[rgba(0,0,0,0.22)] p-2.5 sm:flex-col sm:border-b-0 sm:border-r">
             {tabs.map((t) => {
               const active = activeTab === t.id;
               return (
@@ -106,7 +109,7 @@ export function SettingsModal({
             })}
           </aside>
 
-          <div className="no-scrollbar overflow-y-auto px-5 py-4">
+          <div className="no-scrollbar min-h-0 overflow-y-auto px-5 py-4">
             {activeTab === 'controls' && (
               <div className="space-y-5">
                 <div className="divide-y divide-[rgba(255,255,255,0.05)]">
@@ -160,7 +163,7 @@ export function SettingsModal({
                   <div className="panel-title mb-2.5">
                     {settings.touchControls ? 'Touch Controls' : 'Keybinds'}
                   </div>
-                  <div className="grid grid-cols-2 gap-x-4 gap-y-2 sm:grid-cols-2">
+                  <div className="grid grid-cols-1 gap-x-4 gap-y-2 sm:grid-cols-2">
                     {binds.map(([key, action]) => (
                       <div key={key} className="flex items-center justify-between gap-2 text-[11.5px]">
                         <span className="text-[var(--orunk-muted)]">{action}</span>

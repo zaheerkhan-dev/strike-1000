@@ -26,21 +26,21 @@ export function LobbyTopBar({
   settingsOpen: boolean;
 }) {
   return (
-    <header className="lobby-topbar relative z-30 flex h-[56px] shrink-0 items-center justify-between px-4 sm:px-7">
+    <header className="lobby-topbar relative z-30 flex h-[56px] shrink-0 items-center justify-between gap-1 px-2.5 sm:gap-2 sm:px-7">
       {/* Left: Crisp Game Title Wordmark */}
       <button
         type="button"
         onClick={() => onSelectScreen('play')}
-        className="group flex items-center gap-2.5 text-left focus:outline-none"
+        className="group flex shrink-0 items-center gap-1.5 text-left focus:outline-none sm:gap-2.5"
       >
         <span className="h-2 w-2 rounded-full bg-[var(--orunk-accent)] shadow-[0_0_12px_rgba(245,166,35,0.9)]" />
-        <span className="font-heading text-[24px] font-bold leading-none tracking-[0.08em] text-[#f8fafc] sm:text-[27px]">
+        <span className="font-heading text-[19px] font-bold leading-none tracking-[0.07em] text-[#f8fafc] sm:text-[27px] sm:tracking-[0.08em]">
           STRIKE<span className="text-[var(--orunk-accent)]">1000</span>
         </span>
       </button>
 
       {/* Center: Primary Multi-Screen Game Navigation */}
-      <nav aria-label="Main navigation" className="flex h-full items-stretch gap-1 sm:gap-2">
+      <nav aria-label="Main navigation" className="flex h-full min-w-0 items-stretch gap-0.5 sm:gap-2">
         {NAV_ITEMS.map((item) => {
           const active = screen === item.id && !settingsOpen;
           return (
@@ -50,9 +50,11 @@ export function LobbyTopBar({
               data-testid={`nav-${item.id}`}
               data-active={active}
               onClick={() => onSelectScreen(item.id)}
-              className="game-nav-tab flex items-center gap-2 px-3 sm:px-5"
+              className="game-nav-tab flex items-center gap-1.5 px-2 text-[12px] tracking-[0.1em] sm:gap-2 sm:px-5 sm:text-[13px] sm:tracking-[0.16em]"
             >
-              <span className={active ? 'text-[var(--orunk-accent)]' : 'opacity-70'}>{item.icon}</span>
+              <span className={`hidden sm:inline-flex ${active ? 'text-[var(--orunk-accent)]' : 'opacity-70'}`}>
+                {item.icon}
+              </span>
               <span>{item.label}</span>
             </button>
           );
@@ -66,7 +68,7 @@ export function LobbyTopBar({
         data-active={settingsOpen}
         onClick={onOpenSettings}
         aria-label="Settings"
-        className="flex min-h-[38px] items-center gap-2 rounded-[5px] border border-[rgba(255,255,255,0.12)] bg-[rgba(12,15,21,0.62)] px-3 py-1.5 font-heading text-[12px] font-semibold uppercase tracking-[0.14em] text-[#e2e8f0] transition-colors hover:border-[rgba(245,166,35,0.55)] hover:bg-[rgba(245,166,35,0.12)] hover:text-white data-[active=true]:border-[var(--orunk-accent)] data-[active=true]:bg-[rgba(245,166,35,0.18)] data-[active=true]:text-[var(--orunk-accent)]"
+        className="flex min-h-[38px] shrink-0 items-center gap-2 rounded-[5px] border border-[rgba(255,255,255,0.12)] bg-[rgba(12,15,21,0.62)] px-2.5 py-1.5 font-heading text-[12px] font-semibold uppercase tracking-[0.14em] text-[#e2e8f0] transition-colors hover:border-[rgba(245,166,35,0.55)] hover:bg-[rgba(245,166,35,0.12)] hover:text-white data-[active=true]:border-[var(--orunk-accent)] data-[active=true]:bg-[rgba(245,166,35,0.18)] data-[active=true]:text-[var(--orunk-accent)] sm:px-3"
       >
         <Settings size={15} />
         <span className="hidden sm:inline">SETTINGS</span>

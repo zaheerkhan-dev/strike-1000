@@ -143,7 +143,8 @@ export function MatchResult({
           </div>
 
           {/* Scoreboard table */}
-          <table className="mt-4 w-full border-collapse text-left">
+          <div className="no-scrollbar mt-4 overflow-x-auto">
+            <table className="w-full min-w-[380px] border-collapse text-left">
             <thead>
               <tr className="hud-caption border-b border-[var(--orunk-border)]">
                 <th className="w-7 pb-1.5 font-semibold">#</th>
@@ -200,6 +201,7 @@ export function MatchResult({
               })}
             </tbody>
           </table>
+          </div>
 
           {me && (
             <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-[5px] border border-[var(--orunk-border)] bg-[rgba(255,255,255,0.03)] px-3 py-2">

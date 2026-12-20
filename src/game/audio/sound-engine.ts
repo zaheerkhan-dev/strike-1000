@@ -14,11 +14,15 @@ export class SoundEngine {
   private tinnitusOsc1: OscillatorNode | null = null;
   private tinnitusOsc2: OscillatorNode | null = null;
   private tinnitusGain: GainNode | null = null;
+  private tinnitusGain2: GainNode | null = null;
   private noise: AudioBuffer | null = null;
   private ambienceGain: GainNode | null = null;
   private ambienceSource: AudioBufferSourceNode | null = null;
   private ambienceLfo: OscillatorNode | null = null;
   private lastShotAtMs = 0;
+  private lastFootAtMs = 0;
+  private lastChipAtMs = 0;
+  private activeVoices = 0;
   private volume = 0.6;
   private muted = false;
   private started = false;
@@ -115,9 +119,14 @@ export class SoundEngine {
     type: BiquadFilterType = 'bandpass',
     rate = 1,
     pan = 0,
+    delay = 0,
   ): void {
     const ctx = this.ctx;
-    if (!ctx || !this.master || !this.noise || gain <= 0.0005) return;
+    if (!ctx || ctx.state !== 'running' || !this.master || !this.noise || gain <= 0.0005) return;
+    // Soft cap for distant/quiet spatial voices, hard cap for all voices to avoid mobile AudioContext underruns
+    const cap = pan !== 0 && gain < 0.2 ? 32 : 46;
+    if (this.activeVoices >= cap) return;
+    this.activeVoices++;
     const src = ctx.createBufferSource();
     src.buffer = this.noise;
     src.loop = true;
@@ -127,13 +136,14 @@ export class SoundEngine {
     filter.frequency.value = Math.max(80, Math.min(14000, freq));
     filter.Q.value = q;
     const g = ctx.createGain();
-    const now = ctx.currentTime;
+    const now = ctx.currentTime + delay;
     g.gain.setValueAtTime(0.0001, now);
     g.gain.exponentialRampToValueAtTime(Math.max(0.0002, gain), now + 0.004);
     g.gain.exponentialRampToValueAtTime(0.0001, now + dur);
     src.connect(filter).connect(g);
     const panner = this.connectOut(g, pan);
     src.onended = () => {
+      this.activeVoices = Math.max(0, this.activeVoices - 1);
       src.disconnect();
       filter.disconnect();
       g.disconnect();
@@ -153,7 +163,10 @@ export class SoundEngine {
     pan = 0,
   ): void {
     const ctx = this.ctx;
-    if (!ctx || !this.master || gain <= 0.0005) return;
+    if (!ctx || ctx.state !== 'running' || !this.master || gain <= 0.0005) return;
+    const cap = pan !== 0 && gain < 0.2 ? 32 : 46;
+    if (this.activeVoices >= cap) return;
+    this.activeVoices++;
     const osc = ctx.createOscillator();
     osc.type = type;
     const g = ctx.createGain();
@@ -166,6 +179,7 @@ export class SoundEngine {
     osc.connect(g);
     const panner = this.connectOut(g, pan);
     osc.onended = () => {
+      this.activeVoices = Math.max(0, this.activeVoices - 1);
       osc.disconnect();
       g.disconnect();
       panner?.disconnect();
@@ -223,27 +237,27 @@ export class SoundEngine {
 
   /** Spatialized gunshot from another combatant (distance rolloff + stereo pan + air dulling). */
   shotAt(weapon: number, silenced: boolean, dist: number, pan: number): void {
-    const nowMs = typeof performance !== 'undefined' ? performance.now() : 0;
-    if (nowMs - this.lastShotAtMs < 24 && dist > 8) return;
-    this.lastShotAtMs = nowMs;
     const maxDist = weapon === 5 ? 48 : silenced ? 22 : 38;
     const gain = this.atten(dist, weapon === 5 ? 11 : 7.5, maxDist) * 0.72;
     if (gain <= 0.015) return;
+    const nowMs = typeof performance !== 'undefined' ? performance.now() : 0;
+    if (nowMs - this.lastShotAtMs < 24 && dist > 8) return;
+    this.lastShotAtMs = nowMs;
     const freqScale = Math.max(0.48, 1 - (dist / maxDist) * 0.45);
     this.shot(weapon, silenced, gain, pan, freqScale);
   }
 
   bolt(): void {
-    this.noiseVoice(0.04, 3200, 3, 0.16, 'bandpass', 1.2);
+    this.noiseVoice(0.04, 3200, 3, 0.16, 'bandpass', 1.2, 0, 0);
     this.tone(420, 180, 0.05, 0.12, 'square', 0.16);
-    this.noiseVoice(0.05, 2400, 3, 0.18, 'bandpass', 1.1);
+    this.noiseVoice(0.05, 2400, 3, 0.18, 'bandpass', 1.1, 0, 0.24);
     this.tone(300, 140, 0.05, 0.14, 'square', 0.3);
   }
 
   reload(): void {
-    this.noiseVoice(0.05, 1800, 2.5, 0.16, 'bandpass', 1);
+    this.noiseVoice(0.05, 1800, 2.5, 0.16, 'bandpass', 1, 0, 0);
     this.tone(220, 120, 0.06, 0.1, 'square', 0.22);
-    this.noiseVoice(0.06, 1200, 2, 0.18, 'bandpass', 0.9);
+    this.noiseVoice(0.06, 1200, 2, 0.18, 'bandpass', 0.9, 0, 0.46);
     this.tone(340, 160, 0.05, 0.12, 'square', 0.5);
   }
 
@@ -313,6 +327,9 @@ export class SoundEngine {
   footstepAt(dist: number, pan: number): void {
     const gain = this.atten(dist, 4.5, 18) * 1.15;
     if (gain <= 0.02) return;
+    const nowMs = typeof performance !== 'undefined' ? performance.now() : 0;
+    if (nowMs - this.lastFootAtMs < 35 && dist > 6) return;
+    this.lastFootAtMs = nowMs;
     this.footstep(gain, pan);
   }
 
@@ -347,6 +364,9 @@ export class SoundEngine {
   stoneChip(dist: number, pan: number): void {
     const gain = this.atten(dist, 6.5, 28) * 0.52;
     if (gain <= 0.015) return;
+    const nowMs = typeof performance !== 'undefined' ? performance.now() : 0;
+    if (nowMs - this.lastChipAtMs < 28 && dist > 5) return;
+    this.lastChipAtMs = nowMs;
     this.noiseVoice(0.055, 2100 + Math.random() * 650, 1.8, 0.14 * gain, 'bandpass', 1.1, pan);
     this.tone(310 + Math.random() * 80, 140, 0.045, 0.08 * gain, 'triangle', 0, pan);
   }
@@ -370,7 +390,7 @@ export class SoundEngine {
     this.noiseVoice(0.14, 2400, 1.6, 0.18 * gain, 'bandpass', 1.15, pan);
     // Delayed falling stone rubble hits on the arena floor
     this.tone(190, 95, 0.08, 0.11 * gain, 'triangle', 0.28, pan);
-    this.noiseVoice(0.08, 1250, 1.5, 0.12 * gain, 'bandpass', 0.95, pan);
+    this.noiseVoice(0.08, 1250, 1.5, 0.12 * gain, 'bandpass', 0.95, pan, 0.28);
     this.tone(240, 130, 0.065, 0.08 * gain, 'triangle', 0.40, pan);
     this.tone(165, 90, 0.06, 0.055 * gain, 'triangle', 0.52, pan);
   }
@@ -449,7 +469,7 @@ export class SoundEngine {
     this.noiseVoice(0.85, 360, 0.55, 0.55 * gain, 'lowpass', 0.72, pan);
     this.noiseVoice(1.25, 190, 0.45, 0.36 * gain, 'lowpass', 0.55, pan);
     // Shrapnel & stone grit rain ~0.28-0.65 s after blast
-    this.noiseVoice(0.28, 3200, 1.3, 0.15 * gain, 'bandpass', 1.15, pan);
+    this.noiseVoice(0.28, 3200, 1.3, 0.15 * gain, 'bandpass', 1.15, pan, 0.26);
     this.tone(240, 110, 0.09, 0.1 * gain, 'triangle', 0.28, pan);
     this.tone(310, 145, 0.08, 0.08 * gain, 'triangle', 0.44, pan);
   }
@@ -477,13 +497,18 @@ export class SoundEngine {
     this.deafCutoffNow = minCut;
 
     const ctx = this.ctx;
-    if (!ctx || !this.master || !this.deafFilter) return;
+    if (!ctx || ctx.state !== 'running' || !this.master || !this.deafFilter) return;
 
     const now = ctx.currentTime;
     const df = this.deafFilter.frequency;
-    df.cancelScheduledValues(now);
+    if (typeof df.cancelAndHoldAtTime === 'function') {
+      df.cancelAndHoldAtTime(now);
+    } else {
+      df.cancelScheduledValues(now);
+      df.setValueAtTime(Math.max(200, df.value), now);
+    }
     const startCut = Math.max(200, Math.min(df.value, minCut));
-    df.setValueAtTime(startCut, now);
+    df.exponentialRampToValueAtTime(startCut, now + 0.015);
     // Hold muffled peak briefly, then organically open hearing back up
     const hold = dur * 0.28;
     df.setValueAtTime(startCut, now + hold);
@@ -517,6 +542,18 @@ export class SoundEngine {
 
     osc1.connect(tGain);
     osc2.connect(g2).connect(tGain);
+    osc1.onended = () => {
+      osc1.disconnect();
+      osc2.disconnect();
+      g2.disconnect();
+      tGain.disconnect();
+      if (this.tinnitusOsc1 === osc1) {
+        this.tinnitusOsc1 = null;
+        this.tinnitusOsc2 = null;
+        this.tinnitusGain = null;
+        this.tinnitusGain2 = null;
+      }
+    };
     osc1.start(now);
     osc2.start(now);
     osc1.stop(now + dur + 0.05);
@@ -525,6 +562,7 @@ export class SoundEngine {
     this.tinnitusOsc1 = osc1;
     this.tinnitusOsc2 = osc2;
     this.tinnitusGain = tGain;
+    this.tinnitusGain2 = g2;
   }
 
   /** Restore wide-open hearing immediately (on death, respawn, round reset). */
@@ -533,9 +571,19 @@ export class SoundEngine {
     this.stopTinnitusNodes();
     if (this.ctx && this.deafFilter) {
       const now = this.ctx.currentTime;
-      this.deafFilter.frequency.cancelScheduledValues(now);
-      this.deafFilter.frequency.value = 22000;
-      this.deafFilter.frequency.setValueAtTime(22000, now);
+      const df = this.deafFilter.frequency;
+      if (typeof df.cancelAndHoldAtTime === 'function') {
+        df.cancelAndHoldAtTime(now);
+      } else {
+        df.cancelScheduledValues(now);
+        df.setValueAtTime(Math.max(200, df.value), now);
+      }
+      if (this.ctx.state === 'running') {
+        df.exponentialRampToValueAtTime(22000, now + 0.02);
+      } else {
+        df.value = 22000;
+        df.setValueAtTime(22000, now);
+      }
     }
   }
 
@@ -546,22 +594,37 @@ export class SoundEngine {
   }
 
   private stopTinnitusNodes(): void {
-    try {
-      this.tinnitusOsc1?.stop();
-    } catch {
-      /* already stopped */
-    }
-    try {
-      this.tinnitusOsc2?.stop();
-    } catch {
-      /* already stopped */
-    }
-    this.tinnitusOsc1?.disconnect();
-    this.tinnitusOsc2?.disconnect();
-    this.tinnitusGain?.disconnect();
+    const osc1 = this.tinnitusOsc1;
+    const osc2 = this.tinnitusOsc2;
+    const tGain = this.tinnitusGain;
+    const g2 = this.tinnitusGain2;
     this.tinnitusOsc1 = null;
     this.tinnitusOsc2 = null;
     this.tinnitusGain = null;
+    this.tinnitusGain2 = null;
+    if (!osc1 && !osc2 && !tGain && !g2) return;
+
+    const ctx = this.ctx;
+    if (ctx && ctx.state === 'running' && tGain && osc1) {
+      const now = ctx.currentTime;
+      if (typeof tGain.gain.cancelAndHoldAtTime === 'function') {
+        tGain.gain.cancelAndHoldAtTime(now);
+      } else {
+        tGain.gain.cancelScheduledValues(now);
+        tGain.gain.setValueAtTime(Math.max(0.0001, tGain.gain.value), now);
+      }
+      tGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.015);
+      try { osc1.stop(now + 0.02); } catch { /* already stopped */ }
+      try { osc2?.stop(now + 0.02); } catch { /* already stopped */ }
+      return;
+    }
+
+    try { osc1?.stop(); } catch { /* already stopped */ }
+    try { osc2?.stop(); } catch { /* already stopped */ }
+    osc1?.disconnect();
+    osc2?.disconnect();
+    g2?.disconnect();
+    tGain?.disconnect();
   }
 
   /** Initial ignition pop + sustained pressurized vent hiss of an M18 Smoke canister. */

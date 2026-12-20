@@ -111,6 +111,7 @@ export class EffectsPool {
     this.tracers = new THREE.LineSegments(this.tracerGeo, tracerMat);
     this.tracers.frustumCulled = false;
     this.tracers.renderOrder = 4;
+    this.tracers.visible = false;
     this.group.add(this.tracers);
 
     /* -------------------------------------------------------- sparks */
@@ -135,6 +136,7 @@ export class EffectsPool {
     this.sparkPoints = new THREE.Points(this.sparkGeo, sparkMat);
     this.sparkPoints.frustumCulled = false;
     this.sparkPoints.renderOrder = 5;
+    this.sparkPoints.visible = false;
     this.group.add(this.sparkPoints);
 
     /* -------------------------------------------------------- decals */
@@ -160,6 +162,7 @@ export class EffectsPool {
     const zero = new THREE.Matrix4().makeScale(0, 0, 0);
     for (let i = 0; i < MAX_DECALS; i++) this.decalMesh.setMatrixAt(i, zero);
     this.decalMesh.instanceMatrix.needsUpdate = true;
+    this.decalMesh.visible = false;
     this.group.add(this.decalMesh);
 
     /* ------------------------------------------------------- casings */
@@ -184,6 +187,7 @@ export class EffectsPool {
       this.shellMesh.setMatrixAt(i, zero);
     }
     this.shellMesh.instanceMatrix.needsUpdate = true;
+    this.shellMesh.visible = false;
     this.group.add(this.shellMesh);
   }
 
@@ -213,6 +217,7 @@ export class EffectsPool {
     this.tracerBase[i * 3 + 2] = scratchColor.b;
     this.tracerGeo.attributes.position.needsUpdate = true;
     this.tracerGeo.attributes.color.needsUpdate = true;
+    this.tracers.visible = true;
   }
 
   /**
@@ -244,6 +249,7 @@ export class EffectsPool {
     s.ry = Math.random() * 6.283;
     s.rz = Math.random() * 6.283;
     s.life = SHELL_LIFE;
+    this.shellMesh.visible = true;
   }
 
   spawnImpact(
@@ -302,6 +308,7 @@ export class EffectsPool {
       }
     }
     this.sparkGeo.attributes.color.needsUpdate = true;
+    this.sparkPoints.visible = true;
   }
 
   spawnDecal(x: number, y: number, z: number, nx: number, ny: number, nz: number): void {
@@ -320,6 +327,7 @@ export class EffectsPool {
     this.decalCoords[i3 + 1] = this.decalPos.y;
     this.decalCoords[i3 + 2] = this.decalPos.z;
     this.decalActive[i] = 1;
+    this.decalMesh.visible = true;
   }
 
   /** Hide bullet decals inside a world-space box (called when sandstone cells break away). */
@@ -350,121 +358,146 @@ export class EffectsPool {
 
   /* ----------------------------------------------------------- update */
   update(dt: number): void {
+    const safeDt = Math.min(0.05, Math.max(0, dt));
+    if (safeDt <= 0) return;
+
     /* tracers */
-    let tracerDirty = false;
-    for (let i = 0; i < MAX_TRACERS; i++) {
-      if (this.tracerLife[i] <= 0) continue;
-      this.tracerLife[i] -= dt;
-      const t = Math.max(0, this.tracerLife[i] / TRACER_LIFE);
-      const p = i * 6;
-      const r = this.tracerBase[i * 3] * t;
-      const g = this.tracerBase[i * 3 + 1] * t;
-      const b = this.tracerBase[i * 3 + 2] * t;
-      this.tracerCol[p + 3] = r;
-      this.tracerCol[p + 4] = g;
-      this.tracerCol[p + 5] = b;
-      this.tracerCol[p] = r * 0.2;
-      this.tracerCol[p + 1] = g * 0.2;
-      this.tracerCol[p + 2] = b * 0.2;
-      tracerDirty = true;
+    if (this.tracers.visible) {
+      let tracerDirty = false;
+      let anyTracer = false;
+      for (let i = 0; i < MAX_TRACERS; i++) {
+        if (this.tracerLife[i] <= 0) continue;
+        this.tracerLife[i] -= safeDt;
+        const t = Math.max(0, this.tracerLife[i] / TRACER_LIFE);
+        if (t > 0) anyTracer = true;
+        const p = i * 6;
+        const r = this.tracerBase[i * 3] * t;
+        const g = this.tracerBase[i * 3 + 1] * t;
+        const b = this.tracerBase[i * 3 + 2] * t;
+        this.tracerCol[p + 3] = r;
+        this.tracerCol[p + 4] = g;
+        this.tracerCol[p + 5] = b;
+        this.tracerCol[p] = r * 0.2;
+        this.tracerCol[p + 1] = g * 0.2;
+        this.tracerCol[p + 2] = b * 0.2;
+        tracerDirty = true;
+      }
+      if (tracerDirty) this.tracerGeo.attributes.color.needsUpdate = true;
+      if (!anyTracer) this.tracers.visible = false;
     }
-    if (tracerDirty) this.tracerGeo.attributes.color.needsUpdate = true;
 
     /* sparks */
-    let sparkDirty = false;
-    const sparkStep = dt * 60;
-    const decayR = Math.pow(0.985, sparkStep);
-    const decayB = Math.pow(0.96, sparkStep);
-    for (let i = 0; i < MAX_SPARKS; i++) {
-      const s = this.sparks[i];
-      if (s.life <= 0) continue;
-      s.life -= dt;
-      s.vy -= 9.5 * dt;
-      s.x += s.vx * dt;
-      s.y += s.vy * dt;
-      s.z += s.vz * dt;
-      if (s.y < 0.02) {
-        s.y = 0.02;
-        s.vy *= -0.32;
-        s.vx *= 0.6;
-        s.vz *= 0.6;
+    const step60 = safeDt * 60;
+    if (this.sparkPoints.visible) {
+      let sparkDirty = false;
+      let anySpark = false;
+      const decayR = Math.pow(0.985, step60);
+      const decayB = Math.pow(0.96, step60);
+      const sparkGroundDrag = Math.pow(0.6, step60);
+      for (let i = 0; i < MAX_SPARKS; i++) {
+        const s = this.sparks[i];
+        if (s.life <= 0) continue;
+        s.life -= safeDt;
+        s.vy -= 9.5 * safeDt;
+        s.x += s.vx * safeDt;
+        s.y += s.vy * safeDt;
+        s.z += s.vz * safeDt;
+        if (s.y < 0.02) {
+          s.y = 0.02;
+          s.vy *= -0.32;
+          s.vx *= sparkGroundDrag;
+          s.vz *= sparkGroundDrag;
+        }
+        const i3 = i * 3;
+        if (s.life <= 0) {
+          this.sparkPos[i3 + 1] = -999;
+          this.sparkCol[i3] = 0;
+          this.sparkCol[i3 + 1] = 0;
+          this.sparkCol[i3 + 2] = 0;
+        } else {
+          anySpark = true;
+          const f = s.life / s.max;
+          this.sparkPos[i3] = s.x;
+          this.sparkPos[i3 + 1] = s.y;
+          this.sparkPos[i3 + 2] = s.z;
+          this.sparkCol[i3] *= decayR;
+          this.sparkCol[i3 + 1] *= Math.pow(0.97 + f * 0.02, step60);
+          this.sparkCol[i3 + 2] *= decayB;
+        }
+        sparkDirty = true;
       }
-      const i3 = i * 3;
-      if (s.life <= 0) {
-        this.sparkPos[i3 + 1] = -999;
-        this.sparkCol[i3] = 0;
-        this.sparkCol[i3 + 1] = 0;
-        this.sparkCol[i3 + 2] = 0;
-      } else {
-        const f = s.life / s.max;
-        this.sparkPos[i3] = s.x;
-        this.sparkPos[i3 + 1] = s.y;
-        this.sparkPos[i3 + 2] = s.z;
-        this.sparkCol[i3] *= decayR;
-        this.sparkCol[i3 + 1] *= Math.pow(0.97 + f * 0.02, sparkStep);
-        this.sparkCol[i3 + 2] *= decayB;
+      if (sparkDirty) {
+        this.sparkGeo.attributes.position.needsUpdate = true;
+        this.sparkGeo.attributes.color.needsUpdate = true;
       }
-      sparkDirty = true;
-    }
-    if (sparkDirty) {
-      this.sparkGeo.attributes.position.needsUpdate = true;
-      this.sparkGeo.attributes.color.needsUpdate = true;
+      if (!anySpark) this.sparkPoints.visible = false;
     }
 
-    /* casings — same integrator as the sparks, with spin and a floor bounce */
-    let shellDirty = false;
-    for (let i = 0; i < MAX_SHELLS; i++) {
-      const s = this.shells[i];
-      if (s.life <= 0) continue;
-      s.life -= dt;
-      s.vy -= 11.5 * dt;
-      s.x += s.vx * dt;
-      s.y += s.vy * dt;
-      s.z += s.vz * dt;
-      s.rx += s.ax * dt;
-      s.ry += s.ay * dt;
-      s.rz += s.az * dt;
-      if (s.y < 0.018) {
-        s.y = 0.018;
-        s.vy *= -0.33;
-        s.vx *= 0.55;
-        s.vz *= 0.55;
-        s.ax *= 0.45;
-        s.ay *= 0.45;
-        s.az *= 0.45;
+    /* casings — same integrator as the sparks, with spin and frame-rate-independent floor bounce */
+    if (this.shellMesh.visible) {
+      let shellDirty = false;
+      let anyShell = false;
+      const shellLinDrag = Math.pow(0.55, step60);
+      const shellAngDrag = Math.pow(0.45, step60);
+      for (let i = 0; i < MAX_SHELLS; i++) {
+        const s = this.shells[i];
+        if (s.life <= 0) continue;
+        s.life -= safeDt;
+        s.vy -= 11.5 * safeDt;
+        s.x += s.vx * safeDt;
+        s.y += s.vy * safeDt;
+        s.z += s.vz * safeDt;
+        s.rx += s.ax * safeDt;
+        s.ry += s.ay * safeDt;
+        s.rz += s.az * safeDt;
+        if (s.y < 0.018) {
+          s.y = 0.018;
+          s.vy *= -0.33;
+          s.vx *= shellLinDrag;
+          s.vz *= shellLinDrag;
+          s.ax *= shellAngDrag;
+          s.ay *= shellAngDrag;
+          s.az *= shellAngDrag;
+        }
+        if (s.life <= 0) {
+          scratchMatrix.makeScale(0, 0, 0);
+        } else {
+          anyShell = true;
+          scratchEuler.set(s.rx, s.ry, s.rz);
+          scratchQuat.setFromEuler(scratchEuler);
+          scratchPos.set(s.x, s.y, s.z);
+          scratchMatrix.compose(scratchPos, scratchQuat, UNIT_SCALE);
+        }
+        this.shellMesh.setMatrixAt(i, scratchMatrix);
+        shellDirty = true;
       }
-      if (s.life <= 0) {
-        scratchMatrix.makeScale(0, 0, 0);
-      } else {
-        scratchEuler.set(s.rx, s.ry, s.rz);
-        scratchQuat.setFromEuler(scratchEuler);
-        scratchPos.set(s.x, s.y, s.z);
-        scratchMatrix.compose(scratchPos, scratchQuat, UNIT_SCALE);
-      }
-      this.shellMesh.setMatrixAt(i, scratchMatrix);
-      shellDirty = true;
+      if (shellDirty) this.shellMesh.instanceMatrix.needsUpdate = true;
+      if (!anyShell) this.shellMesh.visible = false;
     }
-    if (shellDirty) this.shellMesh.instanceMatrix.needsUpdate = true;
   }
 
   reset(): void {
     this.tracerLife.fill(0);
     this.tracerCol.fill(0);
     this.tracerGeo.attributes.color.needsUpdate = true;
+    this.tracers.visible = false;
     for (let i = 0; i < MAX_SPARKS; i++) {
       this.sparks[i].life = 0;
       this.sparkPos[i * 3 + 1] = -999;
     }
     this.sparkGeo.attributes.position.needsUpdate = true;
+    this.sparkPoints.visible = false;
     const zero = scratchMatrix.makeScale(0, 0, 0);
     for (let i = 0; i < MAX_DECALS; i++) this.decalMesh.setMatrixAt(i, zero);
     this.decalActive.fill(0);
     this.decalMesh.instanceMatrix.needsUpdate = true;
+    this.decalMesh.visible = false;
     for (let i = 0; i < MAX_SHELLS; i++) {
       this.shells[i].life = 0;
       this.shellMesh.setMatrixAt(i, zero);
     }
     this.shellMesh.instanceMatrix.needsUpdate = true;
+    this.shellMesh.visible = false;
     void this.textures;
   }
 

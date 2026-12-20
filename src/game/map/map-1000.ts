@@ -511,8 +511,8 @@ export const BEAM_LINES = {
 /* ------------------------------------------------------------------- meta */
 
 export const MAP_META = {
-  name: '$1000$',
-  designation: 'fy_$1000$',
+  name: 'Sandstone Vault',
+  designation: 'Sandstone Vault',
   sheet: 'BP-02',
   width: alcoveBackOuter * 2, // 39.8
   depth: bayBackOuter * 2, // 41.8
