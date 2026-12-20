@@ -1,0 +1,453 @@
+/**
+ * Shared Lobby & PauseMenu settings primitives + reusable `SettingsPanel`.
+ *
+ * Clean, zero-noise controls (`Row`, `Segmented`, `Stepper`, `Slider`) shared
+ * between the Lobby Settings modal, Match Setup drawer, and in-match `PauseMenu`.
+ */
+import { useState } from 'react';
+import {
+  ChevronLeft,
+  ChevronRight,
+  Crosshair,
+  Gamepad2,
+  Sliders,
+  Smartphone,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
+import { MAX_COMBATANTS } from '../../game/constants';
+import type { BotDifficulty, MatchMode, MatchSettings, WeaponId } from '../../game/types';
+import { WEAPONS } from '../../game/weapons/weapon-specs';
+import { SKINS, SKIN_ORDER, type SkinDef } from '../../game/renderer/skins';
+import { MobileSettings } from '../MobileSettings';
+
+export function SettingRow({
+  label,
+  hint,
+  children,
+}: {
+  label: string;
+  hint?: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="flex items-center justify-between gap-3 py-2.5">
+      <div className="min-w-0">
+        <div className="font-heading text-[12.5px] font-semibold uppercase tracking-[0.09em] text-[#f4f6f8]">
+          {label}
+        </div>
+        {hint && <div className="mt-0.5 text-[11px] leading-tight text-[var(--orunk-muted)]">{hint}</div>}
+      </div>
+      <div className="shrink-0">{children}</div>
+    </div>
+  );
+}
+
+export function Segmented<T extends string | number>({
+  options,
+  value,
+  onChange,
+}: {
+  options: { label: string; value: T }[];
+  value: T;
+  onChange: (v: T) => void;
+}) {
+  return (
+    <div className="flex overflow-hidden rounded-[4px] border border-[var(--orunk-border-strong)] bg-[rgba(0,0,0,0.34)]">
+      {options.map((o) => (
+        <button
+          key={String(o.value)}
+          type="button"
+          data-active={o.value === value}
+          onClick={() => onChange(o.value)}
+          className="tactical-btn min-h-[30px] rounded-none border-0 border-r border-[rgba(255,255,255,0.06)] px-2.5 py-1.5 text-[10.5px] last:border-r-0"
+        >
+          {o.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+export function Stepper({
+  value,
+  min,
+  max,
+  step = 1,
+  onChange,
+  suffix,
+}: {
+  value: number;
+  min: number;
+  max: number;
+  step?: number;
+  onChange: (v: number) => void;
+  suffix?: string;
+}) {
+  return (
+    <div className="flex items-center overflow-hidden rounded-[4px] border border-[var(--orunk-border-strong)] bg-[rgba(0,0,0,0.34)]">
+      <button
+        type="button"
+        className="tactical-btn min-h-[30px] rounded-none border-0 px-2.5 py-1.5"
+        onClick={() => onChange(Math.max(min, value - step))}
+        aria-label="decrease"
+      >
+        <ChevronLeft size={13} />
+      </button>
+      <span className="font-mono-t min-w-[50px] px-1 text-center text-[11.5px] font-semibold text-[#f4f6f8]">
+        {value}
+        {suffix ?? ''}
+      </span>
+      <button
+        type="button"
+        className="tactical-btn min-h-[30px] rounded-none border-0 px-2.5 py-1.5"
+        onClick={() => onChange(Math.min(max, value + step))}
+        aria-label="increase"
+      >
+        <ChevronRight size={13} />
+      </button>
+    </div>
+  );
+}
+
+export function Slider({
+  value,
+  min,
+  max,
+  step,
+  onChange,
+  format,
+}: {
+  value: number;
+  min: number;
+  max: number;
+  step: number;
+  onChange: (v: number) => void;
+  format: (v: number) => string;
+}) {
+  const pct = ((value - min) / Math.max(1e-6, max - min)) * 100;
+  return (
+    <div className="flex items-center gap-2.5">
+      <input
+        type="range"
+        min={min}
+        max={max}
+        step={step}
+        value={value}
+        onChange={(e) => onChange(Number(e.target.value))}
+        className="w-[120px]"
+        style={{
+          background: `linear-gradient(90deg, var(--orunk-accent) ${pct}%, rgba(255,255,255,0.14) ${pct}%)`,
+        }}
+      />
+      <span className="font-mono-t w-11 text-right text-[11px] font-semibold text-[var(--orunk-accent)]">
+        {format(value)}
+      </span>
+    </div>
+  );
+}
+
+export function skinTriPalette(skin: SkinDef): [string, string, string] {
+  if (skin.zones) {
+    const toCss = (c: readonly [number, number, number]): string => `rgb(${c[0]},${c[1]},${c[2]})`;
+    return [toCss(skin.zones[0]), toCss(skin.zones[1]), toCss(skin.zones[2])];
+  }
+  const hex = (n: number): string => `#${n.toString(16).padStart(6, '0')}`;
+  return [hex(skin.proc.metal), hex(skin.proc.wood), hex(skin.proc.steel)];
+}
+
+/** Approximate horizontal FOV on a 16:9 display from Three.js vertical FOV. */
+export function horizFov16x9(vDeg: number): number {
+  const vRad = (vDeg * Math.PI) / 180;
+  const hRad = 2 * Math.atan(Math.tan(vRad / 2) * (16 / 9));
+  return Math.round((hRad * 180) / Math.PI);
+}
+
+export const DESKTOP_BINDS: readonly [string, string][] = [
+  ['WASD', 'Move'],
+  ['CTRL / C', 'Crouch'],
+  ['SPACE', 'Jump'],
+  ['SHIFT', 'Walk'],
+  ['LMB / RMB', 'Fire / ADS'],
+  ['1–5', 'Weapons'],
+  ['6–8 / G', 'Grenades'],
+  ['R', 'Reload'],
+  ['V', 'Suppressor'],
+  ['TAB / ESC', 'Scoreboard / Menu'],
+];
+
+export const TOUCH_BINDS: readonly [string, string][] = [
+  ['STICK', 'Move'],
+  ['DRAG', 'Aim'],
+  ['FIRE', 'Shoot'],
+  ['ZOOM', 'ADS / Scope'],
+  ['CROUCH', 'Duck'],
+  ['JUMP', 'Hop'],
+  ['RELOAD', 'Reload'],
+  ['LAST', 'Swap'],
+];
+
+/* ------------------------------------------- PauseMenu-compatible panel */
+
+type PauseSettingsTab = 'match' | 'controls' | 'system' | 'mobile';
+
+/**
+ * Compact tabbed settings panel used inside the in-match `PauseMenu`.
+ * Preserves live in-match weapon finish, optic, aim, graphics, audio & touch controls.
+ */
+export function SettingsPanel({
+  settings,
+  onChange,
+  onCustomizeControls,
+  onSelectPreset,
+  layoutPreset,
+}: {
+  settings: MatchSettings;
+  onChange: (s: MatchSettings) => void;
+  onCustomizeControls?: () => void;
+  onSelectPreset?: (presetId: string) => void;
+  layoutPreset?: string;
+}) {
+  const [tab, setTab] = useState<PauseSettingsTab>('controls');
+  const set = <K extends keyof MatchSettings>(k: K, v: MatchSettings[K]): void =>
+    onChange({ ...settings, [k]: v });
+
+  const tabs: { id: PauseSettingsTab; label: string; icon: React.ReactNode }[] = [
+    { id: 'controls', label: 'Aim & FOV', icon: <Crosshair size={12} /> },
+    { id: 'system', label: 'Video & Audio', icon: <Sliders size={12} /> },
+    { id: 'match', label: 'Match & Gear', icon: <Gamepad2 size={12} /> },
+    ...(settings.touchControls
+      ? [{ id: 'mobile' as PauseSettingsTab, label: 'Touch', icon: <Smartphone size={12} /> }]
+      : []),
+  ];
+
+  const activeTab: PauseSettingsTab = tab === 'mobile' && !settings.touchControls ? 'controls' : tab;
+
+  return (
+    <div>
+      <div className="mb-2 flex items-center gap-1 border-b border-[var(--orunk-border)]">
+        {tabs.map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            data-active={activeTab === t.id}
+            onClick={() => setTab(t.id)}
+            className="lobby-tab flex items-center gap-1.5"
+          >
+            {t.icon}
+            {t.label}
+          </button>
+        ))}
+      </div>
+
+      {activeTab === 'controls' && (
+        <div className="divide-y divide-[rgba(255,255,255,0.05)]">
+          <SettingRow label="Mouse Sensitivity">
+            <Slider
+              value={settings.sensitivity}
+              min={0.4}
+              max={6}
+              step={0.1}
+              onChange={(v) => set('sensitivity', v)}
+              format={(v) => v.toFixed(1)}
+            />
+          </SettingRow>
+          <SettingRow label="ADS / Scope Ratio" hint="Sensitivity multiplier while zoomed">
+            <Slider
+              value={settings.zoomSensRatio}
+              min={0.4}
+              max={1.6}
+              step={0.05}
+              onChange={(v) => set('zoomSensRatio', v)}
+              format={(v) => v.toFixed(2)}
+            />
+          </SettingRow>
+          <SettingRow
+            label="Field of View"
+            hint={`Vertical ${Math.round(settings.baseFov)}° (~${horizFov16x9(settings.baseFov)}° wide on 16:9)`}
+          >
+            <Slider
+              value={settings.baseFov}
+              min={75}
+              max={105}
+              step={1}
+              onChange={(v) => set('baseFov', v)}
+              format={(v) => `${Math.round(v)}°`}
+            />
+          </SettingRow>
+          <SettingRow label="Touch Controls" hint="On-screen joystick & mobile action pads">
+            <Segmented<'on' | 'off'>
+              value={settings.touchControls ? 'on' : 'off'}
+              onChange={(v) => set('touchControls', v === 'on')}
+              options={[
+                { label: 'ON', value: 'on' },
+                { label: 'OFF', value: 'off' },
+              ]}
+            />
+          </SettingRow>
+        </div>
+      )}
+
+      {activeTab === 'system' && (
+        <div className="divide-y divide-[rgba(255,255,255,0.05)]">
+          <SettingRow label="Graphics Quality" hint="Lights, texture sharpness & particle range">
+            <Segmented<'ultra' | 'high' | 'balanced' | 'turbo'>
+              value={settings.graphics}
+              onChange={(v) => set('graphics', v)}
+              options={[
+                { label: 'ULTRA', value: 'ultra' },
+                { label: 'HIGH', value: 'high' },
+                { label: 'BAL', value: 'balanced' },
+                { label: 'TURBO', value: 'turbo' },
+              ]}
+            />
+          </SettingRow>
+          <SettingRow label="Dynamic Resolution" hint="Auto-scales sharpness to hold 60+ FPS">
+            <Segmented<'on' | 'off'>
+              value={(settings.dynamicRes ?? true) ? 'on' : 'off'}
+              onChange={(v) => set('dynamicRes', v === 'on')}
+              options={[
+                { label: 'ON', value: 'on' },
+                { label: 'OFF', value: 'off' },
+              ]}
+            />
+          </SettingRow>
+          <SettingRow label="Master Audio">
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                className="tactical-btn p-1.5"
+                onClick={() => set('muted', !settings.muted)}
+                aria-label="mute"
+              >
+                {settings.muted ? <VolumeX size={13} /> : <Volume2 size={13} />}
+              </button>
+              <Slider
+                value={settings.volume}
+                min={0}
+                max={1}
+                step={0.05}
+                onChange={(v) => set('volume', v)}
+                format={(v) => `${Math.round(v * 100)}%`}
+              />
+            </div>
+          </SettingRow>
+          <SettingRow label="Performance Overlay" hint="Live FPS, frame ms, draw calls & tris">
+            <Segmented<'on' | 'off'>
+              value={(settings.showPerf ?? false) ? 'on' : 'off'}
+              onChange={(v) => set('showPerf', v === 'on')}
+              options={[
+                { label: 'ON', value: 'on' },
+                { label: 'OFF', value: 'off' },
+              ]}
+            />
+          </SettingRow>
+        </div>
+      )}
+
+      {activeTab === 'match' && (
+        <div className="divide-y divide-[rgba(255,255,255,0.05)]">
+          <SettingRow label="Mode">
+            <Segmented<MatchMode>
+              value={settings.mode}
+              onChange={(v) => set('mode', v)}
+              options={[
+                { label: 'TDM', value: 'TDM' },
+                { label: 'ELIM', value: 'ELIMINATION' },
+                { label: 'FFA', value: 'FFA' },
+              ]}
+            />
+          </SettingRow>
+          <SettingRow label="Bot Difficulty">
+            <Segmented<BotDifficulty>
+              value={settings.difficulty}
+              onChange={(v) => set('difficulty', v)}
+              options={[
+                { label: 'LOW', value: 'low' },
+                { label: 'MED', value: 'medium' },
+                { label: 'HIGH', value: 'high' },
+                { label: 'PRO', value: 'expert' },
+              ]}
+            />
+          </SettingRow>
+          <SettingRow label="Bots" hint={`1 – ${MAX_COMBATANTS - 1} AI combatants`}>
+            <Stepper
+              value={settings.botCount}
+              min={1}
+              max={MAX_COMBATANTS - 1}
+              onChange={(v) => set('botCount', v)}
+            />
+          </SettingRow>
+          <SettingRow label="Starting Weapon" hint={WEAPONS[settings.startWeapon].name}>
+            <div className="flex gap-1">
+              {([1, 2, 3, 4, 5] as WeaponId[]).map((id) => (
+                <button
+                  key={id}
+                  type="button"
+                  data-active={settings.startWeapon === id}
+                  onClick={() => set('startWeapon', id)}
+                  className="tactical-btn px-2 py-1 text-[10.5px]"
+                  title={WEAPONS[id].name}
+                >
+                  {id}
+                </button>
+              ))}
+            </div>
+          </SettingRow>
+          <SettingRow label="Rifle Optics" hint="Toggle red-dot sights live">
+            <div className="flex gap-1.5">
+              <button
+                type="button"
+                data-active={settings.m4Optic ?? true}
+                onClick={() => set('m4Optic', !(settings.m4Optic ?? true))}
+                className="tactical-btn px-2.5 py-1 text-[10px]"
+              >
+                M4 DOT
+              </button>
+              <button
+                type="button"
+                data-active={settings.akOptic ?? false}
+                onClick={() => set('akOptic', !(settings.akOptic ?? false))}
+                className="tactical-btn px-2.5 py-1 text-[10px]"
+              >
+                AK DOT
+              </button>
+            </div>
+          </SettingRow>
+          <SettingRow label="Weapon Finish" hint={SKINS[settings.skin]?.name ?? 'FACTORY'}>
+            <div className="flex flex-wrap justify-end gap-1">
+              {SKIN_ORDER.map((id) => (
+                <button
+                  key={id}
+                  type="button"
+                  data-active={settings.skin === id}
+                  onClick={() => set('skin', id)}
+                  className="tactical-btn p-1"
+                  title={SKINS[id].name}
+                  aria-label={SKINS[id].name}
+                >
+                  <span
+                    className="block h-3.5 w-3.5 rounded-[2px] border border-[rgba(0,0,0,0.45)]"
+                    style={{ backgroundColor: `#${SKINS[id].swatch.toString(16).padStart(6, '0')}` }}
+                  />
+                </button>
+              ))}
+            </div>
+          </SettingRow>
+        </div>
+      )}
+
+      {activeTab === 'mobile' && settings.touchControls && (
+        <div className="pt-1">
+          <MobileSettings
+            settings={settings}
+            onChange={onChange}
+            onCustomizeControls={onCustomizeControls}
+            onSelectPreset={onSelectPreset}
+            layoutPreset={layoutPreset}
+          />
+        </div>
+      )}
+    </div>
+  );
+}
