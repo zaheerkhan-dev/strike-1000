@@ -300,6 +300,7 @@ export interface HudSnapshot {
   runnerUpName: string;
   round: number;
   roundLimit: number;
+  scoreLimit: number;
   roundTime: number;
   roundState: string;
   /** seconds until the next round starts; 0 unless the round just ended */

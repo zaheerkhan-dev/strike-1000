@@ -13,9 +13,9 @@ import { Radar } from '../Radar';
 import { Segmented, SettingRow, Stepper } from './SettingsControls';
 
 const MODE_CARDS: readonly { id: MatchMode; title: string; desc: string }[] = [
-  { id: 'TDM', title: 'Team Deathmatch', desc: 'Fast respawns. First squad to target score wins.' },
-  { id: 'ELIMINATION', title: 'Elimination', desc: 'One life per round. Wipe the enemy team to score.' },
-  { id: 'FFA', title: 'Free-For-All', desc: 'Every operator for themselves. Pure aim duel.' },
+  { id: 'TDM', title: 'Team Deathmatch', desc: 'Continuous combat with fast respawns. First squad to target score wins.' },
+  { id: 'ELIMINATION', title: 'Elimination', desc: 'One life per round. First squad to reach target round wins takes the match.' },
+  { id: 'FFA', title: 'Free-For-All', desc: 'No teams, continuous action. First operator to target score wins.' },
 ];
 
 export function MatchSetupDrawer({

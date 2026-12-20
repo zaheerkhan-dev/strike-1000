@@ -100,13 +100,15 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
   const isFfa = snap.mode === 'FFA';
 
   const roundLabel =
-    snap.roundState === 'LIVE'
-      ? compact
-        ? 'TIME'
-        : 'ROUND'
-      : snap.roundState === 'ROUND_OVER'
-        ? 'NEXT'
-        : 'FINAL';
+    snap.roundState === 'MATCH_OVER'
+      ? 'FINAL'
+      : snap.mode === 'ELIMINATION'
+        ? snap.roundState === 'ROUND_OVER'
+          ? 'NEXT ROUND'
+          : `${compact ? `R${snap.round}` : `ROUND ${snap.round}`} · TO ${snap.roundLimit}`
+        : compact
+          ? `TO ${snap.scoreLimit}`
+          : `${snap.mode} · TO ${snap.scoreLimit}`;
   const roundClock =
     snap.roundState === 'LIVE'
       ? fmtTime(snap.roundTime)
@@ -505,7 +507,7 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
           {roundClock}
         </span>
         <span className="font-heading text-[9px] font-semibold tracking-[0.14em] text-[var(--orunk-muted)]">
-          {roundLabel} {snap.round}/{snap.roundLimit}
+          {roundLabel}
         </span>
       </div>
 
@@ -748,14 +750,16 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
         <div className="absolute left-1/2 top-[56px] -translate-x-1/2">{perfPill}</div>
       )}
 
-      {/* round end banner */}
-      {snap.roundState === 'ROUND_OVER' && snap.roundBanner && (
+      {/* round end banner (Elimination mode only) */}
+      {snap.mode === 'ELIMINATION' && snap.roundState === 'ROUND_OVER' && snap.roundBanner && (
         <div className="absolute left-1/2 top-[22%] -translate-x-1/2">
           <div className="hud-plate overflow-hidden text-center">
             <div className="h-[2px] w-full bg-[var(--orunk-accent)]" />
             <div className="px-6 py-2.5">
               <div className="hud-caption text-[var(--orunk-accent)]">
-                NEXT ROUND IN {Math.max(1, Math.ceil(snap.roundOverIn))}
+                {snap.scoreCT >= snap.roundLimit || snap.scoreT >= snap.roundLimit
+                  ? `FINISHING MATCH IN ${Math.max(1, Math.ceil(snap.roundOverIn))}`
+                  : `NEXT ROUND IN ${Math.max(1, Math.ceil(snap.roundOverIn))}`}
               </div>
               <div className="font-heading mt-0.5 whitespace-nowrap text-xl font-bold tracking-[0.16em] text-[#f8fafc] sm:text-2xl">
                 {snap.roundBanner}
@@ -788,7 +792,9 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
             <div className="mb-3 flex items-center justify-between border-b border-[var(--orunk-border)] pb-2.5">
               <div>
                 <div className="hud-caption text-[var(--orunk-accent)]">
-                  {snap.mode} · ROUND {snap.round}/{snap.roundLimit}
+                  {snap.mode === 'ELIMINATION'
+                    ? `ELIMINATION · ROUND ${snap.round} · FIRST TO ${snap.roundLimit}`
+                    : `${snap.mode === 'FFA' ? 'FREE-FOR-ALL' : 'TEAM DEATHMATCH'} · FIRST TO ${snap.scoreLimit}`}
                 </div>
                 <span className="font-heading text-xl font-bold uppercase tracking-[0.14em] text-[#f8fafc]">
                   {MAP_META.name} SCOREBOARD
@@ -813,7 +819,7 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
                 <thead>
                   <tr className="hud-caption border-b border-[var(--orunk-border)]">
                     <th className="pb-1.5 font-semibold">Player</th>
-                    <th className="pb-1.5 font-semibold">Side</th>
+                    <th className="pb-1.5 font-semibold">{isFfa ? 'Rank' : 'Side'}</th>
                     <th className="pb-1.5 text-right font-semibold">K</th>
                     <th className="pb-1.5 text-right font-semibold">D</th>
                     <th className="pb-1.5 text-right font-semibold">A</th>
@@ -839,9 +845,17 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
                       </td>
                       <td
                         className="py-1.5 text-[10.5px] font-semibold"
-                        style={{ color: r.team === 'CT' ? '#8fc7f8' : '#f8a596' }}
+                        style={{
+                          color: isFfa
+                            ? r.isPlayer
+                              ? 'var(--orunk-accent)'
+                              : 'var(--orunk-muted)'
+                            : r.team === 'CT'
+                              ? '#8fc7f8'
+                              : '#f8a596',
+                        }}
                       >
-                        {r.team}
+                        {isFfa ? `#${i + 1}` : r.team}
                       </td>
                       <td className="py-1.5 text-right font-semibold">{r.kills}</td>
                       <td className="py-1.5 text-right text-[var(--orunk-muted)]">{r.deaths}</td>

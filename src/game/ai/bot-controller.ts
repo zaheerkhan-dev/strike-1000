@@ -419,9 +419,11 @@ export function createBot(
   z: number,
   yaw: number,
   index: number,
+  forcedWeapon?: WeaponId,
 ): Bot {
   const names = team === 'CT' ? CT_NAMES : T_NAMES;
-  const weapon: WeaponId = index % 4 === 3 ? 5 : index % 3 === 2 ? 3 : team === 'CT' ? 2 : 1;
+  const weapon: WeaponId =
+    forcedWeapon ?? (index % 4 === 3 ? 5 : index % 3 === 2 ? 3 : team === 'CT' ? 2 : 1);
   const spec = WEAPONS[weapon];
   return {
     id,
@@ -627,10 +629,10 @@ export class BotController {
    * lock and drives an unsteady retreat away from the flash source.
    */
   applyFlash(bot: Bot, duration: number, fromX: number, fromZ: number): void {
-    if (!bot.alive || duration <= 0.15) return;
+    if (!bot.alive || duration <= 0.12) return;
     if (duration > bot.blindedT) {
       bot.blindedT = duration;
-      bot.blindPeak = Math.max(duration, 0.8);
+      bot.blindPeak = Math.max(duration, 1.0);
     }
     bot.hasTarget = false;
     bot.targetVisible = false;
@@ -671,8 +673,8 @@ export class BotController {
   }
 
   private perceive(bot: Bot, world: BotWorld): void {
-    // Blinded bots cannot see or acquire targets until flash wears down
-    if (bot.blindedT > 0.35) {
+    // Blinded bots cannot see or acquire targets until flash wears almost completely off
+    if (bot.blindedT > 0.12) {
       bot.hasTarget = false;
       bot.targetVisible = false;
       bot.targetBot = null;
@@ -1127,13 +1129,14 @@ export class BotController {
       }
 
       /* -------------------------------------------- flashed / blinded AI */
-      if (bot.blindedT > 0.35) {
+      if (bot.blindedT > 0.12) {
         const specBlind = WEAPONS[bot.weapon];
         bot.hasTarget = false;
         bot.targetVisible = false;
         bot.targetBot = null;
         bot.targetIsPlayer = false;
         bot.scopeSettleT = 0;
+        bot.reactionT = Math.max(bot.reactionT, p.reaction + 0.18);
         bot.crouchWanted = false;
         // Keep standing back up & recovering recoil cleanly while blinded (never stuck crouched!)
         bot.crouch += (0 - bot.crouch) * (1 - Math.exp(-11 * dt));
@@ -1171,7 +1174,7 @@ export class BotController {
         bot.pitch += (-0.12 - bot.pitch) * (1 - Math.exp(-6 * dt));
         // Occasional panicked wild shot while blind (real hitscan — dangerous only point-blank!)
         bot.blindFireT -= dt;
-        if (bot.blindFireT <= 0 && bot.mag > 0 && bot.reloadT <= 0 && bot.blindedT > 0.9) {
+        if (bot.blindFireT <= 0 && bot.mag > 0 && bot.reloadT <= 0 && bot.blindedT > 0.8) {
           bot.blindFireT = 0.65 + Math.random() * 0.9;
           bot.mag--;
           bot.firing = 1;

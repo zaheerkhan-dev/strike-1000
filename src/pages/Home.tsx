@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { GameEngine } from '../game/engine/game-engine';
+import { MAX_BOTS } from '../game/constants';
 import { DEFAULT_SETTINGS, type MatchSettings } from '../game/types';
 import { Lobby } from '../components/Lobby';
 import { Hud } from '../components/Hud';
@@ -37,6 +38,25 @@ function mobileDefaults(force = false): MatchSettings {
   };
 }
 
+function sanitizeSettings(s: MatchSettings): MatchSettings {
+  const mode = s.mode === 'ELIMINATION' || s.mode === 'FFA' || s.mode === 'TDM' ? s.mode : 'TDM';
+  const botCount = Math.max(1, Math.min(MAX_BOTS, Math.round(Number(s.botCount) || DEFAULT_SETTINGS.botCount)));
+  const scoreLimit = Math.max(5, Math.min(100, Math.round(Number(s.scoreLimit) || DEFAULT_SETTINGS.scoreLimit)));
+  const roundLimit = Math.max(3, Math.min(30, Math.round(Number(s.roundLimit) || DEFAULT_SETTINGS.roundLimit)));
+  const baseFov = Math.max(75, Math.min(105, Math.round(Number(s.baseFov) || DEFAULT_SETTINGS.baseFov)));
+  const sw = Number(s.startWeapon);
+  const startWeapon = sw === 1 || sw === 2 || sw === 3 || sw === 4 || sw === 5 ? sw : DEFAULT_SETTINGS.startWeapon;
+  return {
+    ...s,
+    mode,
+    botCount,
+    scoreLimit,
+    roundLimit,
+    baseFov,
+    startWeapon,
+  };
+}
+
 function loadSettings(): MatchSettings {
   // `?touch=1` has to behave exactly like a real handset, mobile defaults included.
   const base = mobileDefaults(readTouchOverride() === true);
@@ -44,8 +64,8 @@ function loadSettings(): MatchSettings {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return base;
     const parsed = JSON.parse(raw) as Partial<MatchSettings>;
-    // Merge, so settings added in a later build fall back to their defaults.
-    return { ...base, ...parsed };
+    // Merge & clamp so stale/edited localStorage schemas always stay valid.
+    return sanitizeSettings({ ...base, ...parsed });
   } catch {
     return base;
   }

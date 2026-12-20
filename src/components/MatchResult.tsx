@@ -120,7 +120,9 @@ export function MatchResult({
                 FINAL
               </span>
               <span className="font-mono-t text-[9px] text-[var(--orunk-muted)]">
-                {settings.mode === 'ELIMINATION' ? `R${snap.round}` : `LIM ${settings.scoreLimit}`}
+                {settings.mode === 'ELIMINATION'
+                  ? `FIRST TO ${settings.roundLimit} · R${snap.round}`
+                  : `FIRST TO ${settings.scoreLimit}`}
               </span>
             </div>
 
@@ -149,7 +151,7 @@ export function MatchResult({
               <tr className="hud-caption border-b border-[var(--orunk-border)]">
                 <th className="w-7 pb-1.5 font-semibold">#</th>
                 <th className="pb-1.5 font-semibold">Player</th>
-                <th className="w-11 pb-1.5 text-center font-semibold">Side</th>
+                {teamMode && <th className="w-11 pb-1.5 text-center font-semibold">Side</th>}
                 <th className="w-9 pb-1.5 text-right font-semibold">K</th>
                 <th className="w-9 pb-1.5 text-right font-semibold">D</th>
                 <th className="w-9 pb-1.5 text-right font-semibold">A</th>
@@ -160,13 +162,20 @@ export function MatchResult({
             <tbody className="font-mono-t text-[12px]">
               {rows.map((r, i) => {
                 const isMvp = mvp === r && r.kills > 0;
+                const rowColor = teamMode
+                  ? TEAM_COLOR[r.team]
+                  : r.isPlayer
+                    ? 'var(--orunk-accent)'
+                    : 'rgba(148,163,184,0.6)';
                 return (
                   <tr
                     key={`${r.name}-${i}`}
                     className="border-b border-[rgba(255,255,255,0.04)]"
                     style={{
                       background: r.isPlayer ? 'rgba(245,166,35,0.12)' : 'transparent',
-                      borderLeft: `2px solid ${TEAM_COLOR[r.team]}${r.isPlayer ? '' : '66'}`,
+                      borderLeft: teamMode
+                        ? `2px solid ${TEAM_COLOR[r.team]}${r.isPlayer ? '' : '66'}`
+                        : `2px solid ${rowColor}`,
                     }}
                   >
                     <td className={`${pad} text-[10px] text-[var(--orunk-muted)]`}>
@@ -183,12 +192,14 @@ export function MatchResult({
                         </span>
                       )}
                     </td>
-                    <td
-                      className={`${pad} text-center text-[10px] font-semibold`}
-                      style={{ color: TEAM_COLOR[r.team] }}
-                    >
-                      {r.team}
-                    </td>
+                    {teamMode && (
+                      <td
+                        className={`${pad} text-center text-[10px] font-semibold`}
+                        style={{ color: TEAM_COLOR[r.team] }}
+                      >
+                        {r.team}
+                      </td>
+                    )}
                     <td className={`${pad} text-right font-semibold text-[#f8fafc]`}>{r.kills}</td>
                     <td className={`${pad} text-right text-[var(--orunk-muted)]`}>{r.deaths}</td>
                     <td className={`${pad} text-right text-[var(--orunk-muted)]`}>{r.assists}</td>

@@ -133,9 +133,9 @@ export const HE_PICKUP_BLAST_RADIUS = 4.2;
 export const HE_SMOKE_PART_RADIUS = 5.4;
 
 export const FLASH_FUSE_TIME = 1.45;
-export const FLASH_MAX_RANGE = 18.0;
-export const FLASH_FULL_DURATION = 4.2;
-export const FLASH_BOT_MAX_DURATION = 4.2;
+export const FLASH_MAX_RANGE = 19.0;
+export const FLASH_FULL_DURATION = 5.8;
+export const FLASH_BOT_MAX_DURATION = 5.8;
 
 export const SMOKE_FUSE_TIME = 1.5;
 export const SMOKE_SETTLE_DELAY = 0.45;

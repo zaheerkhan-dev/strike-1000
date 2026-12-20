@@ -370,12 +370,49 @@ export function SettingsPanel({
               ]}
             />
           </SettingRow>
-          <SettingRow label="Bots" hint={`1 – ${MAX_COMBATANTS - 1} AI combatants`}>
+          <SettingRow
+            label="Bots"
+            hint={
+              settings.mode === 'FFA'
+                ? `${settings.botCount + 1} solo combatants (FFA)`
+                : `${Math.ceil((settings.botCount + 1) / 2)}v${Math.floor((settings.botCount + 1) / 2)} (${settings.botCount} bots + YOU)`
+            }
+          >
             <Stepper
               value={settings.botCount}
               min={1}
               max={MAX_COMBATANTS - 1}
               onChange={(v) => set('botCount', v)}
+            />
+          </SettingRow>
+          {settings.mode === 'ELIMINATION' ? (
+            <SettingRow label="Rounds to Win" hint="First squad to reach target rounds">
+              <Stepper
+                value={settings.roundLimit}
+                min={3}
+                max={30}
+                onChange={(v) => set('roundLimit', v)}
+              />
+            </SettingRow>
+          ) : (
+            <SettingRow label="Target Score" hint="Eliminations needed to win">
+              <Stepper
+                value={settings.scoreLimit}
+                min={5}
+                max={100}
+                step={5}
+                onChange={(v) => set('scoreLimit', v)}
+              />
+            </SettingRow>
+          )}
+          <SettingRow label="All Weapons" hint="Off locks everyone to the starting weapon">
+            <Segmented<'on' | 'off'>
+              value={settings.allWeapons ? 'on' : 'off'}
+              onChange={(v) => set('allWeapons', v === 'on')}
+              options={[
+                { label: 'ON', value: 'on' },
+                { label: 'OFF', value: 'off' },
+              ]}
             />
           </SettingRow>
           <SettingRow label="Starting Weapon" hint={WEAPONS[settings.startWeapon].name}>

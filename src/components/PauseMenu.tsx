@@ -104,7 +104,7 @@ export function PauseMenu({
               <LogOut size={13} /> EXIT TO LOBBY
             </button>
             <div className="pt-1 text-center text-[10px] text-[var(--orunk-muted)]">
-              Skins, optics, sensitivity, FOV, and audio update live. Mode, bot, or starting weapon changes restart the match.
+              Skins, optics, target score, sensitivity, FOV, and audio update live. Mode, bots, all-weapons, or starting weapon changes restart the match.
             </div>
           </div>
         ) : (

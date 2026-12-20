@@ -511,7 +511,7 @@ export class SoundEngine {
     const s = Math.max(0, Math.min(1, strength));
     if (s < 0.08) return;
     const dur = Math.max(0.7, duration);
-    const minCut = Math.round(400 + (1 - s) * 2600);
+    const minCut = Math.round(350 + (1 - s) * 2400);
     this.deafCutoffNow = minCut;
 
     const ctx = this.ctx;
@@ -527,8 +527,8 @@ export class SoundEngine {
     }
     const startCut = Math.max(200, Math.min(df.value, minCut));
     df.exponentialRampToValueAtTime(startCut, now + 0.015);
-    // Hold muffled peak briefly, then organically open hearing back up
-    const hold = dur * 0.28;
+    // Hold full muffling longer before organically opening hearing back up
+    const hold = dur * 0.38;
     df.setValueAtTime(startCut, now + hold);
     df.exponentialRampToValueAtTime(22000, now + dur);
 
@@ -540,7 +540,7 @@ export class SoundEngine {
     tGain.gain.setValueAtTime(0.0001, now);
     tGain.gain.exponentialRampToValueAtTime(peakGain, now + 0.035);
     tGain.gain.setValueAtTime(peakGain, now + hold);
-    tGain.gain.exponentialRampToValueAtTime(0.0001, now + dur * 0.96);
+    tGain.gain.exponentialRampToValueAtTime(0.0001, now + dur * 0.98);
     // Bypass deafFilter directly to master so tinnitus stays piercing while the world is muffled!
     tGain.connect(this.master);
 

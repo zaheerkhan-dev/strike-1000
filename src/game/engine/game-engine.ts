@@ -96,9 +96,11 @@ const ALL_SPAWNS = [...CT_SPAWNS, ...T_SPAWNS];
 
 const DEG = Math.PI / 180;
 
-/** One round, in seconds. Shared by every mode so the clock always runs. */
-const ROUND_SECONDS = 115;
-/** Breather between rounds, in seconds. */
+/** One Elimination round, in seconds. */
+const ELIM_ROUND_SECONDS = 115;
+/** Continuous match clock for Team Deathmatch & Free-For-All, in seconds (10:00). */
+const TIMED_MATCH_SECONDS = 600;
+/** Breather between Elimination rounds, in seconds. */
 const ROUND_BREAK = 3.2;
 /** Damage older than this stops counting toward an assist, in seconds. */
 const ASSIST_WINDOW = 5;
@@ -313,7 +315,7 @@ export class GameEngine {
   private scoreCT = 0;
   private scoreT = 0;
   private round = 1;
-  private roundTime = ROUND_SECONDS;
+  private roundTime = TIMED_MATCH_SECONDS;
   private roundState: 'LIVE' | 'ROUND_OVER' | 'MATCH_OVER' = 'LIVE';
   /** True only while a round is actually being played — combat, scoring and
    *  physics props all freeze once the round is decided. */
@@ -729,6 +731,7 @@ export class GameEngine {
     this.bots.setDifficulty(this.settings.difficulty);
 
     const total = Math.max(1, Math.min(MAX_COMBATANTS - 1, this.settings.botCount));
+    const forcedWeapon = this.settings.allWeapons ? undefined : this.settings.startWeapon;
     // Human player occupies 1 CT slot, so floor(total / 2) CT bots + remaining T bots
     // keeps teams evenly balanced (4v4 at 7 bots, 3v3 at 5 bots, 1v1 at 1 bot).
     const ctCount = Math.floor(total / 2);
@@ -742,7 +745,7 @@ export class GameEngine {
 
     for (let i = 0; i < ctCount; i++) {
       const s = ffa ? ALL_SPAWNS[ffaSlots[idx % ffaSlots.length]] : CT_SPAWNS[ctSlots[i % ctSlots.length]];
-      const bot = createBot(idx, 'CT', s.x, s.z, s.yaw, i);
+      const bot = createBot(idx, 'CT', s.x, s.z, s.yaw, i, forcedWeapon);
       bot.spawnProtect = 0.8;
       const model = new BotModel('CT', bot.weapon);
       model.apply({
@@ -756,7 +759,7 @@ export class GameEngine {
     }
     for (let i = 0; i < tCount; i++) {
       const s = ffa ? ALL_SPAWNS[ffaSlots[idx % ffaSlots.length]] : T_SPAWNS[tSlots[i % tSlots.length]];
-      const bot = createBot(idx, 'T', s.x, s.z, s.yaw, i);
+      const bot = createBot(idx, 'T', s.x, s.z, s.yaw, i, forcedWeapon);
       bot.spawnProtect = 0.8;
       const model = new BotModel('T', bot.weapon);
       model.apply({
@@ -1277,23 +1280,23 @@ export class GameEngine {
         const fwz = -Math.cos(this.baseYaw) * cp;
         const inv = 1 / Math.max(0.01, dist);
         const dot = (dx * fwx + dy * fwy + dz * fwz) * inv;
-        const distFactor = Math.max(0.25, 1 - (dist / FLASH_MAX_RANGE) * 0.72);
+        const distFactor = Math.max(0.32, 1 - Math.pow(dist / FLASH_MAX_RANGE, 1.35) * 0.62);
 
         // Facing directly -> full burn-in; peripheral -> glare; turned 180° away -> brief close bounce glare only!
         let strength: number;
         let dur: number;
         if (dot > 0.35) {
           strength = Math.min(1, distFactor);
-          dur = Math.max(0.85, FLASH_FULL_DURATION * strength);
+          dur = Math.max(1.35, FLASH_FULL_DURATION * strength);
         } else if (dot > -0.15) {
-          const angleMult = 0.42 + ((dot + 0.15) / 0.5) * 0.48;
+          const angleMult = 0.48 + ((dot + 0.15) / 0.5) * 0.44;
           strength = Math.min(1, distFactor * angleMult);
-          dur = Math.max(0.45, FLASH_FULL_DURATION * strength);
+          dur = Math.max(0.75, FLASH_FULL_DURATION * strength);
         } else if (dist < 6.5) {
           // Turned away: subtle close-range room bounce glare, no blinding retinal snapshot
           const near = 1 - dist / 6.5;
-          strength = 0.16 * near;
-          dur = 0.18 + 0.22 * near;
+          strength = 0.20 * near;
+          dur = 0.35 + 0.35 * near;
         } else {
           strength = 0;
           dur = 0;
@@ -1321,14 +1324,14 @@ export class GameEngine {
       const fz = -Math.cos(b.yaw);
       const flat = Math.hypot(dx, dz) || 1;
       const dot = (dx / flat) * fx + (dz / flat) * fz;
-      const distFactor = Math.max(0.32, 1 - (dist / FLASH_MAX_RANGE) * 0.65);
+      const distFactor = Math.max(0.36, 1 - Math.pow(dist / FLASH_MAX_RANGE, 1.3) * 0.58);
       let dur = 0;
       if (dot > 0.2) {
-        dur = Math.max(0.95, FLASH_BOT_MAX_DURATION * distFactor);
+        dur = Math.max(1.35, FLASH_BOT_MAX_DURATION * distFactor);
       } else if (dot > -0.25) {
-        dur = Math.max(0.55, FLASH_BOT_MAX_DURATION * distFactor * 0.62);
+        dur = Math.max(0.75, FLASH_BOT_MAX_DURATION * distFactor * 0.66);
       } else if (dist < 6.0) {
-        dur = 0.25 + 0.35 * (1 - dist / 6.0);
+        dur = 0.40 + 0.40 * (1 - dist / 6.0);
       }
       if (dur <= 0) continue;
 
@@ -2320,9 +2323,25 @@ export class GameEngine {
     };
   }
 
+  private isRoundMode(): boolean {
+    return this.settings.mode === 'ELIMINATION';
+  }
+
+  private initialClockSeconds(): number {
+    return this.isRoundMode() ? ELIM_ROUND_SECONDS : TIMED_MATCH_SECONDS;
+  }
+
   private checkMatchEnd(): void {
     if (this.matchOver) return;
-    if (this.settings.mode === 'ELIMINATION') return;
+    if (this.settings.mode === 'ELIMINATION') {
+      // Only ends via beginNextRound(), or immediately if a live Pause Settings edit lowers roundLimit.
+      if (this.roundState === 'LIVE') {
+        const limit = this.settings.roundLimit;
+        if (this.scoreCT >= limit) this.endMatch('COUNTER-TERRORISTS');
+        else if (this.scoreT >= limit) this.endMatch('TERRORISTS');
+      }
+      return;
+    }
     const limit = this.settings.scoreLimit;
     if (this.settings.mode === 'FFA') {
       const leader = this.getFfaLeader();
@@ -2381,11 +2400,17 @@ export class GameEngine {
       if (ctAlive === 0 || tAlive === 0 || this.roundTime <= 0) {
         if (ctAlive > tAlive) {
           this.scoreCT++;
-          this.roundBanner = 'COUNTER-TERRORISTS WIN THE ROUND';
+          this.roundBanner =
+            this.scoreCT >= this.settings.roundLimit
+              ? 'COUNTER-TERRORISTS WIN THE MATCH'
+              : 'COUNTER-TERRORISTS WIN THE ROUND';
           this.sound.roundBell(true);
         } else if (tAlive > ctAlive) {
           this.scoreT++;
-          this.roundBanner = 'TERRORISTS WIN THE ROUND';
+          this.roundBanner =
+            this.scoreT >= this.settings.roundLimit
+              ? 'TERRORISTS WIN THE MATCH'
+              : 'TERRORISTS WIN THE ROUND';
           this.sound.roundBell(false);
         } else {
           this.roundBanner = 'ROUND DRAW';
@@ -2397,12 +2422,23 @@ export class GameEngine {
       return;
     }
 
-    /* TDM / FFA — the horn ends the round; respawns stay live until then. */
+    /* TDM & FFA are continuous matches with zero rounds or intermissions.
+       First team / combatant to scoreLimit wins immediately; on clock expiry the match ends directly. */
     if (this.roundTime <= 0) {
-      this.roundBanner = `ROUND ${this.round} COMPLETE`;
-      this.sound.roundBell(this.settings.mode === 'FFA' ? this.getFfaLeader().name === 'YOU' : this.scoreCT >= this.scoreT);
-      this.roundState = 'ROUND_OVER';
-      this.roundOverT = ROUND_BREAK;
+      if (this.settings.mode === 'FFA') {
+        const leader = this.getFfaLeader();
+        this.sound.roundBell(leader.name === 'YOU' && !leader.tied);
+        this.endMatch(leader.tied ? 'DRAW' : leader.name);
+      } else {
+        this.sound.roundBell(this.scoreCT >= this.scoreT);
+        this.endMatch(
+          this.scoreCT === this.scoreT
+            ? 'DRAW'
+            : this.scoreCT > this.scoreT
+              ? 'COUNTER-TERRORISTS'
+              : 'TERRORISTS',
+        );
+      }
       return;
     }
 
@@ -2510,35 +2546,18 @@ export class GameEngine {
     const limit = this.settings.roundLimit;
 
     if (this.settings.mode === 'ELIMINATION') {
-      const left = Math.max(0, limit - this.round);
-      if (this.scoreCT > this.scoreT + left) {
+      if (this.scoreCT >= limit) {
         this.endMatch('COUNTER-TERRORISTS');
         return;
       }
-      if (this.scoreT > this.scoreCT + left) {
+      if (this.scoreT >= limit) {
         this.endMatch('TERRORISTS');
         return;
       }
     }
 
-    if (this.round >= limit) {
-      if (this.settings.mode === 'FFA') {
-        const leader = this.getFfaLeader();
-        this.endMatch(leader.tied ? 'DRAW' : leader.name);
-        return;
-      }
-      this.endMatch(
-        this.scoreCT === this.scoreT
-          ? 'DRAW'
-          : this.scoreCT > this.scoreT
-            ? 'COUNTER-TERRORISTS'
-            : 'TERRORISTS',
-      );
-      return;
-    }
-
     this.round++;
-    this.roundTime = ROUND_SECONDS;
+    this.roundTime = this.initialClockSeconds();
     this.roundState = 'LIVE';
     this.roundBanner = '';
     this.startNewRound();
@@ -2654,9 +2673,9 @@ export class GameEngine {
       this.flashAge += dt;
       const frac = Math.min(1, this.flashAge / this.flashDur);
       const rem = 1 - frac;
-      // Subtle concussive movement shock during the first ~0.9 s of a close direct flash
-      if (this.flashPeak > 0.55 && this.flashAge < 0.9) {
-        stunSlow = 0.76 + 0.24 * (this.flashAge / 0.9);
+      // Subtle concussive movement shock during the first ~1.2 s of a close direct flash
+      if (this.flashPeak > 0.55 && this.flashAge < 1.2) {
+        stunSlow = 0.78 + 0.22 * (this.flashAge / 1.2);
       }
       const swayAmp = this.flashPeak * rem * rem;
       this.flashSwayRoll = Math.sin(this.flashAge * 4.4) * 0.055 * swayAmp;
@@ -2797,6 +2816,8 @@ export class GameEngine {
       let bestUnlock = false;
       for (let i = 0; i < PICKUPS.length; i++) {
         const p = PICKUPS[i];
+        // When All Weapons is OFF, only the player's starting weapon racks refill ammo (no unlocking other guns)
+        if (!this.settings.allWeapons && p.weapon !== this.settings.startWeapon) continue;
         const py = this.staticScene.pickupY(i);
         if (Math.abs(py - this.body.pos.y) > 1.8) continue;
         const px = this.staticScene.pickupX(i);
@@ -3019,7 +3040,7 @@ export class GameEngine {
       bp.reloading = b.reloadT > 0;
       bp.reloadProgress = reloadProgress;
       bp.hitFlinch = b.hitFlinch;
-      bp.blinded = b.blindedT > 0 ? Math.min(1, b.blindedT / Math.max(0.55, b.blindPeak * 0.4)) : 0;
+      bp.blinded = b.blindedT > 0 ? Math.min(1, b.blindedT / Math.max(0.6, b.blindPeak * 0.36)) : 0;
       bp.dead = !b.alive;
       bp.deathT = b.deathT;
       bp.deathFromX = b.deathFromX;
@@ -3105,16 +3126,16 @@ export class GameEngine {
     if (this.alive && this.flashDur > 0 && this.flashAge < this.flashDur) {
       const f = this.flashAge / this.flashDur;
       const pk = this.flashPeak;
-      // Stage 1: Blinding whiteout plateau (0..22%), then smooth exponential fade
-      const whitePlateau = Math.max(0, 1 - Math.max(0, f - 0.20) / 0.56);
-      fx.flashWhite = pk * Math.pow(whitePlateau, 1.35);
+      // Stage 1: Blinding whiteout plateau (0..34%), then smooth exponential fade across 92% of stun
+      const whitePlateau = Math.max(0, 1 - Math.max(0, f - 0.34) / 0.58);
+      fx.flashWhite = pk * Math.pow(whitePlateau, 1.25);
 
-      // Stage 2: Retinal Afterimage Burn-In lingers through the entire recovery curve!
-      const afterCurve = Math.max(0, 1 - Math.max(0, f - 0.14) / 0.86);
-      fx.flashAfterimage = pk > 0.22 ? Math.min(0.88, pk * 0.88 * Math.pow(afterCurve, 1.15)) : 0;
+      // Stage 2: Retinal Afterimage Burn-In lingers through the entire recovery curve
+      const afterCurve = Math.max(0, 1 - Math.max(0, f - 0.18) / 0.82);
+      fx.flashAfterimage = pk > 0.2 ? Math.min(0.90, pk * 0.90 * Math.pow(afterCurve, 1.08)) : 0;
 
       // Stage 3: Double-vision chromatic split & peripheral recovery haze
-      fx.flashBlur = pk * Math.pow(Math.max(0, 1 - f), 0.9);
+      fx.flashBlur = pk * Math.pow(Math.max(0, 1 - f), 0.78);
 
       // Retinal burn-in lags slightly behind player head turns, then relaxes back toward center
       let dyaw = this.baseYaw - this.flashPrevYaw;
@@ -3293,7 +3314,7 @@ export class GameEngine {
     this.scoreCT = 0;
     this.scoreT = 0;
     this.round = 1;
-    this.roundTime = ROUND_SECONDS;
+    this.roundTime = this.initialClockSeconds();
     this.roundState = 'LIVE';
     this.roundOverT = 0;
     this.roundBanner = '';
@@ -3391,6 +3412,8 @@ export class GameEngine {
     if (needsRebuild) {
       /* A rebuild restarts the match cleanly, clearing all stale HUD/combat state. */
       this.resetMatchState();
+    } else {
+      this.checkMatchEnd();
     }
     this.pausedWarmFrames = Math.max(this.pausedWarmFrames, 4);
     this.pausedRenderDirty = true;
@@ -3725,6 +3748,7 @@ export class GameEngine {
       runnerUpName: leader.runnerUpName,
       round: this.round,
       roundLimit: this.settings.roundLimit,
+      scoreLimit: this.settings.scoreLimit,
       roundTime: Math.max(0, this.roundTime),
       roundState: this.roundState,
       roundOverIn: this.roundState === 'ROUND_OVER' ? Math.max(0, this.roundOverT) : 0,
