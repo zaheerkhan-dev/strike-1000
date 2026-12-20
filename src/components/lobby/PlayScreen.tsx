@@ -19,7 +19,7 @@ const MODE_LABELS: Record<MatchMode, string> = {
 };
 
 const DIFF_LABELS: Record<MatchSettings['difficulty'], string> = {
-  low: 'Casual Bots',
+  low: 'Easy Bots',
   medium: 'Medium Bots',
   high: 'Hard Bots',
   expert: 'Pro Bots',

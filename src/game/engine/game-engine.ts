@@ -33,7 +33,6 @@ import {
   MAX_STEPS,
   PITCH_LIMIT,
   RESPAWN_TIME,
-  SPRINT_AID_MULT,
   TOUCH_ACCEL_REF,
   WEAPON_PICKUP_RADIUS,
 } from '../constants';
@@ -2734,23 +2733,10 @@ export class GameEngine {
         this.keys.has('KeyC');
       const walk =
         this.touchWalk || this.keys.has('AltLeft') || this.keys.has('AltRight');
-      /* Opt-in sprint aid: pegged forward stick, unscoped, standing. */
-      let sprint = 1;
-      if (
-        this.settings.sprintAid &&
-        this.touchMode &&
-        analog > 0.92 &&
-        forward > 0.6 &&
-        this.scoped === 0 &&
-        !crouch
-      ) {
-        sprint = SPRINT_AID_MULT;
-      }
-
       const mi = this.moveInputScratch;
       mi.wishX = wishX;
       mi.wishZ = wishZ;
-      mi.wishSpeed = spec.maxSpeed * analog * sprint * stunSlow;
+      mi.wishSpeed = spec.maxSpeed * analog * stunSlow;
       mi.jump = this.jumpQueued;
       mi.crouch = crouch;
       mi.walk = walk;
@@ -3363,7 +3349,7 @@ export class GameEngine {
     const dpr = this.drsGovernor.configure(
       this.perfProfile,
       window.devicePixelRatio || 1,
-      this.settings.dynamicRes ?? true,
+      true,
     );
     this.renderer.setPixelRatio(dpr);
     this.renderer.setSize(w, h, false);
@@ -3382,14 +3368,27 @@ export class GameEngine {
   };
 
   applySettings(next: MatchSettings): void {
+    const safeNext: MatchSettings = {
+      ...next,
+      botCount: Math.max(1, Math.min(MAX_COMBATANTS - 1, Math.round(next.botCount))),
+      scoreLimit: Math.max(5, Math.min(100, Math.round(next.scoreLimit))),
+      roundLimit: Math.max(3, Math.min(30, Math.round(next.roundLimit))),
+      baseFov: Math.max(75, Math.min(105, Math.round(next.baseFov))),
+      dynamicRes: true,
+      sprintAid: false,
+    };
     const needsRebuild =
-      next.difficulty !== this.settings.difficulty ||
-      next.botCount !== this.settings.botCount ||
-      next.mode !== this.settings.mode ||
-      next.allWeapons !== this.settings.allWeapons ||
-      next.startWeapon !== this.settings.startWeapon;
-    this.settings = { ...next };
-    this.perfProfile = resolvePerfProfile(next.graphics);
+      safeNext.botCount !== this.settings.botCount ||
+      safeNext.mode !== this.settings.mode ||
+      safeNext.allWeapons !== this.settings.allWeapons ||
+      (!safeNext.allWeapons && safeNext.startWeapon !== this.settings.startWeapon);
+    const liveSwitchStartWeapon =
+      !needsRebuild &&
+      safeNext.allWeapons &&
+      safeNext.startWeapon !== this.settings.startWeapon;
+
+    this.settings = safeNext;
+    this.perfProfile = resolvePerfProfile(safeNext.graphics);
     const aniso = Math.min(
       this.perfProfile.anisotropyCap,
       this.renderer.capabilities.getMaxAnisotropy(),
@@ -3400,19 +3399,20 @@ export class GameEngine {
     this.staticScene.setProfile(this.perfProfile);
     this.grenades.setProfile(this.perfProfile);
 
-    const akOptic = next.akOptic ?? false;
-    const m4Optic = next.m4Optic ?? true;
+    const akOptic = safeNext.akOptic ?? false;
+    const m4Optic = safeNext.m4Optic ?? true;
     this.viewmodel.setWeaponOptics(akOptic, m4Optic);
     setWeaponWorldOptic(1, akOptic);
     setWeaponWorldOptic(2, m4Optic);
 
-    this.bots.setDifficulty(next.difficulty);
-    this.viewmodel.setSkin(next.skin);
+    this.bots.setDifficulty(safeNext.difficulty);
+    this.viewmodel.setSkin(safeNext.skin);
     this.applyAudioSettings();
     if (needsRebuild) {
       /* A rebuild restarts the match cleanly, clearing all stale HUD/combat state. */
       this.resetMatchState();
     } else {
+      if (liveSwitchStartWeapon && this.alive) this.switchWeapon(safeNext.startWeapon);
       this.checkMatchEnd();
     }
     this.pausedWarmFrames = Math.max(this.pausedWarmFrames, 4);

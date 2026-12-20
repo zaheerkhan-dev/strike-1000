@@ -5,8 +5,9 @@
  * remaining 1 click (or ESC) away.
  */
 import { useEffect, useState } from 'react';
-import { Crosshair, Monitor, Smartphone, Volume2, VolumeX, X } from 'lucide-react';
-import type { MatchSettings } from '../../game/types';
+import { Crosshair, RotateCcw, Sliders, Smartphone, Volume2, VolumeX, X } from 'lucide-react';
+import { isTouchDevice } from '../../game/input/touch-input';
+import { DEFAULT_SETTINGS, type MatchSettings } from '../../game/types';
 import { MobileSettings } from '../MobileSettings';
 import {
   DESKTOP_BINDS,
@@ -14,10 +15,9 @@ import {
   SettingRow,
   Slider,
   TOUCH_BINDS,
-  horizFov16x9,
 } from './SettingsControls';
 
-type ModalTab = 'controls' | 'video' | 'audio' | 'mobile';
+type ModalTab = 'controls' | 'system' | 'mobile';
 
 export function SettingsModal({
   settings,
@@ -49,12 +49,35 @@ export function SettingsModal({
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose, suppressEscape]);
 
+  const showTouchOption = settings.touchControls || isTouchDevice();
+
+  const resetToDefaults = (): void => {
+    onChange({
+      ...settings,
+      sensitivity: DEFAULT_SETTINGS.sensitivity,
+      zoomSensRatio: DEFAULT_SETTINGS.zoomSensRatio,
+      baseFov: DEFAULT_SETTINGS.baseFov,
+      graphics: DEFAULT_SETTINGS.graphics,
+      volume: DEFAULT_SETTINGS.volume,
+      muted: DEFAULT_SETTINGS.muted,
+      showPerf: DEFAULT_SETTINGS.showPerf,
+      gyro: DEFAULT_SETTINGS.gyro,
+      gyroSens: DEFAULT_SETTINGS.gyroSens,
+      gyroSensScope: DEFAULT_SETTINGS.gyroSensScope,
+      aimAssist: showTouchOption ? 'low' : DEFAULT_SETTINGS.aimAssist,
+      touchSens: DEFAULT_SETTINGS.touchSens,
+      crouchMode: DEFAULT_SETTINGS.crouchMode,
+      zoomMode: DEFAULT_SETTINGS.zoomMode,
+      stickMode: showTouchOption ? 'floating' : DEFAULT_SETTINGS.stickMode,
+      haptics: DEFAULT_SETTINGS.haptics,
+    });
+  };
+
   const tabs: { id: ModalTab; label: string; icon: React.ReactNode }[] = [
-    { id: 'controls', label: 'Controls & Aim', icon: <Crosshair size={14} /> },
-    { id: 'video', label: 'Video', icon: <Monitor size={14} /> },
-    { id: 'audio', label: 'Audio', icon: <Volume2 size={14} /> },
+    { id: 'controls', label: 'Controls', icon: <Crosshair size={14} /> },
+    { id: 'system', label: 'Video & Audio', icon: <Sliders size={14} /> },
     ...(settings.touchControls
-      ? [{ id: 'mobile' as ModalTab, label: 'Mobile Touch', icon: <Smartphone size={14} /> }]
+      ? [{ id: 'mobile' as ModalTab, label: 'Touch', icon: <Smartphone size={14} /> }]
       : []),
   ];
 
@@ -113,17 +136,19 @@ export function SettingsModal({
             {activeTab === 'controls' && (
               <div className="space-y-5">
                 <div className="divide-y divide-[rgba(255,255,255,0.05)]">
-                  <SettingRow label="Mouse Sensitivity" hint="Horizontal & vertical look speed">
-                    <Slider
-                      value={settings.sensitivity}
-                      min={0.4}
-                      max={6}
-                      step={0.1}
-                      onChange={(v) => set('sensitivity', v)}
-                      format={(v) => v.toFixed(1)}
-                    />
-                  </SettingRow>
-                  <SettingRow label="ADS / Scope Ratio" hint="Sensitivity multiplier while zoomed">
+                  {!settings.touchControls && (
+                    <SettingRow label="Mouse Sensitivity" hint="Look speed while aiming">
+                      <Slider
+                        value={settings.sensitivity}
+                        min={0.4}
+                        max={6}
+                        step={0.1}
+                        onChange={(v) => set('sensitivity', v)}
+                        format={(v) => v.toFixed(1)}
+                      />
+                    </SettingRow>
+                  )}
+                  <SettingRow label="Scope / ADS Sensitivity" hint="Speed multiplier while zoomed">
                     <Slider
                       value={settings.zoomSensRatio}
                       min={0.4}
@@ -133,10 +158,7 @@ export function SettingsModal({
                       format={(v) => v.toFixed(2)}
                     />
                   </SettingRow>
-                  <SettingRow
-                    label="Field of View"
-                    hint={`Vertical ${Math.round(settings.baseFov)}° (~${horizFov16x9(settings.baseFov)}° horizontal on 16:9)`}
-                  >
+                  <SettingRow label="Field of View" hint="Camera view angle (75° – 105°)">
                     <Slider
                       value={settings.baseFov}
                       min={75}
@@ -146,16 +168,18 @@ export function SettingsModal({
                       format={(v) => `${Math.round(v)}°`}
                     />
                   </SettingRow>
-                  <SettingRow label="Touch Controls" hint="On-screen joystick & mobile action pads">
-                    <Segmented<'on' | 'off'>
-                      value={settings.touchControls ? 'on' : 'off'}
-                      onChange={(v) => set('touchControls', v === 'on')}
-                      options={[
-                        { label: 'ON', value: 'on' },
-                        { label: 'OFF', value: 'off' },
-                      ]}
-                    />
-                  </SettingRow>
+                  {showTouchOption && (
+                    <SettingRow label="Touch Controls" hint="On-screen joystick & mobile action pads">
+                      <Segmented<'on' | 'off'>
+                        value={settings.touchControls ? 'on' : 'off'}
+                        onChange={(v) => set('touchControls', v === 'on')}
+                        options={[
+                          { label: 'ON', value: 'on' },
+                          { label: 'OFF', value: 'off' },
+                        ]}
+                      />
+                    </SettingRow>
+                  )}
                 </div>
 
                 {/* Clean Keybind Reference */}
@@ -175,55 +199,24 @@ export function SettingsModal({
               </div>
             )}
 
-            {activeTab === 'video' && (
+            {activeTab === 'system' && (
               <div className="divide-y divide-[rgba(255,255,255,0.05)]">
                 <SettingRow
                   label="Graphics Quality"
-                  hint="Controls dynamic torch lights, texture sharpness & effect range"
+                  hint="Lighting detail, texture sharpness & effects"
                 >
-                  <Segmented<'ultra' | 'high' | 'balanced' | 'turbo'>
+                  <Segmented<'turbo' | 'balanced' | 'high' | 'ultra'>
                     value={settings.graphics}
                     onChange={(v) => set('graphics', v)}
                     options={[
-                      { label: 'ULTRA', value: 'ultra' },
+                      { label: 'LOW', value: 'turbo' },
+                      { label: 'MED', value: 'balanced' },
                       { label: 'HIGH', value: 'high' },
-                      { label: 'BAL', value: 'balanced' },
-                      { label: 'TURBO', value: 'turbo' },
+                      { label: 'ULTRA', value: 'ultra' },
                     ]}
                   />
                 </SettingRow>
-                <SettingRow
-                  label="Dynamic Resolution"
-                  hint="Automatically adjusts render scale to keep frame pacing above 60 FPS"
-                >
-                  <Segmented<'on' | 'off'>
-                    value={(settings.dynamicRes ?? true) ? 'on' : 'off'}
-                    onChange={(v) => set('dynamicRes', v === 'on')}
-                    options={[
-                      { label: 'ON', value: 'on' },
-                      { label: 'OFF', value: 'off' },
-                    ]}
-                  />
-                </SettingRow>
-                <SettingRow
-                  label="Performance Telemetry"
-                  hint="Compact in-match FPS, frame time & draw-call readout"
-                >
-                  <Segmented<'on' | 'off'>
-                    value={(settings.showPerf ?? false) ? 'on' : 'off'}
-                    onChange={(v) => set('showPerf', v === 'on')}
-                    options={[
-                      { label: 'ON', value: 'on' },
-                      { label: 'OFF', value: 'off' },
-                    ]}
-                  />
-                </SettingRow>
-              </div>
-            )}
-
-            {activeTab === 'audio' && (
-              <div className="divide-y divide-[rgba(255,255,255,0.05)]">
-                <SettingRow label="Master Volume" hint="Weapons, footsteps, explosions & UI feedback">
+                <SettingRow label="Master Volume" hint="Weapons, footsteps & effects">
                   <div className="flex items-center gap-2.5">
                     <button
                       type="button"
@@ -243,6 +236,16 @@ export function SettingsModal({
                     />
                   </div>
                 </SettingRow>
+                <SettingRow label="Show FPS" hint="Display a small frame rate counter in match">
+                  <Segmented<'on' | 'off'>
+                    value={(settings.showPerf ?? false) ? 'on' : 'off'}
+                    onChange={(v) => set('showPerf', v === 'on')}
+                    options={[
+                      { label: 'ON', value: 'on' },
+                      { label: 'OFF', value: 'off' },
+                    ]}
+                  />
+                </SettingRow>
               </div>
             )}
 
@@ -256,6 +259,25 @@ export function SettingsModal({
               />
             )}
           </div>
+        </div>
+
+        {/* Footer */}
+        <div className="flex items-center justify-between border-t border-[var(--orunk-border)] bg-[rgba(0,0,0,0.2)] px-5 py-3">
+          <button
+            type="button"
+            onClick={resetToDefaults}
+            className="tactical-btn flex items-center gap-1.5 px-3 py-1.5 text-[11px] text-[#cbd5e1]"
+          >
+            <RotateCcw size={12} />
+            Reset Defaults
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            className="tactical-btn px-5 py-1.5 text-[11px]"
+          >
+            Done
+          </button>
         </div>
       </div>
     </div>

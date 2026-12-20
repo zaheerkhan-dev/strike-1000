@@ -8,7 +8,6 @@ import { useState } from 'react';
 import { Check, MoveHorizontal, Sparkles } from 'lucide-react';
 import { BASE_FOV } from '../../game/constants';
 import { SKINS, SKIN_ORDER } from '../../game/renderer/skins';
-import { hasAuthoredWeapon } from '../../game/renderer/weapon-models';
 import type { MatchSettings, WeaponId } from '../../game/types';
 import { WEAPONS, WEAPON_ORDER } from '../../game/weapons/weapon-specs';
 import { Segmented, skinTriPalette } from './SettingsControls';
@@ -55,7 +54,6 @@ export function ArmoryScreen({
 
   const w = WEAPONS[inspectId];
   const isEquipped = settings.startWeapon === inspectId;
-  const isAuthored = hasAuthoredWeapon(inspectId);
 
   const opticSupported = inspectId === 1 || inspectId === 2;
   const opticOn =
@@ -93,11 +91,6 @@ export function ArmoryScreen({
           <div className="mt-1.5 flex items-center gap-2 text-[11px] text-[var(--orunk-muted)]">
             <MoveHorizontal size={12} />
             <span>Drag to rotate · Scroll / Pinch to zoom</span>
-            {!isAuthored && (
-              <span className="rounded-[3px] border border-[rgba(255,255,255,0.12)] bg-[rgba(255,255,255,0.05)] px-1.5 py-0.5 text-[10px] text-[#cbd5e1]">
-                High-detail model coming soon
-              </span>
-            )}
           </div>
         </div>
 
@@ -255,20 +248,8 @@ export function ArmoryScreen({
           )}
         </div>
 
-        {/* Bottom Primary Equip Action + Arsenal Rule */}
-        <div className="space-y-3 border-t border-[var(--orunk-border)] pt-4">
-          <div className="flex items-center justify-between">
-            <span className="text-[11.5px] text-[var(--orunk-muted)]">All 5 weapons in match</span>
-            <Segmented<'on' | 'off'>
-              value={settings.allWeapons ? 'on' : 'off'}
-              onChange={(v) => onChange({ ...settings, allWeapons: v === 'on' })}
-              options={[
-                { label: 'ON', value: 'on' },
-                { label: 'OFF', value: 'off' },
-              ]}
-            />
-          </div>
-
+        {/* Bottom Primary Equip Action */}
+        <div className="border-t border-[var(--orunk-border)] pt-4">
           <button
             type="button"
             disabled={isEquipped}

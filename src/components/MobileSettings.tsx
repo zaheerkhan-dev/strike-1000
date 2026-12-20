@@ -1,4 +1,4 @@
-import { Compass, Crosshair, Gauge, Hand, LayoutGrid, Move3d, Vibrate } from 'lucide-react';
+import { Compass, Crosshair, Hand, LayoutGrid, Move3d } from 'lucide-react';
 import type { AimAssist, GyroMode, MatchSettings, StanceMode, StickMode } from '../game/types';
 import { gyro } from '../game/input/gyro';
 import { PRESETS, PRESET_ORDER } from '../game/input/touch-layout';
@@ -181,16 +181,6 @@ export function MobileSettings({
                 format={(v) => v.toFixed(2)}
               />
             </MRow>
-            <MRow label="Smoothing" hint="0 = raw and snappy · 1 = heavy">
-              <MSlider
-                value={settings.gyroSmooth}
-                min={0}
-                max={1}
-                step={0.05}
-                onChange={(v) => set('gyroSmooth', v)}
-                format={(v) => v.toFixed(2)}
-              />
-            </MRow>
             <MRow label="Recenter" hint="Re-zero to where you are aiming now">
               <button
                 type="button"
@@ -217,7 +207,7 @@ export function MobileSettings({
             ]}
           />
         </MRow>
-        <MRow label="Touch Look Sensitivity" hint="Independent of mouse sensitivity">
+        <MRow label="Touch Sensitivity" hint="Drag-to-aim look speed">
           <MSlider
             value={settings.touchSens}
             min={0.8}
@@ -227,26 +217,16 @@ export function MobileSettings({
             format={(v) => v.toFixed(1)}
           />
         </MRow>
-        <MRow label="Flick Acceleration" hint="0 = linear · 1 = strong ramp">
-          <MSlider
-            value={settings.touchAccel}
-            min={0}
-            max={1}
-            step={0.05}
-            onChange={(v) => set('touchAccel', v)}
-            format={(v) => v.toFixed(2)}
-          />
-        </MRow>
       </Section>
 
-      {/* --------------------------------------------------------- movement */}
-      <Section icon={<Move3d size={12} />} title="Movement & input">
+      {/* ---------------------------------------------------------- controls */}
+      <Section icon={<Hand size={12} />} title="Touch Controls">
         <MRow
           label="Joystick"
           hint={
             settings.stickMode === 'floating'
-              ? 'Spawns under your thumb anywhere on the left'
-              : 'Stays anchored to its slot on the layout'
+              ? 'Spawns under your thumb on the left side'
+              : 'Stays anchored in one spot'
           }
         >
           <MSeg<StickMode>
@@ -258,21 +238,7 @@ export function MobileSettings({
             ]}
           />
         </MRow>
-        <MRow label="Fire-Drag Aim" hint="Slide a held fire button to aim while shooting">
-          <MSeg<'on' | 'off'>
-            value={settings.fireDragAim ? 'on' : 'off'}
-            onChange={(v) => set('fireDragAim', v === 'on')}
-            options={[
-              { label: 'OFF', value: 'off' },
-              { label: 'ON', value: 'on' },
-            ]}
-          />
-        </MRow>
-      </Section>
-
-      {/* ---------------------------------------------------------- stances */}
-      <Section icon={<Hand size={12} />} title="Stance & zoom">
-        <MRow label="Crouch Button" hint="Hold to duck, or tap to latch">
+        <MRow label="Crouch Button" hint="Hold to duck, or tap to toggle">
           <MSeg<StanceMode>
             value={settings.crouchMode}
             onChange={(v) => set('crouchMode', v)}
@@ -282,7 +248,7 @@ export function MobileSettings({
             ]}
           />
         </MRow>
-        <MRow label="Zoom Button" hint="AWP cycles 3× → 8× → off either way">
+        <MRow label="Zoom Button" hint="AWP always cycles 3× → 8× → off">
           <MSeg<StanceMode>
             value={settings.zoomMode}
             onChange={(v) => set('zoomMode', v)}
@@ -292,17 +258,7 @@ export function MobileSettings({
             ]}
           />
         </MRow>
-        <MRow label="Sprint Aid" hint="1.12× when the stick is pegged forward">
-          <MSeg<'on' | 'off'>
-            value={settings.sprintAid ? 'on' : 'off'}
-            onChange={(v) => set('sprintAid', v === 'on')}
-            options={[
-              { label: 'OFF', value: 'off' },
-              { label: 'SPRINT AID', value: 'on' },
-            ]}
-          />
-        </MRow>
-        <MRow label="Haptics" hint="Vibration on fire, hit and death">
+        <MRow label="Vibration" hint="Haptic feedback on fire and hit">
           <MSeg<'on' | 'off'>
             value={settings.haptics ? 'on' : 'off'}
             onChange={(v) => set('haptics', v === 'on')}
@@ -315,8 +271,8 @@ export function MobileSettings({
       </Section>
 
       {/* ---------------------------------------------------------- layout */}
-      <Section icon={<LayoutGrid size={12} />} title="Control layout">
-        <MRow label="Active Layout" hint="Presets are starting points — edit freely">
+      <Section icon={<LayoutGrid size={12} />} title="Control Layout">
+        <MRow label="Active Layout">
           <span className="font-mono-t text-[10px] text-[var(--orunk-accent)]">{presetLabel}</span>
         </MRow>
         <div className="grid grid-cols-2 gap-1">
@@ -341,17 +297,7 @@ export function MobileSettings({
         >
           <Move3d size={12} /> CUSTOMIZE CONTROLS
         </button>
-        <div className="flex items-start gap-1.5 text-[9px] leading-tight text-[var(--orunk-muted)]">
-          <Vibrate size={10} className="mt-0.5 shrink-0" />
-          Drag any button in the editor, resize it, fade it or hide it. Your layout is saved on this
-          device.
-        </div>
       </Section>
-
-      <div className="flex items-center gap-1.5 border-t border-[var(--orunk-border)] pt-2 text-[9px] text-[var(--orunk-muted)]">
-        <Gauge size={10} />
-        Gyro is additive with thumb drag — they never fight for the camera.
-      </div>
     </div>
   );
 }

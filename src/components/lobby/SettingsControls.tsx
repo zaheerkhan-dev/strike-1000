@@ -15,6 +15,7 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
+import { isTouchDevice } from '../../game/input/touch-input';
 import { MAX_COMBATANTS } from '../../game/constants';
 import type { BotDifficulty, MatchMode, MatchSettings, WeaponId } from '../../game/types';
 import { WEAPONS } from '../../game/weapons/weapon-specs';
@@ -156,13 +157,6 @@ export function skinTriPalette(skin: SkinDef): [string, string, string] {
   return [hex(skin.proc.metal), hex(skin.proc.wood), hex(skin.proc.steel)];
 }
 
-/** Approximate horizontal FOV on a 16:9 display from Three.js vertical FOV. */
-export function horizFov16x9(vDeg: number): number {
-  const vRad = (vDeg * Math.PI) / 180;
-  const hRad = 2 * Math.atan(Math.tan(vRad / 2) * (16 / 9));
-  return Math.round((hRad * 180) / Math.PI);
-}
-
 export const DESKTOP_BINDS: readonly [string, string][] = [
   ['WASD', 'Move'],
   ['SHIFT / C', 'Crouch'],
@@ -211,11 +205,12 @@ export function SettingsPanel({
   const [tab, setTab] = useState<PauseSettingsTab>('controls');
   const set = <K extends keyof MatchSettings>(k: K, v: MatchSettings[K]): void =>
     onChange({ ...settings, [k]: v });
+  const showTouchOption = settings.touchControls || isTouchDevice();
 
   const tabs: { id: PauseSettingsTab; label: string; icon: React.ReactNode }[] = [
-    { id: 'controls', label: 'Aim & FOV', icon: <Crosshair size={12} /> },
+    { id: 'controls', label: 'Controls', icon: <Crosshair size={12} /> },
     { id: 'system', label: 'Video & Audio', icon: <Sliders size={12} /> },
-    { id: 'match', label: 'Match & Gear', icon: <Gamepad2 size={12} /> },
+    { id: 'match', label: 'Match', icon: <Gamepad2 size={12} /> },
     ...(settings.touchControls
       ? [{ id: 'mobile' as PauseSettingsTab, label: 'Touch', icon: <Smartphone size={12} /> }]
       : []),
@@ -242,17 +237,19 @@ export function SettingsPanel({
 
       {activeTab === 'controls' && (
         <div className="divide-y divide-[rgba(255,255,255,0.05)]">
-          <SettingRow label="Mouse Sensitivity">
-            <Slider
-              value={settings.sensitivity}
-              min={0.4}
-              max={6}
-              step={0.1}
-              onChange={(v) => set('sensitivity', v)}
-              format={(v) => v.toFixed(1)}
-            />
-          </SettingRow>
-          <SettingRow label="ADS / Scope Ratio" hint="Sensitivity multiplier while zoomed">
+          {!settings.touchControls && (
+            <SettingRow label="Mouse Sensitivity">
+              <Slider
+                value={settings.sensitivity}
+                min={0.4}
+                max={6}
+                step={0.1}
+                onChange={(v) => set('sensitivity', v)}
+                format={(v) => v.toFixed(1)}
+              />
+            </SettingRow>
+          )}
+          <SettingRow label="Scope / ADS Sensitivity" hint="Speed multiplier while zoomed">
             <Slider
               value={settings.zoomSensRatio}
               min={0.4}
@@ -262,10 +259,7 @@ export function SettingsPanel({
               format={(v) => v.toFixed(2)}
             />
           </SettingRow>
-          <SettingRow
-            label="Field of View"
-            hint={`Vertical ${Math.round(settings.baseFov)}° (~${horizFov16x9(settings.baseFov)}° wide on 16:9)`}
-          >
+          <SettingRow label="Field of View" hint="Camera view angle (75° – 105°)">
             <Slider
               value={settings.baseFov}
               min={75}
@@ -275,44 +269,36 @@ export function SettingsPanel({
               format={(v) => `${Math.round(v)}°`}
             />
           </SettingRow>
-          <SettingRow label="Touch Controls" hint="On-screen joystick & mobile action pads">
-            <Segmented<'on' | 'off'>
-              value={settings.touchControls ? 'on' : 'off'}
-              onChange={(v) => set('touchControls', v === 'on')}
-              options={[
-                { label: 'ON', value: 'on' },
-                { label: 'OFF', value: 'off' },
-              ]}
-            />
-          </SettingRow>
+          {showTouchOption && (
+            <SettingRow label="Touch Controls" hint="On-screen joystick & mobile action pads">
+              <Segmented<'on' | 'off'>
+                value={settings.touchControls ? 'on' : 'off'}
+                onChange={(v) => set('touchControls', v === 'on')}
+                options={[
+                  { label: 'ON', value: 'on' },
+                  { label: 'OFF', value: 'off' },
+                ]}
+              />
+            </SettingRow>
+          )}
         </div>
       )}
 
       {activeTab === 'system' && (
         <div className="divide-y divide-[rgba(255,255,255,0.05)]">
-          <SettingRow label="Graphics Quality" hint="Lights, texture sharpness & particle range">
-            <Segmented<'ultra' | 'high' | 'balanced' | 'turbo'>
+          <SettingRow label="Graphics Quality" hint="Lighting detail, texture sharpness & effects">
+            <Segmented<'turbo' | 'balanced' | 'high' | 'ultra'>
               value={settings.graphics}
               onChange={(v) => set('graphics', v)}
               options={[
-                { label: 'ULTRA', value: 'ultra' },
+                { label: 'LOW', value: 'turbo' },
+                { label: 'MED', value: 'balanced' },
                 { label: 'HIGH', value: 'high' },
-                { label: 'BAL', value: 'balanced' },
-                { label: 'TURBO', value: 'turbo' },
+                { label: 'ULTRA', value: 'ultra' },
               ]}
             />
           </SettingRow>
-          <SettingRow label="Dynamic Resolution" hint="Auto-scales sharpness to hold 60+ FPS">
-            <Segmented<'on' | 'off'>
-              value={(settings.dynamicRes ?? true) ? 'on' : 'off'}
-              onChange={(v) => set('dynamicRes', v === 'on')}
-              options={[
-                { label: 'ON', value: 'on' },
-                { label: 'OFF', value: 'off' },
-              ]}
-            />
-          </SettingRow>
-          <SettingRow label="Master Audio">
+          <SettingRow label="Master Volume">
             <div className="flex items-center gap-2">
               <button
                 type="button"
@@ -332,7 +318,7 @@ export function SettingsPanel({
               />
             </div>
           </SettingRow>
-          <SettingRow label="Performance Overlay" hint="Live FPS, frame ms, draw calls & tris">
+          <SettingRow label="Show FPS" hint="Display a small frame rate counter in match">
             <Segmented<'on' | 'off'>
               value={(settings.showPerf ?? false) ? 'on' : 'off'}
               onChange={(v) => set('showPerf', v === 'on')}
@@ -363,9 +349,9 @@ export function SettingsPanel({
               value={settings.difficulty}
               onChange={(v) => set('difficulty', v)}
               options={[
-                { label: 'LOW', value: 'low' },
+                { label: 'EASY', value: 'low' },
                 { label: 'MED', value: 'medium' },
-                { label: 'HIGH', value: 'high' },
+                { label: 'HARD', value: 'high' },
                 { label: 'PRO', value: 'expert' },
               ]}
             />
@@ -405,7 +391,10 @@ export function SettingsPanel({
               />
             </SettingRow>
           )}
-          <SettingRow label="All Weapons" hint="Off locks everyone to the starting weapon">
+          <SettingRow
+            label="All Weapons"
+            hint={`Off locks everyone to ${WEAPONS[settings.startWeapon].short}`}
+          >
             <Segmented<'on' | 'off'>
               value={settings.allWeapons ? 'on' : 'off'}
               onChange={(v) => set('allWeapons', v === 'on')}
@@ -415,22 +404,24 @@ export function SettingsPanel({
               ]}
             />
           </SettingRow>
-          <SettingRow label="Starting Weapon" hint={WEAPONS[settings.startWeapon].name}>
-            <div className="flex gap-1">
-              {([1, 2, 3, 4, 5] as WeaponId[]).map((id) => (
-                <button
-                  key={id}
-                  type="button"
-                  data-active={settings.startWeapon === id}
-                  onClick={() => set('startWeapon', id)}
-                  className="tactical-btn px-2 py-1 text-[10.5px]"
-                  title={WEAPONS[id].name}
-                >
-                  {id}
-                </button>
-              ))}
-            </div>
-          </SettingRow>
+          {!settings.allWeapons && (
+            <SettingRow label="Locked Weapon" hint={WEAPONS[settings.startWeapon].name}>
+              <div className="flex gap-1">
+                {([1, 2, 3, 4, 5] as WeaponId[]).map((id) => (
+                  <button
+                    key={id}
+                    type="button"
+                    data-active={settings.startWeapon === id}
+                    onClick={() => set('startWeapon', id)}
+                    className="tactical-btn px-2 py-1 text-[10.5px]"
+                    title={WEAPONS[id].name}
+                  >
+                    {id}
+                  </button>
+                ))}
+              </div>
+            </SettingRow>
+          )}
           <SettingRow label="Rifle Optics" hint="Toggle red-dot sights live">
             <div className="flex gap-1.5">
               <button

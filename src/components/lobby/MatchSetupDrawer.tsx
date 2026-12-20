@@ -5,10 +5,11 @@
  * cleanly tucked away until the player wants to customize match rules.
  */
 import { useEffect } from 'react';
-import { Lock, X } from 'lucide-react';
+import { X } from 'lucide-react';
 import { MAX_COMBATANTS } from '../../game/constants';
 import { MAP_VAULT_THUMB_URL } from '../../game/assets/ui/lobby-art-data';
 import type { BotDifficulty, MatchMode, MatchSettings } from '../../game/types';
+import { WEAPONS } from '../../game/weapons/weapon-specs';
 import { Radar } from '../Radar';
 import { Segmented, SettingRow, Stepper } from './SettingsControls';
 
@@ -73,20 +74,20 @@ export function MatchSetupDrawer({
           </button>
         </div>
 
-        <div className="no-scrollbar flex-1 space-y-5 overflow-y-auto px-5 py-4">
-          {/* Active Map Showcase + Coming Soon Slot */}
+        <div className="no-scrollbar flex-1 space-y-3.5 overflow-y-auto px-5 py-3.5">
+          {/* Active Map Showcase */}
           <div>
-            <div className="panel-title mb-2">Arena</div>
-            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-[1fr_118px]">
+            <div className="panel-title mb-1.5">Arena</div>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_104px]">
               <div className="relative overflow-hidden rounded-[6px] border border-[var(--orunk-accent)] bg-[#0b0e14]">
                 <img
                   src={MAP_VAULT_THUMB_URL}
                   alt="Sandstone Vault"
-                  className="h-[112px] w-full object-cover"
+                  className="h-[92px] w-full object-cover"
                 />
                 <div className="absolute inset-0 bg-gradient-to-t from-[rgba(7,9,13,0.92)] via-[rgba(7,9,13,0.25)] to-transparent" />
-                <div className="absolute bottom-2.5 left-3 right-3">
-                  <div className="font-heading text-[18px] font-bold uppercase leading-none tracking-[0.06em] text-white">
+                <div className="absolute bottom-2 left-3 right-3">
+                  <div className="font-heading text-[17px] font-bold uppercase leading-none tracking-[0.06em] text-white">
                     Sandstone Vault
                   </div>
                   <div className="mt-0.5 text-[10.5px] text-[#cbd5e1]">
@@ -95,28 +96,18 @@ export function MatchSetupDrawer({
                 </div>
               </div>
 
-              <div className="flex flex-col items-center justify-center rounded-[6px] border border-[var(--orunk-border)] bg-[rgba(9,12,17,0.85)] p-1.5">
-                <div className="h-[96px] w-[96px]">
+              <div className="flex flex-col items-center justify-center rounded-[6px] border border-[var(--orunk-border)] bg-[rgba(9,12,17,0.85)] p-1">
+                <div className="h-[84px] w-[84px]">
                   <Radar blips={[]} />
                 </div>
               </div>
-            </div>
-
-            <div className="mt-2 flex items-center justify-between rounded-[5px] border border-dashed border-[rgba(255,255,255,0.1)] bg-[rgba(255,255,255,0.02)] px-3 py-2 text-[11px] text-[var(--orunk-muted)]">
-              <span className="flex items-center gap-2">
-                <Lock size={12} className="opacity-70" />
-                More arenas coming soon
-              </span>
-              <span className="font-heading text-[10px] uppercase tracking-[0.12em] opacity-60">
-                Locked
-              </span>
             </div>
           </div>
 
           {/* Game Mode Cards */}
           <div>
-            <div className="panel-title mb-2">Game Mode</div>
-            <div className="grid grid-cols-1 gap-2">
+            <div className="panel-title mb-1.5">Game Mode</div>
+            <div className="grid grid-cols-1 gap-1.5">
               {MODE_CARDS.map((m) => {
                 const active = settings.mode === m.id;
                 return (
@@ -125,7 +116,7 @@ export function MatchSetupDrawer({
                     type="button"
                     data-active={active}
                     onClick={() => set('mode', m.id)}
-                    className="skin-card flex-row items-center justify-between px-3.5 py-2.5"
+                    className="skin-card flex-row items-center justify-between px-3 py-2"
                   >
                     <div>
                       <div className="font-heading text-[14px] font-bold uppercase tracking-[0.07em] text-[#f8fafc]">
@@ -153,9 +144,9 @@ export function MatchSetupDrawer({
                 value={settings.difficulty}
                 onChange={(v) => set('difficulty', v)}
                 options={[
-                  { label: 'LOW', value: 'low' },
+                  { label: 'EASY', value: 'low' },
                   { label: 'MED', value: 'medium' },
-                  { label: 'HIGH', value: 'high' },
+                  { label: 'HARD', value: 'high' },
                   { label: 'PRO', value: 'expert' },
                 ]}
               />
@@ -191,7 +182,10 @@ export function MatchSetupDrawer({
               </SettingRow>
             )}
 
-            <SettingRow label="All Weapons" hint="Off locks everyone to the starting weapon">
+            <SettingRow
+              label="All Weapons"
+              hint={`Off locks everyone to ${WEAPONS[settings.startWeapon].short}`}
+            >
               <Segmented<'on' | 'off'>
                 value={settings.allWeapons ? 'on' : 'off'}
                 onChange={(v) => set('allWeapons', v === 'on')}

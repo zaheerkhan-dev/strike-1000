@@ -54,6 +54,9 @@ function sanitizeSettings(s: MatchSettings): MatchSettings {
     roundLimit,
     baseFov,
     startWeapon,
+    dynamicRes: true,
+    fireDragAim: true,
+    sprintAid: false,
   };
 }
 

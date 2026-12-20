@@ -407,75 +407,78 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
   const perfPill = snap.perf ? (
     <div
       data-testid="perf-telemetry"
-      className="hud-pill flex items-center gap-2 px-2.5 py-1 font-mono-t text-[10px]"
+      className="hud-pill flex items-center gap-1.5 px-2.5 py-1 font-mono-t text-[10px]"
     >
       <span
+        className="font-semibold"
         style={{
           color:
-            snap.perf.frameMs < 17.5
+            snap.perf.fps >= 55
               ? '#3dd68c'
-              : snap.perf.frameMs < 23
+              : snap.perf.fps >= 38
                 ? '#f5a623'
                 : '#f05a4a',
         }}
       >
-        {snap.perf.fps} FPS
+        {snap.perf.fps}
       </span>
-      <span className="text-[var(--orunk-muted)]">{snap.perf.frameMs.toFixed(1)}ms</span>
-      <span className="text-[#f4f6f8]">{snap.perf.drawCalls} DC</span>
-      <span className="text-[var(--orunk-muted)]">
-        {(snap.perf.triangles / 1000).toFixed(1)}kΔ
-      </span>
-      <span className="text-[var(--orunk-muted)]">{snap.perf.dpr.toFixed(2)}×</span>
-      <span className="text-[var(--orunk-accent)]">{snap.perf.activeLights}L</span>
+      <span className="hud-caption text-[8.5px]">FPS</span>
     </div>
   ) : null;
 
   const feedBlock = (
     <>
-      {!compact &&
-        (perfPill ? (
-          <div className="mb-1">{perfPill}</div>
-        ) : (
-          <div className="hud-pill mb-1 flex items-center gap-2 px-2.5 py-1">
-            <span className="hud-caption text-[8.5px]">FPS</span>
-            <span className="font-mono-t text-[11px] font-semibold text-[#f4f6f8]">
-              {snap.fps}
+      {!compact && perfPill && <div className="mb-1">{perfPill}</div>}
+      {snap.killfeed.slice(compact ? -3 : -5).map((k) => {
+        const killerColor = isFfa
+          ? k.killer === 'YOU'
+            ? '#f5a623'
+            : '#e2e8f0'
+          : k.killerTeam === 'CT'
+            ? '#8fc7f8'
+            : '#f8a596';
+        const victimColor = isFfa
+          ? k.victim === 'YOU'
+            ? '#f5a623'
+            : '#cbd5e1'
+          : k.victimTeam === 'CT'
+            ? '#8fc7f8'
+            : '#f8a596';
+        const accentBorder = isFfa
+          ? k.killer === 'YOU' || k.victim === 'YOU'
+            ? '#f5a623'
+            : 'rgba(255,255,255,0.28)'
+          : k.killerTeam === 'CT'
+            ? '#5aa9f0'
+            : '#f06449';
+        return (
+          <div
+            key={k.id}
+            className="feed-row hud-pill flex items-center gap-1.5 px-2.5 py-1 text-[11px]"
+            style={{ borderLeft: `2px solid ${accentBorder}` }}
+          >
+            <span
+              style={{ color: killerColor }}
+              className="font-heading text-[12px] font-semibold tracking-[0.04em]"
+            >
+              {k.killer}
             </span>
-            <span className="font-mono-t text-[10px] text-[var(--orunk-muted)]">
-              {snap.frameMs.toFixed(1)}ms
+            {k.headshot ? (
+              <Crosshair size={11} className="text-[var(--orunk-accent)]" />
+            ) : (
+              <span className="rounded-[2px] bg-[rgba(255,255,255,0.08)] px-1 font-mono-t text-[8.5px] text-[rgba(244,246,248,0.72)]">
+                {k.weapon}
+              </span>
+            )}
+            <span
+              style={{ color: victimColor }}
+              className="font-heading text-[12px] font-semibold tracking-[0.04em]"
+            >
+              {k.victim}
             </span>
           </div>
-        ))}
-      {snap.killfeed.slice(compact ? -3 : -5).map((k) => (
-        <div
-          key={k.id}
-          className="feed-row hud-pill flex items-center gap-1.5 px-2.5 py-1 text-[11px]"
-          style={{
-            borderLeft: `2px solid ${k.killerTeam === 'CT' ? '#5aa9f0' : '#f06449'}`,
-          }}
-        >
-          <span
-            style={{ color: k.killerTeam === 'CT' ? '#8fc7f8' : '#f8a596' }}
-            className="font-heading text-[12px] font-semibold tracking-[0.04em]"
-          >
-            {k.killer}
-          </span>
-          {k.headshot ? (
-            <Crosshair size={11} className="text-[var(--orunk-accent)]" />
-          ) : (
-            <span className="rounded-[2px] bg-[rgba(255,255,255,0.08)] px-1 font-mono-t text-[8.5px] text-[rgba(244,246,248,0.72)]">
-              {k.weapon}
-            </span>
-          )}
-          <span
-            style={{ color: k.victimTeam === 'CT' ? '#8fc7f8' : '#f8a596' }}
-            className="font-heading text-[12px] font-semibold tracking-[0.04em]"
-          >
-            {k.victim}
-          </span>
-        </div>
-      ))}
+        );
+      })}
     </>
   );
 
@@ -497,7 +500,7 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
 
       <div
         className={`flex flex-col items-center justify-center border-x border-[rgba(255,255,255,0.08)] ${
-          compact ? 'w-[58px] px-1 py-1' : 'w-[92px] px-3 py-1.5'
+          compact ? 'min-w-[72px] px-1.5 py-1' : 'min-w-[116px] px-3 py-1.5'
         }`}
       >
         <span
@@ -506,7 +509,7 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
         >
           {roundClock}
         </span>
-        <span className="font-heading text-[9px] font-semibold tracking-[0.14em] text-[var(--orunk-muted)]">
+        <span className="font-heading whitespace-nowrap text-[9px] font-semibold tracking-[0.14em] text-[var(--orunk-muted)]">
           {roundLabel}
         </span>
       </div>
@@ -640,7 +643,13 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
               textShadow: '0 1px 6px rgba(0,0,0,0.9)',
             }}
           >
-            {snap.headshot > 0 ? 'HEADSHOT +1' : 'ELIMINATION +1'}
+            {snap.mode === 'ELIMINATION'
+              ? snap.headshot > 0
+                ? 'HEADSHOT'
+                : 'ELIMINATED'
+              : snap.headshot > 0
+                ? 'HEADSHOT +1'
+                : 'ELIMINATION +1'}
           </span>
         </div>
       )}
@@ -769,12 +778,12 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
         </div>
       )}
 
-      {/* death overlay */}
-      {!snap.alive && (
+      {/* death overlay (suppressed during ROUND_OVER so it never collides with round banner) */}
+      {!snap.alive && snap.roundState === 'LIVE' && (
         <div className="absolute inset-0 z-[14] flex flex-col items-center justify-center bg-[rgba(6,8,12,0.52)] backdrop-blur-[2px]">
           <div className="hud-caption text-[#f05a4a]">ELIMINATED</div>
           <div className="font-heading mt-1 text-3xl font-bold tracking-[0.18em] text-[#f8fafc] sm:text-4xl">
-            {snap.respawnIn < 900 ? `RESPAWN IN ${Math.ceil(snap.respawnIn)}` : 'SPECTATING'}
+            {snap.respawnIn < 900 ? `RESPAWN IN ${Math.ceil(snap.respawnIn)}` : 'WAITING FOR NEXT ROUND'}
           </div>
         </div>
       )}
