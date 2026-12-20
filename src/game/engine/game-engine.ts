@@ -127,10 +127,10 @@ const BOUND_GAME_CODES = new Set([
   'KeyV',
   'KeyG',
   'Space',
+  'ControlLeft',
+  'ControlRight',
   'ShiftLeft',
   'ShiftRight',
-  'AltLeft',
-  'AltRight',
   'Digit1',
   'Digit2',
   'Digit3',
@@ -2724,15 +2724,16 @@ export class GameEngine {
       const rz = -Math.sin(this.baseYaw);
       const wishX = fx * forward + rx * strafe;
       const wishZ = fz * forward + rz * strafe;
-      // Browser-safe stance bindings: Shift / C for Crouch (never Ctrl, which triggers
-      // browser-reserved Ctrl+W tab-close / Ctrl+D / Ctrl+A while strafing), Alt for Silent Walk.
+      // Classic FPS stance bindings: Ctrl / C for Crouch, Shift for Silent Walk.
       const crouch =
         this.touchCrouch ||
-        this.keys.has('ShiftLeft') ||
-        this.keys.has('ShiftRight') ||
+        this.keys.has('ControlLeft') ||
+        this.keys.has('ControlRight') ||
         this.keys.has('KeyC');
       const walk =
-        this.touchWalk || this.keys.has('AltLeft') || this.keys.has('AltRight');
+        this.touchWalk ||
+        this.keys.has('ShiftLeft') ||
+        this.keys.has('ShiftRight');
       const mi = this.moveInputScratch;
       mi.wishX = wishX;
       mi.wishZ = wishZ;

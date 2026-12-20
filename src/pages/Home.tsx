@@ -436,7 +436,7 @@ function GameScreen({
                 ? settings.gyro !== 'off'
                   ? 'STICK MOVE · DRAG + GYRO AIM · DUAL FIRE'
                   : 'LEFT STICK MOVE · DRAG TO AIM · FIRE BUTTON'
-                : 'WASD · MOUSE AIM · SHIFT/C CROUCH · LMB FIRE · RMB ADS'}
+                : 'WASD · MOUSE AIM · CTRL/C CROUCH · SHIFT WALK · LMB FIRE · RMB ADS'}
             </span>
           </button>
           <button

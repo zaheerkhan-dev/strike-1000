@@ -159,9 +159,9 @@ export function skinTriPalette(skin: SkinDef): [string, string, string] {
 
 export const DESKTOP_BINDS: readonly [string, string][] = [
   ['WASD', 'Move'],
-  ['SHIFT / C', 'Crouch'],
+  ['CTRL / C', 'Crouch'],
   ['SPACE', 'Jump'],
-  ['ALT', 'Silent Walk'],
+  ['SHIFT', 'Silent Walk'],
   ['LMB / RMB', 'Fire / ADS'],
   ['1–5', 'Weapons'],
   ['6–8 / G', 'Grenades'],
