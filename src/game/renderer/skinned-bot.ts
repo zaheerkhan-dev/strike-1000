@@ -22,10 +22,13 @@ import {
 } from './character-catalog';
 import {
   disposeCharacterAssets,
+  loadOperatorAnimations,
   preloadLoadoutAssets,
   type LoadedLoadoutBundle,
+  type OperatorAnimationPack,
 } from './character-assets';
 import { ModularOperatorRig } from './character-assembler';
+import { OperatorAnimator, type AnimatedPoseInput } from './operator-animator';
 import {
   Ragdoll,
   RG_CHEST,
@@ -54,6 +57,7 @@ export const WEAPON_GLB_URLS: Partial<Record<WeaponId, string>> = {};
 export interface CachedCharacter {
   readonly loadout: CharacterLoadout;
   readonly bundle: LoadedLoadoutBundle;
+  readonly animations: OperatorAnimationPack | null;
   readonly hipsHeight: number;
 }
 
@@ -110,11 +114,18 @@ export function loadSkinnedCharacter(team: Team): Promise<CachedCharacter | null
     const gen = botAssetGen;
     p = (async () => {
       try {
-        const bundle = await preloadLoadoutAssets(loadout);
+        const [bundle, animations] = await Promise.all([
+          preloadLoadoutAssets(loadout),
+          loadOperatorAnimations().catch((err) => {
+            console.warn('[skinned-bot] V9 animation pack failed to load, falling back to procedural IK:', err);
+            return null;
+          }),
+        ]);
         if (gen !== botAssetGen) return null;
         const entry: CachedCharacter = {
           loadout,
           bundle,
+          animations,
           hipsHeight: bundle.base.hipsHeight,
         };
         charCache.set(team, entry);
@@ -276,6 +287,8 @@ export interface SkinnedPoseInput {
 export class SkinnedBotRig {
   readonly root = new THREE.Group();
   readonly operator: ModularOperatorRig;
+  readonly animator: OperatorAnimator | null;
+  readonly weaponSocket: THREE.Group | null;
   readonly hipsHeight: number;
 
   private hips: BoneRest;
@@ -438,6 +451,35 @@ export class SkinnedBotRig {
     ];
     if (bHandL) this.floorProbes.push({ bone: bHandL, radius: 0.045 });
     if (bHandR) this.floorProbes.push({ bone: bHandR, radius: 0.045 });
+
+    // Attach baked 20-clip V9 OperatorAnimator + WeaponSocket directly onto RightHand
+    if (cached.animations) {
+      this.animator = new OperatorAnimator(this.operator, cached.animations);
+      this.weaponSocket = this.animator.weaponSocket;
+    } else {
+      this.animator = null;
+      this.weaponSocket = null;
+    }
+  }
+
+  /** Drive the skinned rig using the 20-clip baked V9 AnimationMixer + grip morphs. */
+  applyAnimated(input: AnimatedPoseInput): void {
+    this.animator?.update(input);
+  }
+
+  /** Pause the AnimationMixer & relax grip morphs cleanly before Verlet ragdoll takes over. */
+  suspendForRagdoll(): void {
+    this.animator?.suspendForRagdoll();
+  }
+
+  /** Register a socket-mounted M4A1/AK-47 clone so its magazine detaches smoothly during reload. */
+  registerSocketWeapon(weaponId: WeaponId, weaponClone: THREE.Object3D): void {
+    this.animator?.registerSocketWeapon(weaponId, weaponClone);
+  }
+
+  /** Reset V9 AnimationMixer cleanly on respawn. */
+  resetAnimator(): void {
+    this.animator?.reset();
   }
 
   /** Forward far-distance accessory culling to the modular outfit rig. */
@@ -453,6 +495,7 @@ export class SkinnedBotRig {
       r.bone.quaternion.copy(r.bindLocalQuat);
     }
     this.operator.resetKneeCorrectives();
+    this.operator.resetGripWeights();
   }
 
   /** Lowest skinned body Y in world space (<= 0), using 13 anatomical bone clearance spheres. */
@@ -917,6 +960,7 @@ export class SkinnedBotRig {
   }
 
   dispose(): void {
+    this.animator?.dispose();
     this.operator.dispose();
     this.root.removeFromParent();
   }

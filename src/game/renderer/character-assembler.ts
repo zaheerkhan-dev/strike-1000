@@ -26,6 +26,7 @@ import {
   type LoadedLoadoutBundle,
   type SlotAssetTemplate,
 } from './character-assets';
+import { GRIP_KEYS } from './hand-grips';
 
 interface EquippedSlotRuntime {
   readonly def: OutfitItemDef;
@@ -41,6 +42,14 @@ interface KneeDriverTarget {
   readonly mesh: THREE.SkinnedMesh;
   readonly capIndex: number;
   readonly volumeIndex: number;
+}
+
+interface GripMorphTarget {
+  readonly mesh: THREE.SkinnedMesh;
+  readonly i0: number;
+  readonly i1: number;
+  readonly i2: number;
+  readonly i3: number;
 }
 
 const SQRT2_MINUS_1 = Math.SQRT2 - 1;
@@ -112,7 +121,10 @@ export class ModularOperatorRig {
   private readonly equipped = new Map<OutfitSlotId, EquippedSlotRuntime>();
   private readonly subToggles = new Map<string, boolean>();
   private readonly kneeRestQuats = new Map<'Left' | 'Right', { bone: THREE.Bone; restQ: THREE.Quaternion }>();
+  private readonly boneByName = new Map<string, THREE.Bone>();
   private kneeDrivers: KneeDriverTarget[] = [];
+  private gripTargets: GripMorphTarget[] = [];
+  private lastGripWeights: [number, number, number, number] = [0, 0, 0, 0];
   private farDetail = false;
   private disposed = false;
 
@@ -122,6 +134,11 @@ export class ModularOperatorRig {
     this.skeleton = inst.skeleton;
     this.hipsHeight = baseTpl.hipsHeight;
     this.bodyParts = inst.bodyParts;
+    for (let i = 0; i < this.skeleton.bones.length; i++) {
+      const b = this.skeleton.bones[i];
+      this.boneByName.set(b.name, b);
+    }
+    this.rebuildGripTargets();
 
     // Recover exact rest local knee rotations from inverse bind matrices (Astra V2 equipPants formula)
     for (const side of ['Left', 'Right'] as const) {
@@ -207,6 +224,7 @@ export class ModularOperatorRig {
 
     this.equipped.set(def.slot, { def, groupNodes, meshes, extraSkeletons });
     this.rebuildKneeDrivers();
+    this.rebuildGripTargets();
     this.syncCouplings();
   }
 
@@ -226,6 +244,7 @@ export class ModularOperatorRig {
     this.equipped.delete(slot);
     if (resync) {
       this.rebuildKneeDrivers();
+      this.rebuildGripTargets();
       this.syncCouplings();
     }
   }
@@ -348,6 +367,52 @@ export class ModularOperatorRig {
     }
   }
 
+  getBone(name: string): THREE.Bone | null {
+    return this.boneByName.get(name) ?? null;
+  }
+
+  private rebuildGripTargets(): void {
+    this.gripTargets = [];
+    this.root.traverse((obj) => {
+      const sm = obj as THREE.SkinnedMesh;
+      if (!sm.isSkinnedMesh || !sm.morphTargetDictionary || !sm.morphTargetInfluences) return;
+      const d = sm.morphTargetDictionary;
+      const i0 = d[GRIP_KEYS[0]];
+      const i1 = d[GRIP_KEYS[1]];
+      const i2 = d[GRIP_KEYS[2]];
+      const i3 = d[GRIP_KEYS[3]];
+      if (i0 === undefined || i1 === undefined || i2 === undefined || i3 === undefined) return;
+      this.gripTargets.push({ mesh: sm, i0, i1, i2, i3 });
+      // Sync newly attached gloves/hands immediately to current grip state
+      sm.morphTargetInfluences[i0] = this.lastGripWeights[0];
+      sm.morphTargetInfluences[i1] = this.lastGripWeights[1];
+      sm.morphTargetInfluences[i2] = this.lastGripWeights[2];
+      sm.morphTargetInfluences[i3] = this.lastGripWeights[3];
+    });
+  }
+
+  /** Apply all 4 V9 hand grip morph targets onto both `Body_Hands` and `Slot_Gloves`. */
+  setGripWeights(w0: number, w1: number, w2: number, w3: number): void {
+    this.lastGripWeights[0] = w0;
+    this.lastGripWeights[1] = w1;
+    this.lastGripWeights[2] = w2;
+    this.lastGripWeights[3] = w3;
+    for (let i = 0; i < this.gripTargets.length; i++) {
+      const t = this.gripTargets[i];
+      const inf = t.mesh.morphTargetInfluences;
+      if (!inf) continue;
+      inf[t.i0] = w0;
+      inf[t.i1] = w1;
+      inf[t.i2] = w2;
+      inf[t.i3] = w3;
+    }
+  }
+
+  /** Relax all 4 hand grip morph targets back to neutral open Basis (0). */
+  resetGripWeights(): void {
+    this.setGripWeights(0, 0, 0, 0);
+  }
+
   /** Reset corrective knee morphs to neutral bind pose (0). */
   resetKneeCorrectives(): void {
     for (let i = 0; i < this.kneeDrivers.length; i++) {
@@ -368,6 +433,7 @@ export class ModularOperatorRig {
     });
     this.equipped.clear();
     this.kneeDrivers = [];
+    this.gripTargets = [];
     this.skeleton.dispose();
     this.root.removeFromParent();
   }

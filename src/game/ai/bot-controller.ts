@@ -8,6 +8,7 @@
  * discipline) — never immunity to the simulation.
  */
 import {
+  BOT_CROUCH_HEIGHT,
   BOT_EYE,
   BOT_EYE_CROUCH,
   BOT_HEIGHT,
@@ -1140,7 +1141,7 @@ export class BotController {
         bot.crouchWanted = false;
         // Keep standing back up & recovering recoil cleanly while blinded (never stuck crouched!)
         bot.crouch += (0 - bot.crouch) * (1 - Math.exp(-11 * dt));
-        bot.height = BOT_HEIGHT - (BOT_HEIGHT - 1.12) * bot.crouch;
+        bot.height = BOT_HEIGHT - (BOT_HEIGHT - BOT_CROUCH_HEIGHT) * bot.crouch;
         bot.eye = BOT_EYE - (BOT_EYE - BOT_EYE_CROUCH) * bot.crouch;
         const recBlind = Math.exp(-specBlind.recoilRecovery * dt);
         bot.recoilPitch *= recBlind;
@@ -1263,7 +1264,7 @@ export class BotController {
       /* crouch posture */
       const targetCrouch = bot.crouchWanted ? 1 : 0;
       bot.crouch += (targetCrouch - bot.crouch) * (1 - Math.exp(-11 * dt));
-      bot.height = BOT_HEIGHT - (BOT_HEIGHT - 1.12) * bot.crouch;
+      bot.height = BOT_HEIGHT - (BOT_HEIGHT - BOT_CROUCH_HEIGHT) * bot.crouch;
       bot.eye = BOT_EYE - (BOT_EYE - BOT_EYE_CROUCH) * bot.crouch;
 
       /* perception at 10 Hz, staggered */

@@ -23,9 +23,12 @@ import {
   loadWorldWeaponGlb,
 } from './skinned-bot';
 import {
+  loadWeaponSocketLod,
   registerWorldWeaponClone,
   unregisterWorldWeaponClone,
 } from './weapon-models';
+import { SOCKET_WEAPON_FITS } from './hand-grips';
+import type { AnimatedPoseInput } from './operator-animator';
 import {
   Ragdoll,
   RG_CHEST,
@@ -1500,6 +1503,8 @@ export interface BotPose {
   hitFlinch?: number;
   /** M84 flashbang blindness intensity (0..1): raises left hand over visor. */
   blinded?: number;
+  /** Frame delta time in seconds for real-time V9 AnimationMixer stepping. */
+  dt?: number;
   /** Frustum-culled offscreen bot: skip expensive gait/IK trig & hide skinned GPU draw calls. */
   skipDetail?: boolean;
   /** World distance from active camera (m) for modular accessory/morph detail scaling. */
@@ -1535,12 +1540,29 @@ export class BotModel {
   private flashMat: THREE.MeshBasicMaterial;
   private shadow: THREE.Mesh;
 
-  /** High-detail rigged PBR SkinnedMesh (swaps in automatically when `/models/{ct,t}.glb` loads). */
+  /** High-detail rigged PBR SkinnedMesh (swaps in automatically when modular assets load). */
   private skinned: SkinnedBotRig | null = null;
+  private socketWeaponMode = false;
   private procMeshes: THREE.Mesh[] = [];
   private disposed = false;
   /** Resolves once the async PBR character & weapon `.glb` assets finish loading (or fallback). */
   readonly ready: Promise<void>;
+  private animInputScratch: AnimatedPoseInput = {
+    dt: 0,
+    yaw: 0,
+    pitch: 0,
+    crouch: 0,
+    speed: 0,
+    velX: 0,
+    velZ: 0,
+    weapon: 2,
+    reloading: false,
+    reloadProgress: 0,
+    firing: 0,
+    hitFlinch: 0,
+    blinded: 0,
+    farDetail: false,
+  };
 
   private prevYaw = 0;
   private lastSkipDetail = false;
@@ -1722,13 +1744,56 @@ export class BotModel {
       for (let i = 0; i < this.procMeshes.length; i++) {
         this.procMeshes[i].visible = false;
       }
+      let pSocket: Promise<void> | undefined;
+      if (this.skinned.weaponSocket) {
+        pSocket = this.enableSocketWeaponMode();
+      }
       if (this.rag.ready) {
+        this.skinned.suspendForRagdoll();
         this.ragPoseDirty = true;
         this.skinned.applyFromRagdoll(this.rag, this.group.position.x, this.group.position.z);
       }
+      return pSocket;
     });
     const pWep = this.ensureWeaponGlb(initialWeapon);
     this.ready = Promise.all([pChar, pWep]).then(() => undefined);
+  }
+
+  /**
+   * Switch `this.gun` from procedural torso mounting onto `OperatorRig`'s exact
+   * `WeaponSocket` under `RightHand` so fingers lock onto trigger/rail/mag to 0.002 mm!
+   */
+  private enableSocketWeaponMode(): Promise<void> {
+    const sock = this.skinned?.weaponSocket;
+    if (!sock || this.socketWeaponMode) return Promise.resolve();
+    this.socketWeaponMode = true;
+
+    // Clear any torso-scaled world LOD2 clones loaded before modular rig resolved
+    this.gunGlbNodes.forEach((node, id) => {
+      unregisterWorldWeaponClone(id, node);
+      node.removeFromParent();
+    });
+    this.gunGlbNodes.clear();
+
+    if (this.gunAttached) {
+      this.gun.position.set(0, 0, 0);
+      this.gun.rotation.set(0, 0, 0);
+      sock.add(this.gun);
+    }
+    this.syncSocketWeaponOffsets();
+    this.refreshWeaponVisual();
+    return this.ensureWeaponGlb(this.weaponId);
+  }
+
+  private syncSocketWeaponOffsets(): void {
+    if (!this.socketWeaponMode) {
+      this.gunProcMesh.position.set(0, 0, 0);
+      this.flash.position.copy(this.weaponSpec.muzzle);
+      return;
+    }
+    const fit = SOCKET_WEAPON_FITS[this.weaponId];
+    this.gunProcMesh.position.set(fit.pos[0], fit.pos[1], fit.pos[2]);
+    this.flash.position.set(fit.muzzleSocket[0], fit.muzzleSocket[1], fit.muzzleSocket[2]);
   }
 
   private async ensureWeaponGlb(id: WeaponId): Promise<void> {
@@ -1736,13 +1801,19 @@ export class BotModel {
       this.refreshWeaponVisual();
       return;
     }
-    const tpl = await loadWorldWeaponGlb(id);
+    const useSocket = this.socketWeaponMode;
+    const tpl = useSocket ? await loadWeaponSocketLod(id) : await loadWorldWeaponGlb(id);
     if (this.disposed || !tpl) return;
+    // Guard against async race where socketWeaponMode flipped mid-await
+    if (useSocket !== this.socketWeaponMode) return;
     if (!this.gunGlbNodes.has(id)) {
       const inst = tpl.clone(true);
       registerWorldWeaponClone(id, inst);
       this.gun.add(inst);
       this.gunGlbNodes.set(id, inst);
+      if (useSocket) {
+        this.skinned?.registerSocketWeapon(id, inst);
+      }
     }
     this.refreshWeaponVisual();
   }
@@ -1785,12 +1856,21 @@ export class BotModel {
 
   private restoreRigOffsets(): void {
     if (!this.gunAttached) {
-      this.torso.add(this.gun);
+      const targetParent = this.socketWeaponMode && this.skinned?.weaponSocket
+        ? this.skinned.weaponSocket
+        : this.torso;
+      targetParent.add(this.gun);
       this.gunAttached = true;
     }
     for (let i = 0; i < this.rigBase.length; i++) {
       const b = this.rigBase[i];
+      if (this.socketWeaponMode && b.n === this.gun) continue;
       b.n.position.set(b.x, b.y, b.z);
+    }
+    if (this.socketWeaponMode) {
+      this.gun.position.set(0, 0, 0);
+      this.gun.rotation.set(0, 0, 0);
+      this.syncSocketWeaponOffsets();
     }
   }
 
@@ -1800,7 +1880,7 @@ export class BotModel {
     this.weaponId = id;
     this.weaponSpec = getBotWeapon(id);
     this.gunProcMesh.geometry = this.weaponSpec.geo;
-    this.flash.position.copy(this.weaponSpec.muzzle);
+    this.syncSocketWeaponOffsets();
     this.refreshWeaponVisual();
     void this.ensureWeaponGlb(id);
   }
@@ -1816,7 +1896,12 @@ export class BotModel {
       return true;
     }
     this.gun.updateWorldMatrix(true, false);
-    tmpV1.copy(this.weaponSpec.muzzle).applyMatrix4(this.gun.matrixWorld);
+    if (this.socketWeaponMode) {
+      const mz = SOCKET_WEAPON_FITS[this.weaponId].muzzleSocket;
+      tmpV1.set(mz[0], mz[1], mz[2]).applyMatrix4(this.gun.matrixWorld);
+    } else {
+      tmpV1.copy(this.weaponSpec.muzzle).applyMatrix4(this.gun.matrixWorld);
+    }
     out.x = tmpV1.x;
     out.y = tmpV1.y;
     out.z = tmpV1.z;
@@ -1894,6 +1979,41 @@ export class BotModel {
     this.root.visible = true;
     this.shadow.visible = true;
     this.lastSkipDetail = false;
+
+    /* ---- Fast path: Baked 20-clip V9 OperatorAnimator + WeaponSocket ---- */
+    if (this.skinned?.animator && this.socketWeaponMode) {
+      const farDist = p.farDetailDist ?? 20;
+      const isFar = farDist <= 0 || (p.camDist !== undefined && p.camDist > farDist);
+      this.skinned.setFarDetail(isFar);
+
+      const ai = this.animInputScratch;
+      ai.dt = p.dt ?? 0;
+      ai.yaw = p.yaw;
+      ai.pitch = p.pitch;
+      ai.crouch = Math.max(0, Math.min(1, p.crouch));
+      ai.speed = p.speed ?? Math.max(0, Math.min(1, p.move)) * 3.2;
+      ai.velX = p.velX ?? 0;
+      ai.velZ = p.velZ ?? 0;
+      ai.weapon = this.weaponId;
+      ai.reloading = p.reloading === true;
+      ai.reloadProgress = p.reloadProgress ?? 0;
+      ai.firing = p.firing > 0 ? p.firing : 0;
+      ai.hitFlinch = p.hitFlinch ?? 0;
+      ai.blinded = p.blinded ?? 0;
+      ai.farDetail = isFar;
+
+      this.skinned.applyAnimated(ai);
+      this.prevYaw = p.yaw;
+
+      this.flash.visible = p.firing > 0;
+      if (p.firing > 0) {
+        const s = 0.72 + p.firing * 0.62;
+        this.flash.scale.set(s, s, s);
+        this.flash.rotation.z = Math.random() * TAU;
+        this.flashMat.opacity = 0.5 + p.firing * 0.48;
+      }
+      return;
+    }
 
     const crouch = Math.max(0, Math.min(1, p.crouch));
     const move = Math.max(0, Math.min(1, p.move));
@@ -2328,6 +2448,7 @@ export class BotModel {
     const flat = seedFlat;
     if (this.skinned) {
       this.skinned.captureRagdollSeed(flat);
+      this.skinned.suspendForRagdoll();
     } else {
       const put = (i: number, v: THREE.Vector3): void => {
         flat[i * 3] = v.x;
@@ -2626,8 +2747,9 @@ export class BotModel {
     const gx = this.group.position.x;
     const gz = this.group.position.z;
 
-    // For skinned CT corpses once the rifle detaches (t > 0.14 s), skip posing the 14 hidden procedural nodes!
-    if (this.skinned && !this.gunAttached) {
+    // For skinned CT corpses, drive the 19-bone rig directly from the ragdoll
+    // (skipping all 14 hidden procedural nodes — weapon rides RightHand's WeaponSocket until detach!).
+    if (this.skinned && (this.socketWeaponMode || !this.gunAttached)) {
       this.skinned.applyFromRagdoll(R, gx, gz);
       return;
     }
@@ -2788,7 +2910,9 @@ export class BotModel {
     this.foreL.rotation.set(0, 0, 0);
     this.foreR.rotation.set(0, 0, 0);
     this.gun.rotation.set(0, 0, 0);
-    this.gun.position.set(GUN_X, GUN_Y, GUN_Z);
+    if (!this.socketWeaponMode) {
+      this.gun.position.set(GUN_X, GUN_Y, GUN_Z);
+    }
     this.prevYaw = 0;
     this.wasDead = false;
     this.rag.ready = false;
@@ -2805,7 +2929,11 @@ export class BotModel {
     this.shadow.position.set(0, 0.012, 0);
     this.shadow.scale.set(1, 1, 1);
     this.shadow.visible = true;
-    this.skinned?.resetToBind();
+    if (this.skinned?.animator) {
+      this.skinned.resetAnimator();
+    } else {
+      this.skinned?.resetToBind();
+    }
   }
 
   dispose(): void {

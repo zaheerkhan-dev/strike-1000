@@ -15,6 +15,7 @@
  */
 import * as THREE from '../three';
 import type { SkinId, WeaponId } from '../types';
+import { SOCKET_WEAPON_FITS } from './hand-grips';
 import { SKINS } from './skins';
 import {
   AK47_ALBEDO_URL,
@@ -200,6 +201,7 @@ const resourceCache = new Map<WeaponId, Promise<SharedWeaponResources>>();
 const parsedLod0Cache = new Map<WeaponId, Promise<ParsedGlbParts>>();
 const parsedLod2Cache = new Map<WeaponId, Promise<ParsedGlbParts>>();
 const worldLodCache = new Map<WeaponId, Promise<THREE.Group | null>>();
+const socketLodCache = new Map<WeaponId, Promise<THREE.Group | null>>();
 const worldOpticNodes = new Map<WeaponId, Set<THREE.Object3D>>();
 const worldOpticState = new Map<WeaponId, boolean>([
   [1, false],
@@ -1008,6 +1010,63 @@ export function loadWeaponWorldLod(
   return p;
 }
 
+/**
+ * Load cached 3rd-person `LOD2` template aligned to `0.002 mm` inside `OperatorRig`'s
+ * `WeaponSocket` (`M4A1` & `AK-47`). Shares the exact same `res.worldMaterial` and
+ * `ParsedGlbParts` GPU buffers as `loadWeaponWorldLod` (0 KB extra VRAM!).
+ * Keeps `Body`, `Magazine`, and `Optic` as named child meshes for live reload mag swap
+ * and optic visibility toggles.
+ */
+export function loadWeaponSocketLod(id: WeaponId): Promise<THREE.Group | null> {
+  if (!hasAuthoredWeapon(id)) return Promise.resolve(null);
+  let p = socketLodCache.get(id);
+  if (!p) {
+    const gen = weaponAssetGen;
+    p = (async () => {
+      try {
+        const def = WEAPON_REGISTRY[id]!;
+        const fit = SOCKET_WEAPON_FITS[id];
+        const [parts, res] = await Promise.all([getParsedLod2(id), getSharedResources(id)]);
+        if (gen !== weaponAssetGen) return null;
+
+        const inner = new THREE.Group();
+        inner.name = `socket_inner_${id}`;
+        inner.scale.setScalar(fit.scale);
+        inner.position.set(fit.pos[0], fit.pos[1], fit.pos[2]);
+
+        const body = new THREE.Mesh(parts.bodyGeo, res.worldMaterial);
+        body.name = 'Body';
+        inner.add(body);
+
+        if (parts.magGeo) {
+          const mag = new THREE.Mesh(parts.magGeo, res.worldMaterial);
+          mag.name = 'Magazine';
+          mag.position.copy(parts.magPivot);
+          inner.add(mag);
+        }
+
+        if (parts.opticGeo) {
+          const opt = new THREE.Mesh(parts.opticGeo, res.worldMaterial);
+          opt.name = 'Optic';
+          opt.visible = worldOpticState.get(id) ?? def.defaultOpticVisible;
+          inner.add(opt);
+        }
+
+        const wrap = new THREE.Group();
+        wrap.name = `socket_weapon_${id}`;
+        wrap.add(inner);
+        return wrap;
+      } catch (err) {
+        if (gen === weaponAssetGen) socketLodCache.delete(id);
+        console.warn(`[weapon-models] Failed to load socket LOD2 for weapon ${id}`, err);
+        return null;
+      }
+    })();
+    socketLodCache.set(id, p);
+  }
+  return p;
+}
+
 /** Track cloned bot weapon optic nodes so toggling M4/AK red-dot updates 3rd-person bots too. */
 export function registerWorldWeaponClone(id: WeaponId, clone: THREE.Object3D): void {
   const opt = clone.getObjectByName('Optic');
@@ -1182,6 +1241,7 @@ export function disposeAllWeaponAssets(): void {
   disposeParts(parsedLod0Cache);
   disposeParts(parsedLod2Cache);
   worldLodCache.clear();
+  socketLodCache.clear();
   worldOpticNodes.clear();
   worldOpticState.set(1, false);
   worldOpticState.set(2, true);

@@ -3041,6 +3041,7 @@ export class GameEngine {
       bp.deathKickY = b.deathKickY;
       bp.deathKickZ = b.deathKickZ;
       bp.firing = b.firing;
+      bp.dt = dt;
       bp.skipDetail = skipDetail;
       bp.camDist = camDist;
       bp.farDetailDist = this.perfProfile.botDetailDist;

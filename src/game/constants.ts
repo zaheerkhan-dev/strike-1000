@@ -47,9 +47,9 @@ export const FAR = 120;
 /* ----------------------------------------------------------------- bots */
 export const BOT_RADIUS = 0.34;
 export const BOT_HEIGHT = 1.78;
-export const BOT_CROUCH_HEIGHT = 1.12;
+export const BOT_CROUCH_HEIGHT = 1.26;
 export const BOT_EYE = 1.62;
-export const BOT_EYE_CROUCH = 1.0;
+export const BOT_EYE_CROUCH = 1.05;
 export const RESPAWN_TIME = 3.0;
 
 /* ---------------------------------------------------------------- pools */

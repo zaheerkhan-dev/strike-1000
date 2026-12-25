@@ -53,6 +53,7 @@ SRC_PATHS = {
     "pants_v2": r"C:\Users\user\Desktop\Strike1000_CT_Kit\slot7_boots\V2\ct_pants.glb",
     "gloves": r"C:\Users\user\Desktop\Strike1000_CT_Kit\slot6_gloves\ct_gloves.glb",
     "boots_v2_lod1": r"C:\Users\user\Desktop\Strike1000_CT_Kit\slot7_boots\V2\ct_boots_lod1.glb",
+    "animations": r"C:\Users\user\Desktop\Strike1000_Animations\operator_animations.glb",
 }
 
 BLENDER_STAGE_SCRIPT = r'''
@@ -66,6 +67,8 @@ from mathutils.geometry import barycentric_transform
 args = json.loads(sys.argv[sys.argv.index("--") + 1])
 SRC = args["src"]
 OUT_DIR = args["out_dir"]
+ONLY = set(args.get("only") or [])
+def want(key): return (not ONLY) or (key in ONLY)
 os.makedirs(OUT_DIR, exist_ok=True)
 
 
@@ -90,7 +93,7 @@ def import_glb(path):
     return list(bpy.context.scene.objects)
 
 
-def export_glb(path, export_attrs=False, export_tangents=True):
+def export_glb(path, export_attrs=False, export_tangents=True, export_morph_normal=False, export_morph_tangent=False):
     bpy.ops.export_scene.gltf(
         filepath=path,
         export_format="GLB",
@@ -103,8 +106,8 @@ def export_glb(path, export_attrs=False, export_tangents=True):
         export_skins=True,
         export_all_influences=False,
         export_morph=True,
-        export_morph_normal=False,
-        export_morph_tangent=False,
+        export_morph_normal=export_morph_normal,
+        export_morph_tangent=export_morph_tangent,
         export_animations=False,
         export_attributes=export_attrs,
         export_yup=True,
@@ -536,226 +539,216 @@ def bake_pbr_atlas(objs, atlas_name, size_color=1024, size_orm=512, margin=12, p
 
 
 # =====================================================================
-# 1. BASE OPERATOR (decimate 6 Body_* parts + preserve _SKINSCATTER)
+# 1. BASE OPERATOR (decimate 5 static Body_* parts; preserve Body_Hands lossless w/ 4 V9 grip morphs!)
 # =====================================================================
-print("\n[BLENDER 1/6] Optimizing BaseOperator...")
-reset_scene()
-import_glb(SRC["base"])
-base_ratios = {
-    "Body_Head": 0.50,      # ~4,500 tris (crisp face/ears if mask removed)
-    "Body_Hands": 0.30,     # ~1,900 tris
-    "Body_Feet": 0.25,      # ~1,100 tris
-    "Body_Torso": 0.35,     # ~1,300 tris
-    "Body_Legs": 0.35,      # ~1,000 tris
-    "Body_Forearms": 0.40,  # ~600 tris
-}
-for name, ratio in base_ratios.items():
-    obj = bpy.data.objects.get(name)
-    if not obj or obj.type != "MESH":
-        raise RuntimeError(f"Missing BaseOperator mesh: {name}")
-    mesh = obj.data
-    # Capture _SKINSCATTER before decimate
-    has_sc = "_SKINSCATTER" in mesh.attributes
-    if has_sc:
-        bm = bmesh.new()
-        bm.from_mesh(mesh)
-        bmesh.ops.triangulate(bm, faces=bm.faces[:])
-        bm.verts.ensure_lookup_table()
-        bm.faces.ensure_lookup_table()
-        src_verts = [v.co.copy() for v in bm.verts]
-        src_tris = [(f.verts[0].index, f.verts[1].index, f.verts[2].index) for f in bm.faces]
-        sc_attr = mesh.attributes["_SKINSCATTER"]
-        src_vals = [sc_attr.data[i].value for i in range(len(mesh.vertices))]
-        bm.free()
-    apply_decimate(obj, ratio, preserve_seams=True)
-    normalize_weights(obj, 4)
-    if has_sc:
-        transfer_float_attr(src_verts, src_tris, src_vals, obj, "_SKINSCATTER")
-    print(f"  {name}: {len(obj.data.polygons)} tris")
-export_glb(os.path.join(OUT_DIR, "base_operator.glb"), export_attrs=True)
+if want("base"):
+    print("\n[BLENDER 1/6] Optimizing BaseOperator (lossless Body_Hands + 4 V9 grip morphs)...")
+    reset_scene()
+    import_glb(SRC["base"])
+    base_ratios = {
+        "Body_Head": 0.50,      # ~4,500 tris (crisp face/ears if mask removed)
+        "Body_Hands": 1.00,     # Lossless ARAP bare hands + 4 grip morphs (R_TriggerGrip, L_HandguardGrip, L_MagGrip, R_FistGrip)
+        "Body_Feet": 0.25,      # ~1,100 tris
+        "Body_Torso": 0.35,     # ~1,300 tris
+        "Body_Legs": 0.35,      # ~1,000 tris
+        "Body_Forearms": 0.40,  # ~600 tris
+    }
+    for name, ratio in base_ratios.items():
+        obj = bpy.data.objects.get(name)
+        if not obj or obj.type != "MESH":
+            raise RuntimeError(f"Missing BaseOperator mesh: {name}")
+        mesh = obj.data
+        if ratio < 0.999:
+            # Capture _SKINSCATTER before decimate
+            has_sc = "_SKINSCATTER" in mesh.attributes
+            if has_sc:
+                bm = bmesh.new()
+                bm.from_mesh(mesh)
+                bmesh.ops.triangulate(bm, faces=bm.faces[:])
+                bm.verts.ensure_lookup_table()
+                bm.faces.ensure_lookup_table()
+                src_verts = [v.co.copy() for v in bm.verts]
+                src_tris = [(f.verts[0].index, f.verts[1].index, f.verts[2].index) for f in bm.faces]
+                sc_attr = mesh.attributes["_SKINSCATTER"]
+                src_vals = [sc_attr.data[i].value for i in range(len(mesh.vertices))]
+                bm.free()
+            apply_decimate(obj, ratio, preserve_seams=True)
+            normalize_weights(obj, 4)
+            if has_sc:
+                transfer_float_attr(src_verts, src_tris, src_vals, obj, "_SKINSCATTER")
+        print(f"  {name}: {len(obj.data.polygons)} tris (keys={[kb.name for kb in mesh.shape_keys.key_blocks[1:]] if mesh.shape_keys else []})")
+    export_glb(
+        os.path.join(OUT_DIR, "base_operator.glb"),
+        export_attrs=True,
+        export_morph_normal=True,
+        export_morph_tangent=True,
+    )
 
 
 # =====================================================================
 # 2. SLOT 1: HELMET (decimate 17.8k -> ~6k + 1 baked PBR atlas: 16 -> 3 DCs)
 # =====================================================================
-print("\n[BLENDER 2/6] Optimizing Slot 1 Helmet (16 DCs -> 3 DCs)...")
-reset_scene()
-import_glb(SRC["helmet"])
-h_ratios = {"Slot_Helmet": 0.34, "Headset": 0.32, "Microphone": 0.45}
-h_objs = []
-for name, ratio in h_ratios.items():
-    obj = bpy.data.objects.get(name)
-    if not obj:
-        raise RuntimeError(f"Missing Helmet mesh: {name}")
-    apply_decimate(obj, ratio, preserve_seams=True)
-    normalize_weights(obj, 4)
-    h_objs.append(obj)
-    print(f"  {name}: {len(obj.data.polygons)} tris")
-bake_pbr_atlas(
-    h_objs,
-    "CT_01_Helmet_Atlas",
-    size_color=1024,
-    size_orm=512,
-    margin=12,
-    preserve_mat_indices_by_obj={
-        "Slot_Helmet": {i for i, m in enumerate(bpy.data.objects["Slot_Helmet"].data.materials) if m and "ceramic" in m.name.lower()},
-        "Headset": {i for i, m in enumerate(bpy.data.objects["Headset"].data.materials) if m and "satin" in m.name.lower()},
-    },
-)
-export_glb(os.path.join(OUT_DIR, "ct_helmet.glb"))
+if want("helmet"):
+    print("\n[BLENDER 2/6] Optimizing Slot 1 Helmet (16 DCs -> 3 DCs)...")
+    reset_scene()
+    import_glb(SRC["helmet"])
+    h_ratios = {"Slot_Helmet": 0.34, "Headset": 0.32, "Microphone": 0.45}
+    h_objs = []
+    for name, ratio in h_ratios.items():
+        obj = bpy.data.objects.get(name)
+        if not obj:
+            raise RuntimeError(f"Missing Helmet mesh: {name}")
+        apply_decimate(obj, ratio, preserve_seams=True)
+        normalize_weights(obj, 4)
+        h_objs.append(obj)
+        print(f"  {name}: {len(obj.data.polygons)} tris")
+    bake_pbr_atlas(
+        h_objs,
+        "CT_01_Helmet_Atlas",
+        size_color=1024,
+        size_orm=512,
+        margin=12,
+        preserve_mat_indices_by_obj={
+            "Slot_Helmet": {i for i, m in enumerate(bpy.data.objects["Slot_Helmet"].data.materials) if m and "ceramic" in m.name.lower()},
+            "Headset": {i for i, m in enumerate(bpy.data.objects["Headset"].data.materials) if m and "satin" in m.name.lower()},
+        },
+    )
+    export_glb(os.path.join(OUT_DIR, "ct_helmet.glb"))
 
 
 # =====================================================================
 # 3. SLOT 2: MASK & GOGGLES LOD1 (consolidate 3 solid frame mats -> 1 tiny swatch; keep smoked lens untouched!)
 # =====================================================================
-print("\n[BLENDER 3/6] Optimizing Slot 2 Mask & Goggles (consolidating solid hardware mats)...")
-reset_scene()
-import_glb(SRC["mask_lod1"])
-# Keep Slot_Mask (Mat 0) and smoked panoramic lens (Mat 3) untouched!
-# Bake ONLY the non-lens hardware faces of Slot_Goggles into a tiny 128x128 flat swatch?
-# Even cleaner: assign UVBake on Slot_Goggles non-lens faces mapped to 3 tiny swatches (rim, rubber, pin)
-# so Slot_Goggles has EXACTLY 2 materials: [Smoked Panoramic Lens, Hardware Swatch] -> 2 DCs!
-goggles = bpy.data.objects.get("Slot_Goggles")
-if goggles and len(goggles.data.materials) >= 4:
-    import numpy as np
-    # Identify smoked lens material vs other solid hardware materials
-    mats = list(goggles.data.materials)
-    lens_idx = next((i for i, m in enumerate(mats) if m and "smoked" in m.name.lower()), None)
-    if lens_idx is not None:
-        other_indices = [i for i in range(len(mats)) if i != lens_idx]
-        # Build tiny 64x16 swatch atlas (each slot occupies a 16x16 cell)
-        n_other = len(other_indices)
-        W, H = 64, 16
-        base_px = np.zeros((H, W, 4), dtype=np.float32)
-        orm_px = np.ones((H, W, 4), dtype=np.float32)
-        u_centers = {}
-        def lin_to_srgb(c):
-            c = max(0.0, min(1.0, float(c)))
-            return 12.92 * c if c <= 0.0031308 else 1.055 * (c ** (1.0 / 2.4)) - 0.055
+if want("mask"):
+    print("\n[BLENDER 3/6] Optimizing Slot 2 Mask & Goggles (consolidating solid hardware mats)...")
+    reset_scene()
+    import_glb(SRC["mask_lod1"])
+    goggles = bpy.data.objects.get("Slot_Goggles")
+    if goggles and len(goggles.data.materials) >= 4:
+        import numpy as np
+        mats = list(goggles.data.materials)
+        lens_idx = next((i for i, m in enumerate(mats) if m and "smoked" in m.name.lower()), None)
+        if lens_idx is not None:
+            other_indices = [i for i in range(len(mats)) if i != lens_idx]
+            W, H = 64, 16
+            base_px = np.zeros((H, W, 4), dtype=np.float32)
+            orm_px = np.ones((H, W, 4), dtype=np.float32)
+            u_centers = {}
+            def lin_to_srgb(c):
+                c = max(0.0, min(1.0, float(c)))
+                return 12.92 * c if c <= 0.0031308 else 1.055 * (c ** (1.0 / 2.4)) - 0.055
 
-        for slot_i, mi in enumerate(other_indices):
-            bsdf = find_principled(mats[mi])
-            bc = bsdf.inputs["Base Color"].default_value if bsdf else (0.05, 0.05, 0.05, 1.0)
-            rough = bsdf.inputs["Roughness"].default_value if bsdf else 0.5
-            metal = bsdf.inputs["Metallic"].default_value if bsdf else 0.0
-            x0, x1 = slot_i * 16, (slot_i + 1) * 16
-            # Blender sRGB image pixel buffers expect sRGB-encoded float [0..1] when packed to 8-bit!
-            base_px[:, x0:x1, 0] = lin_to_srgb(bc[0])
-            base_px[:, x0:x1, 1] = lin_to_srgb(bc[1])
-            base_px[:, x0:x1, 2] = lin_to_srgb(bc[2])
-            base_px[:, x0:x1, 3] = 1.0
-            orm_px[:, x0:x1, 0] = 1.0
-            orm_px[:, x0:x1, 1] = rough
-            orm_px[:, x0:x1, 2] = metal
-            orm_px[:, x0:x1, 3] = 1.0
-            u_centers[mi] = (slot_i * 16 + 8.0) / W
+            for slot_i, mi in enumerate(other_indices):
+                bsdf = find_principled(mats[mi])
+                bc = bsdf.inputs["Base Color"].default_value if bsdf else (0.05, 0.05, 0.05, 1.0)
+                rough = bsdf.inputs["Roughness"].default_value if bsdf else 0.5
+                metal = bsdf.inputs["Metallic"].default_value if bsdf else 0.0
+                x0, x1 = slot_i * 16, (slot_i + 1) * 16
+                base_px[:, x0:x1, 0] = lin_to_srgb(bc[0])
+                base_px[:, x0:x1, 1] = lin_to_srgb(bc[1])
+                base_px[:, x0:x1, 2] = lin_to_srgb(bc[2])
+                base_px[:, x0:x1, 3] = 1.0
+                orm_px[:, x0:x1, 0] = 1.0
+                orm_px[:, x0:x1, 1] = rough
+                orm_px[:, x0:x1, 2] = metal
+                orm_px[:, x0:x1, 3] = 1.0
+                u_centers[mi] = (slot_i * 16 + 8.0) / W
 
-        img_gb = bpy.data.images.new("Goggles_Hardware_Base", width=W, height=H, alpha=False)
-        img_gb.colorspace_settings.name = "sRGB"
-        img_gb.pixels.foreach_set(base_px.ravel())
-        img_gb.pack()
-        img_go = bpy.data.images.new("Goggles_Hardware_ORM", width=W, height=H, alpha=False)
-        img_go.colorspace_settings.name = "Non-Color"
-        img_go.pixels.foreach_set(orm_px.ravel())
-        img_go.pack()
+            img_gb = bpy.data.images.new("Goggles_Hardware_Base", width=W, height=H, alpha=False)
+            img_gb.colorspace_settings.name = "sRGB"
+            img_gb.pixels.foreach_set(base_px.ravel())
+            img_gb.pack()
+            img_go = bpy.data.images.new("Goggles_Hardware_ORM", width=W, height=H, alpha=False)
+            img_go.colorspace_settings.name = "Non-Color"
+            img_go.pixels.foreach_set(orm_px.ravel())
+            img_go.pack()
 
-        hw_mat = bpy.data.materials.new("02_Goggles_Hardware")
-        hw_mat.use_nodes = True
-        hw_mat.use_backface_culling = False
-        nt = hw_mat.node_tree
-        nt.nodes.clear()
-        out = nt.nodes.new("ShaderNodeOutputMaterial")
-        bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
-        nt.links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
-        tb = nt.nodes.new("ShaderNodeTexImage"); tb.image = img_gb
-        tb.interpolation = "Closest"
-        nt.links.new(tb.outputs["Color"], bsdf.inputs["Base Color"])
-        to = nt.nodes.new("ShaderNodeTexImage"); to.image = img_go
-        to.interpolation = "Closest"
-        sep = nt.nodes.new("ShaderNodeSeparateColor")
-        nt.links.new(to.outputs["Color"], sep.inputs["Color"])
-        nt.links.new(sep.outputs["Green"], bsdf.inputs["Roughness"])
-        nt.links.new(sep.outputs["Blue"], bsdf.inputs["Metallic"])
+            hw_mat = bpy.data.materials.new("02_Goggles_Hardware")
+            hw_mat.use_nodes = True
+            hw_mat.use_backface_culling = False
+            nt = hw_mat.node_tree
+            nt.nodes.clear()
+            out = nt.nodes.new("ShaderNodeOutputMaterial")
+            bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
+            nt.links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
+            tb = nt.nodes.new("ShaderNodeTexImage"); tb.image = img_gb
+            tb.interpolation = "Closest"
+            nt.links.new(tb.outputs["Color"], bsdf.inputs["Base Color"])
+            to = nt.nodes.new("ShaderNodeTexImage"); to.image = img_go
+            to.interpolation = "Closest"
+            sep = nt.nodes.new("ShaderNodeSeparateColor")
+            nt.links.new(to.outputs["Color"], sep.inputs["Color"])
+            nt.links.new(sep.outputs["Green"], bsdf.inputs["Roughness"])
+            nt.links.new(sep.outputs["Blue"], bsdf.inputs["Metallic"])
 
-        mesh = goggles.data
-        uvl = mesh.uv_layers.new(name="UVMap") if len(mesh.uv_layers) == 0 else mesh.uv_layers[0]
-        lens_mat = mats[lens_idx]
-        old_poly_mats = [p.material_index for p in mesh.polygons]
-        mesh.materials.clear()
-        mesh.materials.append(lens_mat)  # idx 0 = smoked panoramic lens (UNTOUCHED!)
-        mesh.materials.append(hw_mat)    # idx 1 = consolidated hardware swatch
-        for pi, poly in enumerate(mesh.polygons):
-            old_m = old_poly_mats[pi]
-            if old_m == lens_idx:
-                poly.material_index = 0
-            else:
-                poly.material_index = 1
-                u = u_centers[old_m]
-                for li in poly.loop_indices:
-                    uvl.data[li].uv = (u, 0.5)
-        print("  Slot_Goggles consolidated: 4 DCs -> 2 DCs (Smoked Lens untouched!)")
-export_glb(os.path.join(OUT_DIR, "ct_mask_goggles.glb"))
+            mesh = goggles.data
+            uvl = mesh.uv_layers.new(name="UVMap") if len(mesh.uv_layers) == 0 else mesh.uv_layers[0]
+            lens_mat = mats[lens_idx]
+            old_poly_mats = [p.material_index for p in mesh.polygons]
+            mesh.materials.clear()
+            mesh.materials.append(lens_mat)
+            mesh.materials.append(hw_mat)
+            for pi, poly in enumerate(mesh.polygons):
+                old_m = old_poly_mats[pi]
+                if old_m == lens_idx:
+                    poly.material_index = 0
+                else:
+                    poly.material_index = 1
+                    u = u_centers[old_m]
+                    for li in poly.loop_indices:
+                        uvl.data[li].uv = (u, 0.5)
+            print("  Slot_Goggles consolidated: 4 DCs -> 2 DCs (Smoked Lens untouched!)")
+    export_glb(os.path.join(OUT_DIR, "ct_mask_goggles.glb"))
 
 
 # =====================================================================
 # 4. SLOT 3: VEST LOD1 (gentle tune 12.4k -> ~8.8k, 1 DC preserved)
 # =====================================================================
-print("\n[BLENDER 4/6] Optimizing Slot 3 Vest...")
-reset_scene()
-import_glb(SRC["vest_lod1"])
-vest = bpy.data.objects.get("Slot_Vest")
-apply_decimate(vest, 0.72, preserve_seams=True)
-normalize_weights(vest, 4)
-print(f"  Slot_Vest: {len(vest.data.polygons)} tris")
-export_glb(os.path.join(OUT_DIR, "ct_vest.glb"))
+if want("vest"):
+    print("\n[BLENDER 4/6] Optimizing Slot 3 Vest...")
+    reset_scene()
+    import_glb(SRC["vest_lod1"])
+    vest = bpy.data.objects.get("Slot_Vest")
+    apply_decimate(vest, 0.72, preserve_seams=True)
+    normalize_weights(vest, 4)
+    print(f"  Slot_Vest: {len(vest.data.polygons)} tris")
+    export_glb(os.path.join(OUT_DIR, "ct_vest.glb"))
 
 
 # =====================================================================
 # 5. SLOT 5: PANTS V2 (32.8k -> ~11.2k + EXACT 5 shape-key transfer + 2 PBR atlases: 18 -> 4 DCs!)
 # =====================================================================
-print("\n[BLENDER 5/6] Optimizing Slot 5 Pants V2 (32.8k -> ~11.2k, 5 shape keys, 18 -> 4 DCs)...")
-reset_scene()
-import_glb(SRC["pants_v2"])
-p_pants = bpy.data.objects.get("Slot_Pants")
-p_knees = bpy.data.objects.get("Slot_KneePads")
-p_belt = bpy.data.objects.get("Slot_Belt")
-p_holster = bpy.data.objects.get("Slot_Holster")
+if want("pants"):
+    print("\n[BLENDER 5/6] Optimizing Slot 5 Pants V2 (32.8k -> ~11.2k, 5 shape keys, 18 -> 4 DCs)...")
+    reset_scene()
+    import_glb(SRC["pants_v2"])
+    p_pants = bpy.data.objects.get("Slot_Pants")
+    p_knees = bpy.data.objects.get("Slot_KneePads")
+    p_belt = bpy.data.objects.get("Slot_Belt")
+    p_holster = bpy.data.objects.get("Slot_Holster")
 
-err_pants = decimate_preserving_shapekeys(p_pants, 0.42, delimit_uv=True)
-err_knees = decimate_preserving_shapekeys(p_knees, 0.44, delimit_uv=True)
-apply_decimate(p_belt, 0.48, preserve_seams=True); normalize_weights(p_belt, 4)
-apply_decimate(p_holster, 0.48, preserve_seams=True); normalize_weights(p_holster, 4)
-print(f"  Slot_Pants: {len(p_pants.data.polygons)} tris (basisErr={err_pants*1000:.3f} mm)")
-print(f"  Slot_KneePads: {len(p_knees.data.polygons)} tris (basisErr={err_knees*1000:.3f} mm)")
-print(f"  Slot_Belt: {len(p_belt.data.polygons)} tris | Slot_Holster: {len(p_holster.data.polygons)} tris")
+    err_pants = decimate_preserving_shapekeys(p_pants, 0.42, delimit_uv=True)
+    err_knees = decimate_preserving_shapekeys(p_knees, 0.44, delimit_uv=True)
+    apply_decimate(p_belt, 0.48, preserve_seams=True); normalize_weights(p_belt, 4)
+    apply_decimate(p_holster, 0.48, preserve_seams=True); normalize_weights(p_holster, 4)
+    print(f"  Slot_Pants: {len(p_pants.data.polygons)} tris (basisErr={err_pants*1000:.3f} mm)")
+    print(f"  Slot_KneePads: {len(p_knees.data.polygons)} tris (basisErr={err_knees*1000:.3f} mm)")
+    print(f"  Slot_Belt: {len(p_belt.data.polygons)} tris | Slot_Holster: {len(p_holster.data.polygons)} tris")
 
-# Atlas 1: Slot_Pants cloth (preserve Astra's clean 0..1 Midnight ripstop leg unwrap intact!)
-ripstop_mats = {i for i, m in enumerate(p_pants.data.materials) if m and "ripstop" in m.name.lower()}
-bake_pbr_atlas(
-    [p_pants],
-    "CT_05_Pants_Cloth_Atlas",
-    size_color=1024,
-    size_orm=512,
-    margin=12,
-    preserve_mat_indices_by_obj={"Slot_Pants": ripstop_mats},
-)
-# Atlas 2: Slot_Belt + Slot_KneePads + Slot_Holster hardware (14 prims -> 3 DCs sharing 1 GPU material!)
-bake_pbr_atlas([p_belt, p_knees, p_holster], "CT_05_Pants_Hardware_Atlas", size_color=1024, size_orm=512, margin=12)
-export_glb(os.path.join(OUT_DIR, "ct_pants_v2.glb"))
+    ripstop_mats = {i for i, m in enumerate(p_pants.data.materials) if m and "ripstop" in m.name.lower()}
+    bake_pbr_atlas(
+        [p_pants],
+        "CT_05_Pants_Cloth_Atlas",
+        size_color=1024,
+        size_orm=512,
+        margin=12,
+        preserve_mat_indices_by_obj={"Slot_Pants": ripstop_mats},
+    )
+    bake_pbr_atlas([p_belt, p_knees, p_holster], "CT_05_Pants_Hardware_Atlas", size_color=1024, size_orm=512, margin=12)
+    export_glb(os.path.join(OUT_DIR, "ct_pants_v2.glb"))
 
 
-# =====================================================================
-# 6. SLOT 6: GLOVES (5,996 -> ~3,800 tris, 1 DC preserved)
-# =====================================================================
-print("\n[BLENDER 6/6] Optimizing Slot 6 Gloves...")
-reset_scene()
-import_glb(SRC["gloves"])
-gloves = bpy.data.objects.get("Slot_Gloves")
-apply_decimate(gloves, 0.65, preserve_seams=True)
-normalize_weights(gloves, 4)
-print(f"  Slot_Gloves: {len(gloves.data.polygons)} tris")
-export_glb(os.path.join(OUT_DIR, "ct_gloves.glb"))
-
+# Slot 6 Gloves: copied directly with 100% lossless V9 grip morphs (POSITION+NORMAL+TANGENT) + WebP texture pass!
 print("\n[BLENDER STAGE COMPLETE]")
 '''
 
@@ -999,30 +992,43 @@ def main():
     os.makedirs(WORK_GLB_DIR, exist_ok=True)
     os.makedirs(OUT_TS_DIR, exist_ok=True)
 
-    # Run Stage 1 in Blender 5.3.1
-    blender_py = os.path.join(WORK_GLB_DIR, "_blender_stage.py")
-    open(blender_py, "w", encoding="utf-8").write(BLENDER_STAGE_SCRIPT)
-    payload = json.dumps({"src": SRC_PATHS, "out_dir": WORK_GLB_DIR})
-    print("Running Stage 1 (Blender 5.3.1 decimation, BVHTree morph transfer & Cycles PBR baking)...")
-    res = subprocess.run(
-        [BLENDER_EXE, "--background", "--python", blender_py, "--", payload],
-        check=True,
-    )
+    only = []
+    if "--only" in sys.argv:
+        idx = sys.argv.index("--only")
+        only = sys.argv[idx + 1 :]
+    only_set = set(only)
+    def want(k): return (not only_set) or (k in only_set)
 
-    # Copy untouched authored LOD1s (Shirt & Boots V2) into work dir
-    shutil.copy2(SRC_PATHS["shirt_lod1"], os.path.join(WORK_GLB_DIR, "ct_shirt.glb"))
-    shutil.copy2(SRC_PATHS["boots_v2_lod1"], os.path.join(WORK_GLB_DIR, "ct_boots_v2.glb"))
+    # Run Stage 1 in Blender 5.3.1 when any Blender-processed slot is requested
+    blender_keys = {"base", "helmet", "mask", "vest", "pants"}
+    if (not only_set) or (only_set & blender_keys):
+        blender_py = os.path.join(WORK_GLB_DIR, "_blender_stage.py")
+        open(blender_py, "w", encoding="utf-8").write(BLENDER_STAGE_SCRIPT)
+        payload = json.dumps({"src": SRC_PATHS, "out_dir": WORK_GLB_DIR, "only": only})
+        print("Running Stage 1 (Blender 5.3.1 decimation, BVHTree morph transfer & Cycles PBR baking)...")
+        subprocess.run(
+            [BLENDER_EXE, "--background", "--python", blender_py, "--", payload],
+            check=True,
+        )
+
+    # Copy untouched authored GLBs (Shirt, Boots V2, and lossless morphed V9 Gloves!) into work dir
+    if want("shirt"):
+        shutil.copy2(SRC_PATHS["shirt_lod1"], os.path.join(WORK_GLB_DIR, "ct_shirt.glb"))
+    if want("boots"):
+        shutil.copy2(SRC_PATHS["boots_v2_lod1"], os.path.join(WORK_GLB_DIR, "ct_boots_v2.glb"))
+    if want("gloves"):
+        shutil.copy2(SRC_PATHS["gloves"], os.path.join(WORK_GLB_DIR, "ct_gloves.glb"))
 
     # Stage 2: WebP texture optimization + glTF rig/morph verification + TS module emission
     specs = [
         # (key, glb_name, ts_file, const_name, label, max_base, max_norm, max_orm)
-        ("base",   "base_operator.glb",   "base-operator-data.ts",   "BASE_OPERATOR_GLB_GZ_B64",   "BaseOperator V9 (6 modular Body_* meshes + 19-bone OperatorRig)", 1024, 512, 512),
+        ("base",   "base_operator.glb",   "base-operator-data.ts",   "BASE_OPERATOR_GLB_GZ_B64",   "BaseOperator V9 (6 modular Body_* meshes + 4 ARAP hand grip morphs + 19-bone OperatorRig)", 1024, 512, 512),
         ("helmet", "ct_helmet.glb",       "ct-helmet-data.ts",       "CT_HELMET_GLB_GZ_B64",       "CT Slot 1 Helmet (Slot_Helmet, Headset, Microphone; 1 PBR atlas)", 1024, 1024, 512),
         ("mask",   "ct_mask_goggles.glb", "ct-mask-goggles-data.ts", "CT_MASK_GOGGLES_GLB_GZ_B64", "CT Slot 2 Mask & Goggles (CollarTuck morph, smoked lens untouched)", 1024, 1024, 512),
         ("vest",   "ct_vest.glb",         "ct-vest-data.ts",         "CT_VEST_GLB_GZ_B64",         "CT Slot 3 Plate Carrier Vest (Slot_Vest, 1 DC)", 1024, 1024, 512),
         ("shirt",  "ct_shirt.glb",        "ct-shirt-data.ts",        "CT_SHIRT_GLB_GZ_B64",        "CT Slot 4 Tactical Field Shirt (Slot_Top, WaistTuck morph, 1 DC)", 1024, 1024, 512),
         ("pants",  "ct_pants_v2.glb",     "ct-pants-v2-data.ts",     "CT_PANTS_V2_GLB_GZ_B64",     "CT Slot 5 Cargo Pants V2 (4 groups, 5 knee/boot morphs, 2 atlases)", 1024, 1024, 512),
-        ("gloves", "ct_gloves.glb",       "ct-gloves-data.ts",       "CT_GLOVES_GLB_GZ_B64",       "CT Slot 6 Tactical Gloves (Slot_Gloves V9 wrist fit, 1 DC)", 512, 512, 256),
+        ("gloves", "ct_gloves.glb",       "ct-gloves-data.ts",       "CT_GLOVES_GLB_GZ_B64",       "CT Slot 6 Tactical Gloves V9 (lossless 4 grip morphs, 1 DC)", 512, 512, 256),
         ("boots",  "ct_boots_v2.glb",     "ct-boots-v2-data.ts",     "CT_BOOTS_V2_GLB_GZ_B64",     "CT Slot 7 Tactical Boots V2 (Slot_Boots, TrouserFit morph, 1 DC)", 1024, 1024, 512),
     ]
 
@@ -1034,11 +1040,12 @@ def main():
     print("\n=== STAGE 2: WEBP PACKAGING & VERIFICATION ===")
     tot_raw = 0.0
     tot_gz = 0.0
-    tot_tris_all = 0
     tot_tris_ct_active = 0
     tot_dcs_ct_active = 0
 
     for key, glb_name, ts_file, const_name, label, mb, mn, mo in specs:
+        if not want(key):
+            continue
         in_glb = os.path.join(WORK_GLB_DIR, glb_name)
         webp_glb = os.path.join(WORK_GLB_DIR, glb_name.replace(".glb", "_webp.glb"))
         reencode_glb_textures_webp(in_glb, webp_glb, max_base=mb, max_norm=mn, max_orm=mo)
@@ -1046,14 +1053,16 @@ def main():
         info = inspect_glb_summary(webp_glb, ref_joints, ref_invs)
         assert info["joints_match"], f"Joint mismatch on {key}: {info['joints']}"
         assert info["max_inv_diff"] < 1e-4, f"InverseBindMatrix drift on {key}: {info['max_inv_diff']}"
+        if key == "base":
+            assert info["morphs"].get("Body_Hands") == ["R_TriggerGrip", "L_HandguardGrip", "L_MagGrip", "R_FistGrip"], info["morphs"]
+        if key == "gloves":
+            assert info["morphs"].get("Slot_Gloves") == ["R_TriggerGrip", "L_HandguardGrip", "L_MagGrip", "R_FistGrip"], info["morphs"]
 
         write_ts_module(os.path.join(OUT_TS_DIR, ts_file), const_name, label, info["gz_bytes"])
         tot_raw += info["raw_kb"]
         tot_gz += info["gz_kb"]
-        tot_tris_all += info["tris"]
         if key != "base":
             tot_tris_ct_active += info["tris"]
-            # Subtract hidden Goggle_Band (3 DCs) from active CT kit count
             active_dc = info["dcs"] - (3 if key == "mask" else 0)
             tot_dcs_ct_active += active_dc
 
@@ -1063,9 +1072,21 @@ def main():
             f"invErr={info['max_inv_diff']:.2e} | morphs={info['morphs']}"
         )
 
-    print("\n=== FINAL OPTIMIZED BUDGET SUMMARY ===")
-    print(f"  All 8 Modular Chunks: {tot_raw/1024:.2f} MB raw | {tot_gz/1024:.2f} MB gzip (was 23.41 MB / 17.95 MB gz)")
-    print(f"  Active Full CT Bot  : ~{tot_tris_ct_active - 652:,d} tris (excl. hidden Goggle_Band & Base) | {tot_dcs_ct_active} active DCs (was 158,586 tris / 43 active DCs)")
+    if want("anim"):
+        anim_raw = open(SRC_PATHS["animations"], "rb").read()
+        anim_gz = gzip.compress(anim_raw, compresslevel=9)
+        write_ts_module(
+            os.path.join(OUT_TS_DIR, "operator-animations-data.ts"),
+            "OPERATOR_ANIMATIONS_GLB_GZ_B64",
+            "Strike 1000 V9 Operator Animations (20 clips, 30 fps, upright tactical crouch, WeaponSocket + AK-47 arm overrides)",
+            anim_gz,
+        )
+        tot_raw += len(anim_raw) / 1024.0
+        tot_gz += len(anim_gz) / 1024.0
+        print(f"  [anim  ] {len(anim_raw)/1024:6.1f} KB raw | {len(anim_gz)/1024:5.1f} KB gz | 20 clips + WeaponSocket + akSupport")
+
+    print("\n=== PACKAGED CHUNKS SUMMARY ===")
+    print(f"  Packaged Total: {tot_raw/1024:.2f} MB raw | {tot_gz/1024:.2f} MB gzip")
     print(f"  Elapsed: {time.time() - t0:.1f}s")
 
 

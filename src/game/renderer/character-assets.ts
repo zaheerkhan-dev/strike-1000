@@ -41,13 +41,46 @@ export interface SlotAssetTemplate {
   readonly groups: ReadonlyMap<string, readonly SlotMeshSpec[]>;
 }
 
+export interface OperatorAnimationPack {
+  readonly clips: ReadonlyMap<string, THREE.AnimationClip>;
+  /** Lower-body (hips + legs, 7 bone tracks) split clips shared immutably across all bots. */
+  readonly lowerClips: ReadonlyMap<string, THREE.AnimationClip>;
+  /** Upper-body (spine + head + arms, 12 bone tracks) M4 / default profile shared immutably. */
+  readonly upperClips: ReadonlyMap<string, THREE.AnimationClip>;
+  /** Upper-body (12 bone tracks) with AK-47 arm overrides pre-decoded once and shared immutably. */
+  readonly upperClipsAk: ReadonlyMap<string, THREE.AnimationClip>;
+  readonly socketPos: THREE.Vector3;
+  readonly socketQuat: THREE.Quaternion;
+  readonly socketScale: THREE.Vector3;
+}
+
+const UPPER_TRACK_RE = /^(Spine2?|Head|Neck|(Left|Right)(Shoulder|Arm|ForeArm|Hand))\./;
+const AK_ARM_BONES = [
+  'LeftArm',
+  'LeftForeArm',
+  'LeftHand',
+  'RightArm',
+  'RightForeArm',
+  'RightHand',
+] as const;
+
+const OPERATOR_ANIMATIONS_LOADER = (): Promise<string> =>
+  import('../assets/characters/operator-animations-data').then(
+    (m) => m.OPERATOR_ANIMATIONS_GLB_GZ_B64,
+  );
+
 /* ----------------------------------------------------- shared caches */
+
+interface ParsedGltf {
+  scene: THREE.Group;
+  animations: THREE.AnimationClip[];
+}
 
 let gltfLoaderPromise: Promise<{
   parse: (
     data: ArrayBuffer,
     path: string,
-    onLoad: (g: { scene: THREE.Group }) => void,
+    onLoad: (g: ParsedGltf) => void,
     onError: (err: unknown) => void,
   ) => void;
 }> | null = null;
@@ -56,6 +89,8 @@ let currentAnisotropy = 4;
 
 let basePromise: Promise<BaseOperatorTemplate> | null = null;
 let baseCached: BaseOperatorTemplate | null = null;
+let animPromise: Promise<OperatorAnimationPack> | null = null;
+let animCached: OperatorAnimationPack | null = null;
 const slotPromises = new Map<string, Promise<SlotAssetTemplate>>();
 const slotCached = new Map<string, SlotAssetTemplate>();
 
@@ -114,11 +149,16 @@ async function decodeGzipBase64(b64: string): Promise<ArrayBuffer> {
   return new Response(stream).arrayBuffer();
 }
 
-async function parseGlbFromGzB64(b64: string): Promise<THREE.Group> {
+async function parseGltfFromGzB64(b64: string): Promise<ParsedGltf> {
   const [loader, buf] = await Promise.all([getLoader(), decodeGzipBase64(b64)]);
-  return new Promise<THREE.Group>((resolve, reject) => {
-    loader.parse(buf, '', (gltf) => resolve(gltf.scene), reject);
+  return new Promise<ParsedGltf>((resolve, reject) => {
+    loader.parse(buf, '', (gltf) => resolve(gltf), reject);
   });
+}
+
+async function parseGlbFromGzB64(b64: string): Promise<THREE.Group> {
+  const gltf = await parseGltfFromGzB64(b64);
+  return gltf.scene;
 }
 
 function trackTexture(tex: THREE.Texture | null | undefined): void {
@@ -383,6 +423,104 @@ export async function preloadLoadoutAssets(loadout: CharacterLoadout): Promise<L
   return { base, slots: slotMap };
 }
 
+function splitClipLayer(clip: THREE.AnimationClip, upper: boolean): THREE.AnimationClip {
+  return new THREE.AnimationClip(
+    `${clip.name}${upper ? '_top' : '_legs'}`,
+    clip.duration,
+    clip.tracks.filter((tr) => UPPER_TRACK_RE.test(tr.name) === upper).map((tr) => tr.clone()),
+  );
+}
+
+/** Decode Astra's Int16-packed `akSupport` quaternion tracks once into a cloned upper clip. */
+function buildAkUpperClip(
+  upperClip: THREE.AnimationClip,
+  akB64: string,
+): THREE.AnimationClip {
+  const clone = upperClip.clone();
+  clone.name = `${upperClip.name}_ak`;
+  const bin = atob(akB64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  const data = new Int16Array(bytes.buffer);
+
+  for (let bi = 0; bi < AK_ARM_BONES.length; bi++) {
+    const trackName = `${AK_ARM_BONES[bi]}.quaternion`;
+    const tr = clone.tracks.find((t) => t.name === trackName);
+    if (!tr) continue;
+    const len = tr.values.length;
+    const out = new Float32Array(len);
+    const baseOff = bi * len;
+    for (let j = 0; j < len; j += 4) {
+      const x = data[baseOff + j];
+      const y = data[baseOff + j + 1];
+      const z = data[baseOff + j + 2];
+      const w = data[baseOff + j + 3];
+      const inv = 1 / (Math.hypot(x, y, z, w) || 1);
+      out[j] = x * inv;
+      out[j + 1] = y * inv;
+      out[j + 2] = z * inv;
+      out[j + 3] = w * inv;
+    }
+    tr.values = out;
+  }
+  return clone;
+}
+
+/** Load & cache the 20-clip V9 `operator_animations.glb` once, pre-splitting lower/upper/AK layers. */
+export function loadOperatorAnimations(): Promise<OperatorAnimationPack> {
+  if (animCached) return Promise.resolve(animCached);
+  if (!animPromise) {
+    const epoch = assetEpoch;
+    animPromise = (async () => {
+      try {
+        const b64 = await OPERATOR_ANIMATIONS_LOADER();
+        const gltf = await parseGltfFromGzB64(b64);
+        if (epoch !== assetEpoch) {
+          throw new Error('Operator animations load aborted after dispose');
+        }
+        const socketNode = gltf.scene.getObjectByName('WeaponSocket');
+        if (!socketNode) {
+          throw new Error('operator_animations.glb missing WeaponSocket node');
+        }
+        const akMap = (gltf.scene.userData?.akSupport ?? {}) as Record<string, string>;
+
+        const clips = new Map<string, THREE.AnimationClip>();
+        const lowerClips = new Map<string, THREE.AnimationClip>();
+        const upperClips = new Map<string, THREE.AnimationClip>();
+        const upperClipsAk = new Map<string, THREE.AnimationClip>();
+
+        for (const clip of gltf.animations) {
+          clips.set(clip.name, clip);
+          const lower = splitClipLayer(clip, false);
+          if (lower.tracks.length > 0) lowerClips.set(clip.name, lower);
+          const upper = splitClipLayer(clip, true);
+          if (upper.tracks.length > 0) {
+            upperClips.set(clip.name, upper);
+            const akB64 = akMap[clip.name];
+            upperClipsAk.set(clip.name, akB64 ? buildAkUpperClip(upper, akB64) : upper);
+          }
+        }
+
+        const pack: OperatorAnimationPack = {
+          clips,
+          lowerClips,
+          upperClips,
+          upperClipsAk,
+          socketPos: socketNode.position.clone(),
+          socketQuat: socketNode.quaternion.clone(),
+          socketScale: socketNode.scale.clone(),
+        };
+        animCached = pack;
+        return pack;
+      } catch (err) {
+        if (epoch === assetEpoch) animPromise = null;
+        throw err;
+      }
+    })();
+  }
+  return animPromise;
+}
+
 /** Dispose all cached character geometries, materials, and textures on match teardown. */
 export function disposeCharacterAssets(): void {
   assetEpoch++;
@@ -394,6 +532,8 @@ export function disposeCharacterAssets(): void {
   trackedTexs.clear();
   baseCached = null;
   basePromise = null;
+  animCached = null;
+  animPromise = null;
   slotCached.clear();
   slotPromises.clear();
 }
