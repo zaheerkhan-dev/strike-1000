@@ -1292,10 +1292,10 @@ export class ViewModel {
            STANAG / Bakelite magazine sit heroically in full view of the 1st-person camera. */
         const env = smoothstep(0.0, 0.14, p) * smoothstep(1.0, 0.86, p);
         const isPistol = this.weaponId === 4;
-        reloadX = -env * (isPistol ? 0.032 : 0.044);
-        reloadDrop = -env * (isPistol ? 0.028 : 0.056);
-        reloadPitch = env * (isPistol ? 0.22 : 0.24);
-        reloadRoll = -env * (isPistol ? 0.34 : 0.46);
+        reloadX = -env * (isPistol ? 0.042 : 0.044);
+        reloadDrop = -env * (isPistol ? 0.072 : 0.056);
+        reloadPitch = env * (isPistol ? 0.26 : 0.24);
+        reloadRoll = -env * (isPistol ? 0.42 : 0.46);
 
         // Tactile mechanical upward impulse right as fresh magazine locks into receiver (0.61..0.72)
         if (p >= 0.61 && p < 0.72) {
@@ -1617,7 +1617,7 @@ export class ViewModel {
         this.grenadeThrowT,
         this.grenadeCockAtRelease,
       );
-      if (this.grenadeThrowing && this.grenadeThrowT >= 0.25) {
+      if (this.grenadeThrowing && this.grenadeThrowT >= 0.28) {
         this.grenadeHiddenAfterThrow = true;
       } else if (!this.grenadeThrowing && this.grenadeHiddenAfterThrow) {
         rig.root.visible = false;

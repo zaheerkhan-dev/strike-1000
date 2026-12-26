@@ -8,7 +8,9 @@
  *   0: `R_TriggerGrip`   — Right hand trigger & pistol-grip wrap
  *   1: `L_HandguardGrip` — Left hand quad-rail / wood handguard cradle
  *   2: `L_MagGrip`       — Left hand magazine wrap during reloads
- *   3: `R_FistGrip`      — Right hand closed fist (grenades / melee)
+ *   3: `R_FistGrip`      — Right hand closed fist (melee)
+ *   4: `R_GrenadeGrip`   — Right hand sculpted tactical palm-wrap around M67/M84/M18 & spoon
+ *   5: `L_PinHookGrip`   — Left hand curled lower fingers + hooked index finger through PullPinRing
  */
 import type { WeaponId } from '../types';
 
@@ -18,6 +20,8 @@ export const GRIP_KEYS = [
   'L_MagGrip',
   'R_FistGrip',
 ] as const;
+
+export const GRENADE_GRIP_KEYS = ['R_GrenadeGrip', 'L_PinHookGrip'] as const;
 
 export type GripProfileId = 'm4' | 'ak' | 'side' | 'none';
 

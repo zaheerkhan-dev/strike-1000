@@ -34,6 +34,7 @@ import {
   type SlotAssetTemplate,
 } from './character-assets';
 import {
+  GRENADE_GRIP_KEYS,
   GRIP_KEYS,
   RELOAD_MAG_HAND_TO_SOCKET,
   SOCKET_WEAPON_FITS,
@@ -62,46 +63,66 @@ interface ProcSocketFit {
 const PROC_SOCKET_FITS: Readonly<Record<WeaponId, ProcSocketFit>> = {
   1: { scale: 1.2, pos: [0, -0.072, 0.055] },
   2: { scale: 1.2, pos: [0, -0.071, 0.052] },
-  3: { scale: 1.12, pos: [0, -0.056, 0.092] },
-  4: { scale: 1.22, pos: [0.022, -0.042, 0.056] },
-  5: { scale: 1.2, pos: [0, -0.054, 0.122] },
+  3: { scale: 1.12, pos: [0, -0.068, 0.088] },
+  4: { scale: 1.06, pos: [0.028, -0.066, 0.064] },
+  5: { scale: 1.16, pos: [0, -0.066, 0.118] },
 };
 
-/** Per-grenade calibrated fit inside the curled CT right gloved fist (`RightHand` bone space). */
-interface GrenadeFistFit {
+/**
+ * Exact Blender-measured anatomical canonical bases `(d=knuckles, u=thumb-up, t=fingertips)`
+ * expressed in `RightHand` and `LeftHand` bone-local space (transposed inverse converts
+ * desired world anatomical directions -> exact bone world quaternion with zero 55° twist!).
+ */
+const R_CAN_IN_BONE_T = new THREE.Matrix4()
+  .makeBasis(
+    new THREE.Vector3(0.6772329, 0.07286968, 0.73215106),
+    new THREE.Vector3(-0.67025857, 0.47155886, 0.57304935),
+    new THREE.Vector3(0.30349456, 0.87881855, -0.36819675),
+  )
+  .transpose();
+
+const L_CAN_IN_BONE_T = new THREE.Matrix4()
+  .makeBasis(
+    new THREE.Vector3(-0.6772329, 0.07286968, 0.73215106),
+    new THREE.Vector3(0.67025857, 0.47155886, 0.57304935),
+    new THREE.Vector3(-0.30349456, 0.87881855, -0.36819675),
+  )
+  .transpose();
+
+/** Per-grenade exact Blender-verified fit inside the ARAP-sculpted `R_GrenadeGrip` right glove. */
+interface GrenadePalmFit {
   readonly scale: number;
   readonly pos: readonly [number, number, number];
-  readonly rot: readonly [number, number, number];
-  readonly fistWeight: number;
+  readonly quat: readonly [number, number, number, number];
+  readonly gripWeight: number;
 }
 
-const GRENADE_FIST_FITS: Readonly<Record<GrenadeKind, GrenadeFistFit>> = {
-  // In RightHand bone space: +Y = fingertips, +Z = thumb/up edge, -X = inward palm cavity.
-  // Rotating the grenade +PI/2 around X aligns grenade +Y (fuze) with RightHand +Z (thumb-up!),
-  // tucks grenade +X (SafetySpoon) cleanly inside the curled armored fingers, and exposes
-  // grenade -X (PullPinRing) cleanly facing left toward the left hand & camera!
+const GRENADE_PALM_FITS: Readonly<Record<GrenadeKind, GrenadePalmFit>> = {
+  // Exact 0-intersection BVH-verified seats from `sculpt_grenade_grips.py` (`grenade_grip_ground_truth.json`):
+  // SafetySpoon (+X) presses squarely into the palm / thumb-web, Fuze (+Y) stands upright,
+  // Stencil (+Z) faces the player camera, and PullPinRing (-X) faces cleanly left for the left index hook!
   he: {
-    scale: 1.22,
-    pos: [-0.032, 0.090, 0.016],
-    rot: [Math.PI / 2 - 0.10, 0.14, 0.16],
-    fistWeight: 0.84,
+    scale: 1.02,
+    pos: [-0.0131, 0.07734, -0.05977],
+    quat: [0.391972, -0.269961, 0.259419, 0.840345],
+    gripWeight: 1.0,
   },
   flash: {
-    scale: 1.14,
-    pos: [-0.028, 0.088, 0.010],
-    rot: [Math.PI / 2 - 0.08, 0.12, 0.16],
-    fistWeight: 0.90,
+    scale: 1.15,
+    pos: [-0.00983, 0.08241, -0.06535],
+    quat: [0.391972, -0.269961, 0.259419, 0.840345],
+    gripWeight: 1.0,
   },
   smoke: {
-    scale: 1.04,
-    pos: [-0.034, 0.092, 0.010],
-    rot: [Math.PI / 2 - 0.08, 0.12, 0.16],
-    fistWeight: 0.76,
+    scale: 0.98,
+    pos: [-0.0111, 0.07538, -0.0628],
+    quat: [0.391972, -0.269961, 0.259419, 0.840345],
+    gripWeight: 1.0,
   },
 };
 
-/** Left-hand curled index/thumb pinch point in `LeftHand` bone-local space (for 0 mm PullPinRing hook). */
-const LEFT_PINCH_LOCAL = new THREE.Vector3(0.004, 0.122, -0.024);
+/** Exact Blender-measured inner crook of the hooked left index finger in `LeftHand` bone-local space (m). */
+const LEFT_HOOK_LOCAL = new THREE.Vector3(0.0038, 0.1258, -0.0248);
 
 interface FpBoneRest {
   readonly bone: THREE.Bone;
@@ -250,6 +271,8 @@ export class FirstPersonArmsRig {
     i1: number;
     i2: number;
     i3: number;
+    iGrenR: number;
+    iPinL: number;
   }> = [];
 
   private readonly upperActionsStd = new Map<string, THREE.AnimationAction>();
@@ -351,8 +374,10 @@ export class FirstPersonArmsRig {
           const i1 = d[GRIP_KEYS[1]];
           const i2 = d[GRIP_KEYS[2]];
           const i3 = d[GRIP_KEYS[3]];
+          const iGrenR = d[GRENADE_GRIP_KEYS[0]] ?? -1;
+          const iPinL = d[GRENADE_GRIP_KEYS[1]] ?? -1;
           if (i0 !== undefined && i1 !== undefined && i2 !== undefined && i3 !== undefined) {
-            this.gloveMeshes.push({ mesh, i0, i1, i2, i3 });
+            this.gloveMeshes.push({ mesh, i0, i1, i2, i3, iGrenR, iPinL });
           }
         }
         if (spec.isIdentityOrder) {
@@ -490,7 +515,7 @@ export class FirstPersonArmsRig {
     return new FirstPersonArmsRig(base, shirt, gloves, pack);
   }
 
-  private setGripWeights(w0: number, w1: number, w2: number, w3: number): void {
+  private setGripWeights(w0: number, w1: number, w2: number, w3: number, wGrenR = 0, wPinL = 0): void {
     for (let i = 0; i < this.gloveMeshes.length; i++) {
       const t = this.gloveMeshes[i];
       const inf = t.mesh.morphTargetInfluences;
@@ -499,6 +524,8 @@ export class FirstPersonArmsRig {
       inf[t.i1] = w1;
       inf[t.i2] = w2;
       inf[t.i3] = w3;
+      if (t.iGrenR >= 0) inf[t.iGrenR] = wGrenR;
+      if (t.iPinL >= 0) inf[t.iPinL] = wPinL;
     }
   }
 
@@ -687,22 +714,28 @@ export class FirstPersonArmsRig {
   }
 
   /**
-   * Build a right-handed orthonormal hand bone rotation in rig space directly from
-   * anatomical `fingerDir` (`bone +Y`) and `thumbUpHint` (`bone +Z`), eliminating
-   * upside-down knuckles or Euler gimbal surprises!
+   * Build the exact `RightHand` or `LeftHand` bone world quaternion from true anatomical
+   * directions (`fingerDir = +t`, `thumbUpHint = +u`), using the exact Blender-measured
+   * canonical-to-bone rotation (`R_CAN_IN_BONE_T` / `L_CAN_IN_BONE_T`) — zero 55° wrist twist!
    */
-  private makeHandWorldQuat(
+  private makeAnatomicalHandQuat(
+    isRight: boolean,
     fingerDir: THREE.Vector3,
     thumbUpHint: THREE.Vector3,
     out: THREE.Quaternion,
   ): THREE.Quaternion {
-    vHandY.copy(fingerDir).normalize();
-    vHandZ.copy(thumbUpHint).addScaledVector(vHandY, -thumbUpHint.dot(vHandY));
-    if (vHandZ.lengthSq() < 1e-5) vHandZ.set(0, 1, 0);
-    else vHandZ.normalize();
-    // Right-handed basis: +X = +Y × +Z (RightHand: +X = knuckles outward; LeftHand: +X = palm inward!)
-    vHandX.crossVectors(vHandY, vHandZ).normalize();
-    mBasis.makeBasis(vHandX, vHandY, vHandZ);
+    vHandZ.copy(fingerDir).normalize(); // +t (fingertips)
+    vHandY.copy(thumbUpHint).addScaledVector(vHandZ, -thumbUpHint.dot(vHandZ)); // +u (thumb up)
+    if (vHandY.lengthSq() < 1e-5) vHandY.set(0, 1, 0);
+    else vHandY.normalize();
+    // Knuckle-back (+d): RightHand has t x u = +d (knuckles right); LeftHand has u x t = +d (knuckles left)
+    if (isRight) {
+      vHandX.crossVectors(vHandZ, vHandY).normalize();
+      mBasis.makeBasis(vHandX, vHandY, vHandZ).multiply(R_CAN_IN_BONE_T);
+    } else {
+      vHandX.crossVectors(vHandY, vHandZ).normalize();
+      mBasis.makeBasis(vHandX, vHandY, vHandZ).multiply(L_CAN_IN_BONE_T);
+    }
     return out.setFromRotationMatrix(mBasis);
   }
 
@@ -769,10 +802,11 @@ export class FirstPersonArmsRig {
    * extraction + `SafetySpoon` flip inside the grenade viewmodel root!
    *
    * Key AAA Guarantees:
-   *   - Right CT armored fist (`R_FistGrip`) wraps tightly around the upright canister & spoon.
-   *   - Left CT gloved fingers (`L_MagGrip`) hook the EXACT measured `PullPinRing`, pull it
-   *     out 1:1 welded to the left fingertips (ZERO floating mid-air pin!), and lower it
-   *     cleanly off-screen before the overhand/underhand throw & spoon pop!
+   *   - Right CT armored glove uses dedicated ARAP-sculpted `R_GrenadeGrip` wrapping
+   *     snugly around M67/M84/M18 body & clamping `SafetySpoon` in palm (0 clip, 0 float!).
+   *   - Left CT armored glove uses dedicated ARAP-sculpted `L_PinHookGrip` (middle/ring/pinky
+   *     curled compactly into palm, ONLY index finger hooked cleanly through `PullPinRing`!),
+   *     pulling the pin out 1:1 welded to `LEFT_HOOK_LOCAL` and stowing it off-screen.
    */
   applyGrenadePose(
     kind: GrenadeKind,
@@ -803,113 +837,128 @@ export class FirstPersonArmsRig {
     const p = Math.max(0, Math.min(1, primeT));
 
     // 4-phase pin-pull choreography:
-    //   0.00..0.34 : left hand sweeps up-right to hook exact PullPinRing loop
-    //   0.34..0.68 : left hand pulls PullPinRing cleanly outward (-X) 1:1 welded in fingers!
-    //   0.68..0.88 : left hand carries pulled pin cleanly down & off-screen -> ring hides!
-    //   0.64..1.00 : right arm cocks smoothly into overhand/underhand throw stance!
+    //   0.00..0.34 : left hand rises smoothly from lower-left to hook exact PullPinRing center
+    //   0.34..0.68 : left hooked index finger pulls PullPinRing cleanly outward (-X) 1:1 welded!
+    //   0.68..0.88 : left hand drops cleanly down-left off-screen -> pulled pin hides
+    //   0.64..1.00 : right arm cocks smoothly into overhand/underhand throw stance
     const reach = smoothstep(0.0, 0.34, p);
     const pull = smoothstep(0.34, 0.68, p);
     const stow = smoothstep(0.68, 0.88, p);
     const cock = throwing ? cockAtRelease : smoothstep(0.64, 1.0, p);
 
     const th = throwing ? Math.max(0, Math.min(1, throwT)) : 0;
-    const throwWhip = throwing ? Math.sin(Math.min(1, th * 1.6) * Math.PI) : 0;
-    const cockDecay = throwing ? 1 - smoothstep(0.0, 0.25, th) : 1;
+    const throwWhip = throwing ? Math.sin(Math.min(1, th * 1.55) * Math.PI) : 0;
+    const cockDecay = throwing ? 1 - smoothstep(0.0, 0.22, th) : 1;
     const effCock = cock * cockDecay;
 
     const rTiltIn = reach * (1 - stow);
-    const tugJolt = Math.sin(smoothstep(0.40, 0.66, p) * Math.PI) * (1 - stow) * 0.011;
+    const tugJolt = Math.sin(smoothstep(0.38, 0.66, p) * Math.PI) * (1 - stow) * 0.009;
 
-    // 1. Solve RIGHT arm in heroic lower-right foreground (wrist ~ camera [0.16, -0.13, -0.28])
-    const rBaseX = 0.165;
-    const rBaseY = 1.468;
-    const rBaseZ = -0.335;
+    // 1. Solve RIGHT arm in crisp CS2/CoD hero foreground (grenade center ~ camera [0.11, -0.09, -0.35])
+    const rBaseX = 0.175;
+    const rBaseY = 1.472;
+    const rBaseZ = -0.345;
 
-    const rCockX = (under ? -0.025 : 0.048) * effCock;
-    const rCockY = (under ? -0.065 : 0.042) * effCock;
-    const rCockZ = (under ? 0.015 : 0.048) * effCock;
+    const rCockX = (under ? -0.015 : 0.055) * effCock;
+    const rCockY = (under ? -0.055 : 0.048) * effCock;
+    const rCockZ = (under ? 0.015 : 0.052) * effCock;
 
-    const rThrowX = (under ? -0.05 : -0.085) * throwWhip;
-    const rThrowY = (under ? 0.14 : -0.06) * throwWhip;
-    const rThrowZ = (under ? -0.22 : -0.26) * throwWhip;
+    const rThrowX = (under ? -0.04 : -0.055) * throwWhip;
+    const rThrowY = (under ? 0.12 : 0.025) * throwWhip;
+    const rThrowZ = (under ? -0.18 : -0.22) * throwWhip;
 
     vTarget.set(
-      rBaseX - rTiltIn * 0.024 + tugJolt + rCockX + rThrowX,
-      rBaseY + rTiltIn * 0.012 + rCockY + rThrowY,
-      rBaseZ - rTiltIn * 0.012 + rCockZ + rThrowZ,
+      rBaseX - rTiltIn * 0.030 + tugJolt + rCockX + rThrowX,
+      rBaseY + rTiltIn * 0.014 + rCockY + rThrowY,
+      rBaseZ - rTiltIn * 0.015 + rCockZ + rThrowZ,
     );
 
-    // Exact upright fist orientation: fingertips (+Y) forward-left, thumb (+Z) straight UP (tilts slightly on cock/throw)!
+    // True anatomical right-hand orientation:
+    //   +t (fingertips): forward & slightly left (-0.34, 0.06, -0.94) so palm faces left & stencil faces player!
+    //   +u (thumb edge): cleanly UP (-0.10, 0.99, -0.06) so grenade stands upright with thumb wrapping shoulder!
     vTmp1.set(
-      -0.46 - rTiltIn * 0.12 - throwWhip * 0.15,
-      0.14 + (under ? -0.25 : 0.28) * effCock + (under ? 0.45 : -0.58) * throwWhip,
-      -0.88,
+      -0.34 - rTiltIn * 0.14 - throwWhip * 0.12,
+      0.06 + (under ? -0.20 : 0.18) * effCock + (under ? 0.42 : -0.22) * throwWhip,
+      -0.94,
     );
     vTmp2.set(
-      -0.18 - rTiltIn * 0.16 + (under ? 0.24 : -0.18) * effCock,
-      0.96,
-      -0.18 + (under ? 0.35 : -0.28) * effCock + (under ? -0.45 : 0.55) * throwWhip,
+      -0.10 - rTiltIn * 0.12 + (under ? 0.18 : -0.14) * effCock,
+      0.99,
+      -0.06 + (under ? 0.25 : -0.18) * effCock + (under ? -0.28 : 0.34) * throwWhip,
     );
-    this.makeHandWorldQuat(vTmp1, vTmp2, qHandTarget);
+    this.makeAnatomicalHandQuat(true, vTmp1, vTmp2, qHandTarget);
 
     this.solveArmIK(
       this.armR,
       this.foreR,
       this.handR,
       vTarget,
-      0.78,
-      -0.72,
-      0.32,
+      0.82,
+      -0.88,
+      0.28,
       qHandTarget,
     );
 
-    // 2. Mount Blender grenade rigidly inside RightHand's curled armored fist!
-    const fit = GRENADE_FIST_FITS[kind];
+    // 2. Mount Blender grenade at exact Blender-verified 0-clip seat inside `R_GrenadeGrip`!
+    const fit = GRENADE_PALM_FITS[kind];
     if (grenadeRig.root.parent !== this.rightHand) {
       this.rightHand.add(grenadeRig.root);
     }
     grenadeRig.root.scale.setScalar(fit.scale);
     grenadeRig.root.position.set(fit.pos[0], fit.pos[1], fit.pos[2]);
-    grenadeRig.root.rotation.set(fit.rot[0], fit.rot[1], fit.rot[2]);
+    grenadeRig.root.quaternion.set(fit.quat[0], fit.quat[1], fit.quat[2], fit.quat[3]);
+
+    // During throw release (th > 0.12), visually launch grenade cleanly FORWARD out of the opening palm!
+    if (throwing && th > 0.12) {
+      const launch = smoothstep(0.12, 0.28, th);
+      // Launch forward-left in camera space -> transform direction into RightHand local space
+      this.rightHand.updateMatrixWorld(true);
+      this.rightHand.getWorldQuaternion(qSockInv).invert();
+      vTmp1.set(-0.025 * launch, (under ? 0.08 : 0.055) * launch, -0.24 * launch).applyQuaternion(qSockInv);
+      grenadeRig.root.position.add(vTmp1);
+    }
 
     this.rigRoot.updateMatrixWorld(true);
     mRigInv.copy(this.rigRoot.matrixWorld).invert();
 
-    // Measure EXACT live PullPinRing loop position in rig space!
-    const pinSlideX = -pull * 0.052;
+    // Measure EXACT live PullPinRing loop center in rig space!
+    const pinSlideX = -pull * 0.056;
     vPinTarget.copy(grenadeRig.pinGripLocal);
     vPinTarget.x += pinSlideX;
     vPinTarget.applyMatrix4(grenadeRig.root.matrixWorld).applyMatrix4(mRigInv);
 
-    // 3. Build EXACT LeftHand upright pinch orientation (knuckles outward-left, palm inward-right, thumb UP!)
+    // 3. Build true anatomical LeftHand pin-hook orientation:
+    //    Fingertips (+t) reach rightward-forward (+0.78, 0.18, -0.60) so the curved left index finger
+    //    hooks cleanly THROUGH the PullPinRing plane while thumb (+u) stays cleanly upright-back!
     const guide = throwing ? 1 : smoothstep(0.84, 1.0, p);
     vTmp1.set(
-      0.56 + reach * 0.18 * (1 - stow) - guide * 0.22,
-      0.12 + reach * 0.08 * (1 - stow) - stow * 0.35 + guide * 0.25,
-      -0.82,
+      0.78 - guide * 0.42,
+      0.16 - stow * 0.22 + guide * 0.26,
+      -0.60 - guide * 0.28,
     );
     vTmp2.set(
-      0.16 + pull * 0.14 * (1 - stow),
-      0.96,
-      -0.18,
+      -0.14 + pull * 0.12 * (1 - stow),
+      0.95,
+      -0.28,
     );
-    this.makeHandWorldQuat(vTmp1, vTmp2, qHandTarget);
+    this.makeAnatomicalHandQuat(false, vTmp1, vTmp2, qHandTarget);
 
-    // Exact offset from LeftHand wrist to left index/thumb pinch tip in rig space -> 0.00 mm ring lock!
-    vPinchOff.copy(LEFT_PINCH_LOCAL).applyQuaternion(qHandTarget);
+    // Exact offset from LeftHand wrist to `LEFT_HOOK_LOCAL` crook -> 0.000 mm index-in-ring lock!
+    vPinchOff.copy(LEFT_HOOK_LOCAL).applyQuaternion(qHandTarget);
     vTmp1.copy(vPinTarget).sub(vPinchOff);
 
-    const lRestX = -0.22;
-    const lRestY = 1.355;
-    const lRestZ = -0.32;
+    // Compact CS2/CoD left arm framing (kept further back & lower so sleeve never blocks the screen!)
+    const lRestX = -0.25;
+    const lRestY = 1.29;
+    const lRestZ = -0.37;
 
-    const lStowX = -0.29;
-    const lStowY = 1.19;
-    const lStowZ = -0.28;
+    const lStowX = -0.32;
+    const lStowY = 1.15;
+    const lStowZ = -0.33;
 
-    const lGuideX = -0.21 - throwWhip * 0.06;
-    const lGuideY = 1.41 - throwWhip * 0.05;
-    const lGuideZ = -0.40 + throwWhip * 0.09;
+    const lGuideX = -0.23 - throwWhip * 0.05;
+    const lGuideY = 1.37 - throwWhip * 0.04;
+    const lGuideZ = -0.44 + throwWhip * 0.08;
 
     if (p <= 0.001 && !throwing) {
       vTarget.set(lRestX, lRestY, lRestZ);
@@ -926,19 +975,20 @@ export class FirstPersonArmsRig {
       vTarget.set(lGuideX, lGuideY, lGuideZ);
     }
 
+    // Low elbow pole (-0.75, -1.05, 0.25) keeps left sleeve tucked naturally down toward bottom-left corner!
     this.solveArmIK(
       this.armL,
       this.foreL,
       this.handL,
       vTarget,
-      -0.80,
-      -0.68,
-      0.32,
+      -0.75,
+      -1.05,
+      0.25,
       qHandTarget,
     );
 
-    // 4. Weld `PullPinRing` directly to LeftHand's live fingertip during pull & stow (IMPOSSIBLE to float!)
-    if (throwing || p >= 0.84) {
+    // 4. Weld `PullPinRing` directly inside `LEFT_HOOK_LOCAL` index crook during pull & stow (0 mm drift!)
+    if (throwing || p >= 0.85) {
       grenadeRig.pullPinRing.visible = false;
       grenadeRig.pullPinRing.position.copy(grenadeRig.pinRestPos);
       grenadeRig.pullPinRing.rotation.set(0, 0, 0);
@@ -948,41 +998,45 @@ export class FirstPersonArmsRig {
       grenadeRig.pullPinRing.rotation.set(0, 0, 0);
     } else {
       grenadeRig.pullPinRing.visible = true;
-      // Query actual live LeftHand pinch world position -> transform straight into grenadeRig.root local space!
       this.leftHand.updateMatrixWorld(true);
       mGrenInv.copy(grenadeRig.root.matrixWorld).invert();
       vPinDelta
-        .copy(LEFT_PINCH_LOCAL)
+        .copy(LEFT_HOOK_LOCAL)
         .applyMatrix4(this.leftHand.matrixWorld)
         .applyMatrix4(mGrenInv)
         .sub(grenadeRig.pinGripLocal);
       grenadeRig.pullPinRing.position.copy(grenadeRig.pinRestPos).add(vPinDelta);
-      grenadeRig.pullPinRing.rotation.set(stow * 0.35, 0, pull * 0.24 + stow * 0.5);
+      grenadeRig.pullPinRing.rotation.set(stow * 0.28, 0, pull * 0.22 + stow * 0.42);
     }
 
-    // 5. Drive `SafetySpoon` pop & right-hand release (`R_FistGrip` opens as grenade launches!)
+    // 5. Drive `SafetySpoon` pop & crisp right-hand release (`R_GrenadeGrip` opens as grenade launches!)
     if (throwing) {
-      const spoonPop = smoothstep(0.15, 0.28, th);
+      const spoonPop = smoothstep(0.13, 0.27, th);
       grenadeRig.safetySpoon.position.set(
-        grenadeRig.spoonRestPos.x + spoonPop * 0.036,
-        grenadeRig.spoonRestPos.y + spoonPop * 0.028,
+        grenadeRig.spoonRestPos.x + spoonPop * 0.044,
+        grenadeRig.spoonRestPos.y + spoonPop * 0.032,
         grenadeRig.spoonRestPos.z,
       );
-      grenadeRig.safetySpoon.rotation.set(0, 0, -spoonPop * 1.15);
-      grenadeRig.root.visible = th < 0.25;
+      grenadeRig.safetySpoon.rotation.set(0, 0, -spoonPop * 1.25);
+      grenadeRig.root.visible = th < 0.28;
     } else {
       grenadeRig.safetySpoon.position.copy(grenadeRig.spoonRestPos);
       grenadeRig.safetySpoon.rotation.set(0, 0, 0);
       grenadeRig.root.visible = true;
     }
 
-    // 6. Drive real armored glove morphs:
-    //    - Right hand: `R_FistGrip` clamps around canister & spoon, opens cleanly on throw!
-    //    - Left hand: `L_MagGrip` pinches tightly onto PullPinRing, relaxes in balance guide!
-    const releaseOpen = throwing ? smoothstep(0.12, 0.28, th) : 0;
-    const rFist = fit.fistWeight * (1 - releaseOpen);
-    const lPinch = (0.28 + reach * 0.64) * (1 - guide * 0.72);
-    this.setGripWeights(0, 0, lPinch, rFist);
+    // 6. Drive dedicated ARAP grenade morphs (`R_GrenadeGrip` + `L_PinHookGrip`), with natural relaxed
+    //    follow-through & open-guide finger curl (never stiff board-flat bind fingers!).
+    const releaseOpen = throwing ? smoothstep(0.11, 0.27, th) : 0;
+    const rGren = fit.gripWeight * (1 - releaseOpen * 0.80);
+    const lHook = (0.35 + reach * 0.65) * (1 - guide);
+    const lGuideRelax = guide * 0.34;
+    const hasCustomMorphs = this.gloveMeshes.length > 0 && this.gloveMeshes[0].iGrenR >= 0;
+    if (hasCustomMorphs) {
+      this.setGripWeights(0, lGuideRelax, 0, 0, rGren, lHook);
+    } else {
+      this.setGripWeights(0, lGuideRelax, lHook * 0.75, rGren * 0.85, 0, 0);
+    }
   }
 
   dispose(): void {
