@@ -1,30 +1,26 @@
 /**
- * STRIKE 1000 — AAA First-Person Skinned CT Operator Arms Rig (`FirstPersonArmsRig`).
+ * STRIKE 1000 — Loadout-Driven First-Person Skinned Operator Arms Rig (`FirstPersonArmsRig`).
  *
- * Replaces procedural box/cylinder viewmodel arms with the player's REAL Blender
- * CT operator sleeves (`ct-shirt.glb` `Slot_Top`, filtered once to arm/forearm/hand
- * triangles so chest/collar never clips the 1st-person camera) and armored tactical
- * gloves (`ct-gloves.glb` `Slot_Gloves` with all 4 sculpted hand grip morph targets:
- * `R_TriggerGrip`, `L_HandguardGrip`, `L_MagGrip`, `R_FistGrip`).
- *
- * Zero extra network downloads or texture VRAM — shares cached GPU buffers & PBR
- * textures directly with `character-assets.ts`!
- *
- * Two unified driving modes:
- *   1. Firearm Mode (M4A1, AK-47, MP5, Deagle, AWP):
- *      Samples baked `operator-animations.glb` upper-body clips (`Idle_Rifle`,
- *      `Idle_Pistol`, `Reload_Rifle` with AK-47 arm override, `Reload_Pistol`)
- *      and locks `WeaponSocket` to weapon space via exact `M_socket_to_vm * inv(WeaponSocket)`
- *      — giving 0.002 mm trigger/rail/magazine alignment across hip, ADS, sway, recoil & reload!
- *   2. Grenade Mode (M67 Frag, M84 Stun, M18 Smoke):
- *      Twist-free 2-bone orthonormal arm IK driving the real gloved right fist
- *      (`R_FistGrip`) wrapped cleanly around the grenade canister & `SafetySpoon`,
- *      while the real gloved left hand (`L_MagGrip`) reaches across to hook the
- *      exact measured `PullPinRing`, pulls it out 1:1 locked in-hand, and carries
- *      it cleanly off-screen before the overhand/underhand throw & spoon pop!
+ * Zero-future-headache architecture:
+ *   - 100% `CharacterLoadout`-driven (NEVER hardcodes `'ct_shirt'` or `'ct_gloves'`!):
+ *     dynamically mounts whatever `shirt` (filtered once to arm/sleeve triangles)
+ *     and `gloves` are equipped in the player's wardrobe, and automatically reveals
+ *     real `BaseOperator` `Body_Forearms` & ARAP `Body_Hands` (with all 6 gun/grenade
+ *     morphs!) whenever gloves or sleeves are unequipped or short-sleeved.
+ *   - Zero extra network downloads or texture VRAM — shares cached GPU buffers & PBR
+ *     textures directly with `character-assets.ts`!
+ *   - Unified Baked Blender Clip Pipeline (`operator-animations.glb`, 24 clips):
+ *       1. Firearms (`Idle_Rifle`, `Idle_Pistol`, `Reload_Rifle` + AK arm override,
+ *          `Reload_Pistol`, plus subtle `Fire_Recoil` wrist pulse) locked via exact
+ *          `M_socket_to_vm * inv(WeaponSocket)` (`0.002 mm` on M4A1 & AK-47!).
+ *       2. Grenades (`Grenade_Idle`, `Grenade_PullPin`, `Grenade_Throw_Over`,
+ *          `Grenade_Throw_Under`) with live per-grenade `PullPinRing` height tracking
+ *          so M67, M84, M18, and any future grenade lock cleanly into `LEFT_HOOK_LOCAL`
+ *          inside `L_PinHookGrip` & `R_GrenadeGrip`!
  */
 import * as THREE from '../three';
-import type { GrenadeKind, WeaponId } from '../types';
+import type { CharacterLoadout, GrenadeKind, WeaponId } from '../types';
+import { DEFAULT_CT_LOADOUT } from './character-catalog';
 import {
   loadBaseOperatorTemplate,
   loadOperatorAnimations,
@@ -42,6 +38,7 @@ import {
   weaponToGripProfile,
   type GripWeightTuple,
 } from './hand-grips';
+import { WEAPON_3D_CONFIGS } from '../weapons/weapon-3d-config';
 import type { GrenadeParts } from './grenade-models';
 import type { WeaponViewModelRig } from './weapon-models';
 
@@ -54,33 +51,13 @@ const ARM_SLEEVE_BONES = new Set([
   'RightHand',
 ]);
 
-/** Calibrated `WeaponSocket -> ViewModel group` fits for procedural weapons (MP5, Deagle, AWP). */
-interface ProcSocketFit {
-  readonly scale: number;
-  readonly pos: readonly [number, number, number];
-}
-
-const PROC_SOCKET_FITS: Readonly<Record<WeaponId, ProcSocketFit>> = {
-  1: { scale: 1.2, pos: [0, -0.072, 0.055] },
-  2: { scale: 1.2, pos: [0, -0.071, 0.052] },
-  3: { scale: 1.12, pos: [0, -0.068, 0.088] },
-  4: { scale: 1.06, pos: [0.028, -0.066, 0.064] },
-  5: { scale: 1.16, pos: [0, -0.066, 0.118] },
-};
+/** BaseOperator meshes kept in 1st-person as bare-skin fallbacks when shirt/gloves are off. */
+const FP_BASE_SKIN_PARTS = new Set(['Body_Forearms', 'Body_Hands']);
 
 /**
  * Exact Blender-measured anatomical canonical bases `(d=knuckles, u=thumb-up, t=fingertips)`
- * expressed in `RightHand` and `LeftHand` bone-local space (transposed inverse converts
- * desired world anatomical directions -> exact bone world quaternion with zero 55° twist!).
+ * expressed in `LeftHand` bone-local space (for exact per-grenade height tracking on `PullPinRing`).
  */
-const R_CAN_IN_BONE_T = new THREE.Matrix4()
-  .makeBasis(
-    new THREE.Vector3(0.6772329, 0.07286968, 0.73215106),
-    new THREE.Vector3(-0.67025857, 0.47155886, 0.57304935),
-    new THREE.Vector3(0.30349456, 0.87881855, -0.36819675),
-  )
-  .transpose();
-
 const L_CAN_IN_BONE_T = new THREE.Matrix4()
   .makeBasis(
     new THREE.Vector3(-0.6772329, 0.07286968, 0.73215106),
@@ -89,7 +66,7 @@ const L_CAN_IN_BONE_T = new THREE.Matrix4()
   )
   .transpose();
 
-/** Per-grenade exact Blender-verified fit inside the ARAP-sculpted `R_GrenadeGrip` right glove. */
+/** Per-grenade exact Blender-verified 0-clip seat inside ARAP `R_GrenadeGrip`. */
 interface GrenadePalmFit {
   readonly scale: number;
   readonly pos: readonly [number, number, number];
@@ -98,9 +75,6 @@ interface GrenadePalmFit {
 }
 
 const GRENADE_PALM_FITS: Readonly<Record<GrenadeKind, GrenadePalmFit>> = {
-  // Exact 0-intersection BVH-verified seats from `sculpt_grenade_grips.py` (`grenade_grip_ground_truth.json`):
-  // SafetySpoon (+X) presses squarely into the palm / thumb-web, Fuze (+Y) stands upright,
-  // Stencil (+Z) faces the player camera, and PullPinRing (-X) faces cleanly left for the left index hook!
   he: {
     scale: 1.02,
     pos: [-0.0131, 0.07734, -0.05977],
@@ -126,20 +100,33 @@ const LEFT_HOOK_LOCAL = new THREE.Vector3(0.0038, 0.1258, -0.0248);
 
 interface FpBoneRest {
   readonly bone: THREE.Bone;
-  readonly bindLocalPos: THREE.Vector3;
-  readonly bindLocalQuat: THREE.Quaternion;
-  readonly bindWorldPos: THREE.Vector3;
   readonly bindWorldQuat: THREE.Quaternion;
   readonly bindDir: THREE.Vector3;
-  readonly bindLateral: THREE.Vector3;
   readonly bindFrameInv: THREE.Matrix4;
   readonly len: number;
 }
 
+interface HandMorphEntry {
+  readonly mesh: THREE.SkinnedMesh;
+  readonly i0: number;
+  readonly i1: number;
+  readonly i2: number;
+  readonly i3: number;
+  readonly iGrenR: number;
+  readonly iPinL: number;
+}
+
+interface MountedSlot {
+  readonly itemId: string;
+  readonly def: SlotAssetTemplate['def'];
+  readonly holder: THREE.Group;
+  readonly extraSkeletons: THREE.Skeleton[];
+  readonly ownedGeos: THREE.BufferGeometry[];
+}
+
 /**
- * Filter a `Slot_Top` shirt geometry index buffer once so ONLY arm/sleeve/cuff
- * triangles are drawn in first-person (0 chest/collar camera clipping, 0 extra VRAM
- * for vertex/texture buffers!).
+ * Filter a `shirt` geometry index buffer once so ONLY arm/sleeve/cuff triangles
+ * render in first-person (0 chest/collar camera clipping, 0 extra VRAM for vertex/texture buffers!).
  */
 function buildArmOnlyGeometry(
   src: THREE.BufferGeometry,
@@ -209,13 +196,12 @@ const mMagOrigin = new THREE.Matrix4();
 const mMagResult = new THREE.Matrix4();
 const mTmp = new THREE.Matrix4();
 const mBasis = new THREE.Matrix4();
+const mGrenInv = new THREE.Matrix4();
 
 const vTmp1 = new THREE.Vector3();
 const vTmp2 = new THREE.Vector3();
-const vTmp3 = new THREE.Vector3();
 const vPos = new THREE.Vector3();
 const vScale = new THREE.Vector3();
-const vTarget = new THREE.Vector3();
 const vShoulder = new THREE.Vector3();
 const vTo = new THREE.Vector3();
 const vPole = new THREE.Vector3();
@@ -232,7 +218,8 @@ const vHandX = new THREE.Vector3();
 const vHandY = new THREE.Vector3();
 const vHandZ = new THREE.Vector3();
 const vPinchOff = new THREE.Vector3();
-const mGrenInv = new THREE.Matrix4();
+const vWristCur = new THREE.Vector3();
+const vWristGoal = new THREE.Vector3();
 
 const qTmp1 = new THREE.Quaternion();
 const qSwing = new THREE.Quaternion();
@@ -242,67 +229,68 @@ const qParentArm = new THREE.Quaternion();
 const qInvRig = new THREE.Quaternion();
 const qHandTarget = new THREE.Quaternion();
 const qSockInv = new THREE.Quaternion();
+const qArmBaked = new THREE.Quaternion();
+const qForeBaked = new THREE.Quaternion();
+const qHandBaked = new THREE.Quaternion();
 
 export class FirstPersonArmsRig {
   /** Root container parented into either active weapon `Build.group` or `grenadeRoot`. */
   readonly root = new THREE.Group();
   /** Internal rig root whose matrix locks `WeaponSocket` to weapon space. */
   private readonly rigRoot: THREE.Group;
+  private readonly baseTpl: BaseOperatorTemplate;
   private readonly skeleton: THREE.Skeleton;
-  private readonly extraSkeletons: THREE.Skeleton[] = [];
-  private readonly ownedGeos: THREE.BufferGeometry[] = [];
   private readonly mixer: THREE.AnimationMixer;
-  private readonly pack: OperatorAnimationPack;
 
   private readonly weaponSocket: THREE.Group;
   private readonly rightHand: THREE.Bone;
   private readonly leftHand: THREE.Bone;
-  private readonly allBones: FpBoneRest[] = [];
   private readonly armL: FpBoneRest;
   private readonly foreL: FpBoneRest;
   private readonly handL: FpBoneRest;
-  private readonly armR: FpBoneRest;
-  private readonly foreR: FpBoneRest;
-  private readonly handR: FpBoneRest;
 
-  private readonly gloveMeshes: Array<{
-    mesh: THREE.SkinnedMesh;
-    i0: number;
-    i1: number;
-    i2: number;
-    i3: number;
-    iGrenR: number;
-    iPinL: number;
-  }> = [];
+  /** BaseOperator bare-skin fallbacks (visible whenever shirt/gloves are unequipped!). */
+  private readonly baseForearms: THREE.Object3D | null = null;
+  private readonly baseHands: THREE.Object3D | null = null;
+  private readonly baseHandMorphEntries: HandMorphEntry[] = [];
+
+  private mountedShirt: MountedSlot | null = null;
+  private mountedGloves: MountedSlot | null = null;
+  private handMorphEntries: HandMorphEntry[] = [];
+  private loadoutEpoch = 0;
 
   private readonly upperActionsStd = new Map<string, THREE.AnimationAction>();
   private readonly upperActionsAk = new Map<string, THREE.AnimationAction>();
   private readonly magHandToSocket = new Map<WeaponId, THREE.Matrix4>();
   private readonly gripScratch: GripWeightTuple = [0, 0, 0, 0];
+  private readonly lastMorphs: [number, number, number, number, number, number] = [0, 0, 0, 0, 0, 0];
 
   private activeAction: THREE.AnimationAction | null = null;
   private activeKey = '';
-  private inGrenadeMode = false;
+  private firePulseAction: THREE.AnimationAction | null = null;
+  private firePulseT = 0;
   private disposed = false;
 
   private constructor(
     base: BaseOperatorTemplate,
-    shirt: SlotAssetTemplate,
-    gloves: SlotAssetTemplate,
     pack: OperatorAnimationPack,
+    shirtTpl: SlotAssetTemplate | null,
+    glovesTpl: SlotAssetTemplate | null,
   ) {
-    this.pack = pack;
-    this.root.name = 'fp_ct_arms_root';
+    this.baseTpl = base;
+    this.root.name = 'fp_operator_arms_root';
     this.root.userData.vmHand = true;
 
-    // 1. Clone ONLY the 19-bone skeleton hierarchy from BaseOperator (no body meshes drawn!)
-    const baseClone = base.scene.clone(true);
-    const toRemove: THREE.Object3D[] = [];
-    baseClone.traverse((o) => {
-      const m = o as THREE.Mesh;
-      if (m.isMesh) toRemove.push(o);
-    });
-    for (const o of toRemove) o.removeFromParent();
+    // 1. Clone BaseOperator 19-bone skeleton + KEEP `Body_Forearms` & `Body_Hands` (strip head/torso/legs/feet!)
+    const sourceLookup = new Map<THREE.Object3D, THREE.Object3D>();
+    const baseClone = base.scene.clone(true) as THREE.Group;
+    const mapNodes = (a: THREE.Object3D, b: THREE.Object3D): void => {
+      sourceLookup.set(a, b);
+      for (let i = 0; i < a.children.length; i++) {
+        if (b.children[i]) mapNodes(a.children[i], b.children[i]);
+      }
+    };
+    mapNodes(base.scene, baseClone);
 
     const boneByName = new Map<string, THREE.Bone>();
     baseClone.traverse((o) => {
@@ -318,89 +306,50 @@ export class FirstPersonArmsRig {
     const boneInverses = base.boneInverses.map((m) => m.clone());
     this.skeleton = new THREE.Skeleton(bones, boneInverses);
 
+    // Strip non-arm base body meshes; rebind `Body_Forearms` & `Body_Hands` onto `this.skeleton`
+    const toRemove: THREE.Object3D[] = [];
+    base.scene.traverse((srcObj) => {
+      const srcSm = srcObj as THREE.SkinnedMesh;
+      if (!srcSm.isSkinnedMesh) return;
+      const dstSm = sourceLookup.get(srcObj) as THREE.SkinnedMesh | undefined;
+      if (!dstSm) return;
+
+      const keepName = this.findBaseSkinAncestorName(dstSm);
+      if (!keepName) {
+        toRemove.push(dstSm);
+        return;
+      }
+      dstSm.bind(this.skeleton, srcSm.bindMatrix.clone());
+      dstSm.frustumCulled = false;
+      if (srcSm.morphTargetDictionary) {
+        dstSm.morphTargetDictionary = srcSm.morphTargetDictionary;
+        dstSm.morphTargetInfluences = new Array(
+          Object.keys(srcSm.morphTargetDictionary).length,
+        ).fill(0);
+        const entry = this.extractMorphEntry(dstSm);
+        if (entry) this.baseHandMorphEntries.push(entry);
+      }
+    });
+    for (const o of toRemove) o.removeFromParent();
+
+    this.baseForearms = baseClone.getObjectByName('Body_Forearms') ?? null;
+    this.baseHands = baseClone.getObjectByName('Body_Hands') ?? null;
+
     this.rigRoot = new THREE.Group();
     this.rigRoot.name = 'fp_operator_rig';
     this.rigRoot.matrixAutoUpdate = false;
     this.rigRoot.add(baseClone);
     this.root.add(this.rigRoot);
 
-    // 2. Attach filtered arm-only `Slot_Top` sleeves (0 chest/collar clipping!)
-    shirt.groups.forEach((specs, groupName) => {
-      const holder = new THREE.Group();
-      holder.name = `fp_${groupName}`;
-      for (const spec of specs) {
-        const slotJointNames = spec.boneRemap.map((idx) => base.jointNames[idx]);
-        const armGeo = buildArmOnlyGeometry(spec.templateMesh.geometry, slotJointNames);
-        this.ownedGeos.push(armGeo);
-        const mesh = new THREE.SkinnedMesh(armGeo, spec.templateMesh.material);
-        mesh.name = `fp_${spec.templateMesh.name}`;
-        mesh.position.copy(spec.templateMesh.position);
-        mesh.quaternion.copy(spec.templateMesh.quaternion);
-        mesh.scale.copy(spec.templateMesh.scale);
-        mesh.frustumCulled = false;
-        if (spec.isIdentityOrder) {
-          mesh.bind(this.skeleton, spec.bindMatrix.clone());
-        } else {
-          const sk = new THREE.Skeleton(
-            spec.boneRemap.map((idx) => this.skeleton.bones[idx]),
-            spec.boneRemap.map((idx) => this.skeleton.boneInverses[idx].clone()),
-          );
-          this.extraSkeletons.push(sk);
-          mesh.bind(sk, spec.bindMatrix.clone());
-        }
-        holder.add(mesh);
-      }
-      this.rigRoot.add(holder);
-    });
+    // 2. Mount initial shirt & gloves from `CharacterLoadout` (if equipped)
+    if (shirtTpl) this.mountSlot('shirt', shirtTpl);
+    if (glovesTpl) this.mountSlot('gloves', glovesTpl);
+    this.syncVisibilityAndMorphTargets();
 
-    // 3. Attach full `Slot_Gloves` with independent 4-morph target influences!
-    gloves.groups.forEach((specs, groupName) => {
-      const holder = new THREE.Group();
-      holder.name = `fp_${groupName}`;
-      for (const spec of specs) {
-        const mesh = new THREE.SkinnedMesh(spec.templateMesh.geometry, spec.templateMesh.material);
-        mesh.name = `fp_${spec.templateMesh.name}`;
-        mesh.position.copy(spec.templateMesh.position);
-        mesh.quaternion.copy(spec.templateMesh.quaternion);
-        mesh.scale.copy(spec.templateMesh.scale);
-        mesh.frustumCulled = false;
-        if (spec.templateMesh.morphTargetDictionary) {
-          mesh.morphTargetDictionary = spec.templateMesh.morphTargetDictionary;
-          mesh.morphTargetInfluences = new Array(
-            Object.keys(spec.templateMesh.morphTargetDictionary).length,
-          ).fill(0);
-          const d = mesh.morphTargetDictionary;
-          const i0 = d[GRIP_KEYS[0]];
-          const i1 = d[GRIP_KEYS[1]];
-          const i2 = d[GRIP_KEYS[2]];
-          const i3 = d[GRIP_KEYS[3]];
-          const iGrenR = d[GRENADE_GRIP_KEYS[0]] ?? -1;
-          const iPinL = d[GRENADE_GRIP_KEYS[1]] ?? -1;
-          if (i0 !== undefined && i1 !== undefined && i2 !== undefined && i3 !== undefined) {
-            this.gloveMeshes.push({ mesh, i0, i1, i2, i3, iGrenR, iPinL });
-          }
-        }
-        if (spec.isIdentityOrder) {
-          mesh.bind(this.skeleton, spec.bindMatrix.clone());
-        } else {
-          const sk = new THREE.Skeleton(
-            spec.boneRemap.map((idx) => this.skeleton.bones[idx]),
-            spec.boneRemap.map((idx) => this.skeleton.boneInverses[idx].clone()),
-          );
-          this.extraSkeletons.push(sk);
-          mesh.bind(sk, spec.bindMatrix.clone());
-        }
-        holder.add(mesh);
-      }
-      this.rigRoot.add(holder);
-    });
+    // Mark entire subtree `vmHand` so ViewModel bounds calculations ignore arms cleanly
+    this.tagVmHand(this.root);
 
-    // Mark entire subtree as `vmHand` so `ViewModel.localBounds()` ignores arms cleanly
-    this.root.traverse((o) => {
-      o.userData.vmHand = true;
-    });
-
-    // 4. Attach WeaponSocket to RightHand
+    // 3. Attach WeaponSocket to RightHand
     const rHand = boneByName.get('RightHand');
     const lHand = boneByName.get('LeftHand');
     if (!rHand || !lHand) {
@@ -416,22 +365,16 @@ export class FirstPersonArmsRig {
     this.weaponSocket.scale.copy(pack.socketScale);
     this.rightHand.add(this.weaponSocket);
 
-    // 5. Capture bind-pose bone rests for twist-free 2-bone IK in Grenade mode
+    // 4. Capture left-arm bind rests (used ONLY for exact per-grenade M67/M84/M18 PullPinRing height lock!)
     this.rigRoot.matrix.identity();
     this.rigRoot.updateMatrixWorld(true);
-
     const req = (name: string): THREE.Bone => {
       const b = boneByName.get(name);
       if (!b) throw new Error(`[FirstPersonArmsRig] Missing bone ${name}`);
       return b;
     };
-    const makeRest = (
-      bone: THREE.Bone,
-      child: THREE.Bone | null,
-      fallbackDir: THREE.Vector3,
-      fallbackLen: number,
-      lateralHint: THREE.Vector3,
-    ): FpBoneRest => {
+    const backHint = new THREE.Vector3(0, 0, 1);
+    const makeRest = (bone: THREE.Bone, child: THREE.Bone | null, fallbackDir: THREE.Vector3, fallbackLen: number): FpBoneRest => {
       const wp = new THREE.Vector3();
       const wq = new THREE.Quaternion();
       bone.getWorldPosition(wp);
@@ -447,45 +390,18 @@ export class FirstPersonArmsRig {
           dir.copy(diff).multiplyScalar(1 / len);
         }
       }
-      const lat = lateralHint.clone().addScaledVector(dir, -lateralHint.dot(dir));
-      if (lat.lengthSq() < 1e-5) lat.set(0, 0, -1).addScaledVector(dir, dir.z);
-      lat.normalize();
+      const lat = backHint.clone().addScaledVector(dir, -backHint.dot(dir)).normalize();
       const third = new THREE.Vector3().crossVectors(dir, lat).normalize();
       const bindFrameInv = new THREE.Matrix4().makeBasis(dir, lat, third).transpose();
-      const rest: FpBoneRest = {
-        bone,
-        bindLocalPos: bone.position.clone(),
-        bindLocalQuat: bone.quaternion.clone(),
-        bindWorldPos: wp,
-        bindWorldQuat: wq,
-        bindDir: dir,
-        bindLateral: lat,
-        bindFrameInv,
-        len,
-      };
-      this.allBones.push(rest);
-      return rest;
+      return { bone, bindWorldQuat: wq, bindDir: dir, bindFrameInv, len };
     };
-
-    const backHint = new THREE.Vector3(0, 0, 1);
     const bArmL = req('LeftArm');
     const bForeL = req('LeftForeArm');
-    const bArmR = req('RightArm');
-    const bForeR = req('RightForeArm');
+    this.armL = makeRest(bArmL, bForeL, new THREE.Vector3(-0.62, -0.78, 0.06), 0.292);
+    this.foreL = makeRest(bForeL, lHand, new THREE.Vector3(-0.5, -0.71, -0.49), 0.271);
+    this.handL = makeRest(lHand, null, new THREE.Vector3(-0.5, -0.71, -0.49), 0.08);
 
-    // Store bind rests for all 19 bones so resetting from mixer -> IK is 100% clean
-    for (const b of bones) {
-      if (b === bArmL || b === bForeL || b === lHand || b === bArmR || b === bForeR || b === rHand) continue;
-      makeRest(b, null, new THREE.Vector3(0, 1, 0), 0.1, backHint);
-    }
-    this.armL = makeRest(bArmL, bForeL, new THREE.Vector3(-0.62, -0.78, 0.06), 0.292, backHint);
-    this.foreL = makeRest(bForeL, lHand, new THREE.Vector3(-0.5, -0.71, -0.49), 0.271, backHint);
-    this.handL = makeRest(lHand, null, new THREE.Vector3(-0.5, -0.71, -0.49), 0.08, backHint);
-    this.armR = makeRest(bArmR, bForeR, new THREE.Vector3(0.62, -0.78, 0.06), 0.292, backHint);
-    this.foreR = makeRest(bForeR, rHand, new THREE.Vector3(0.5, -0.71, -0.49), 0.271, backHint);
-    this.handR = makeRest(rHand, null, new THREE.Vector3(0.5, -0.71, -0.49), 0.08, backHint);
-
-    // 6. Cache reload mag handoff matrices & upper-body animation actions
+    // 5. Cache reload mag handoff matrices & ALL 24 upper-body animation actions (firearms + grenades!)
     for (const id of [1, 2] as const) {
       const arr = RELOAD_MAG_HAND_TO_SOCKET[id];
       if (arr) this.magHandToSocket.set(id, new THREE.Matrix4().fromArray(arr));
@@ -494,30 +410,205 @@ export class FirstPersonArmsRig {
     this.mixer = new THREE.AnimationMixer(baseClone);
     pack.upperClips.forEach((clip, name) => {
       const act = this.mixer.clipAction(clip);
-      act.setLoop(THREE.LoopRepeat, Infinity);
+      const isOnce =
+        name === 'Fire_Recoil' ||
+        name === 'Grenade_PullPin' ||
+        name === 'Grenade_Throw_Over' ||
+        name === 'Grenade_Throw_Under';
+      act.setLoop(isOnce ? THREE.LoopOnce : THREE.LoopRepeat, isOnce ? 1 : Infinity);
+      act.clampWhenFinished = isOnce;
       this.upperActionsStd.set(name, act);
     });
     pack.upperClipsAk.forEach((clip, name) => {
       const act = this.mixer.clipAction(clip);
-      act.setLoop(THREE.LoopRepeat, Infinity);
+      const isOnce = name === 'Fire_Recoil';
+      act.setLoop(isOnce ? THREE.LoopOnce : THREE.LoopRepeat, isOnce ? 1 : Infinity);
+      act.clampWhenFinished = isOnce;
       this.upperActionsAk.set(name, act);
     });
   }
 
-  /** Asynchronously instantiate real Blender CT first-person arms (reusing cached GLBs!). */
-  static async create(): Promise<FirstPersonArmsRig> {
-    const [base, shirt, gloves, pack] = await Promise.all([
+  /** Asynchronously instantiate loadout-driven real Blender first-person arms (CT, T, or bare hands!). */
+  static async create(loadout: CharacterLoadout = DEFAULT_CT_LOADOUT): Promise<FirstPersonArmsRig> {
+    const shirtId = loadout.slots.shirt ?? null;
+    const glovesId = loadout.slots.gloves ?? null;
+    const [base, pack, shirtTpl, glovesTpl] = await Promise.all([
       loadBaseOperatorTemplate(),
-      loadOutfitItemTemplate('ct_shirt'),
-      loadOutfitItemTemplate('ct_gloves'),
       loadOperatorAnimations(),
+      shirtId ? loadOutfitItemTemplate(shirtId).catch(() => null) : Promise.resolve(null),
+      glovesId ? loadOutfitItemTemplate(glovesId).catch(() => null) : Promise.resolve(null),
     ]);
-    return new FirstPersonArmsRig(base, shirt, gloves, pack);
+    return new FirstPersonArmsRig(base, pack, shirtTpl, glovesTpl);
+  }
+
+  /** Hot-swap shirt/sleeves/gloves/bare-hands live from any `CharacterLoadout` (zero scene reload!). */
+  async applyLoadout(loadout: CharacterLoadout): Promise<void> {
+    if (this.disposed) return;
+    const epoch = ++this.loadoutEpoch;
+    const wantShirt = loadout.slots.shirt ?? null;
+    const wantGloves = loadout.slots.gloves ?? null;
+
+    const needShirtLoad = wantShirt && this.mountedShirt?.itemId !== wantShirt;
+    const needGlovesLoad = wantGloves && this.mountedGloves?.itemId !== wantGloves;
+
+    const [shirtTpl, glovesTpl] = await Promise.all([
+      needShirtLoad ? loadOutfitItemTemplate(wantShirt).catch(() => null) : Promise.resolve(undefined),
+      needGlovesLoad ? loadOutfitItemTemplate(wantGloves).catch(() => null) : Promise.resolve(undefined),
+    ]);
+    if (this.disposed || epoch !== this.loadoutEpoch) return;
+
+    if (!wantShirt && this.mountedShirt) {
+      this.unmountSlot('shirt');
+    } else if (shirtTpl !== undefined) {
+      this.unmountSlot('shirt');
+      if (shirtTpl) this.mountSlot('shirt', shirtTpl);
+    }
+
+    if (!wantGloves && this.mountedGloves) {
+      this.unmountSlot('gloves');
+    } else if (glovesTpl !== undefined) {
+      this.unmountSlot('gloves');
+      if (glovesTpl) this.mountSlot('gloves', glovesTpl);
+    }
+
+    this.syncVisibilityAndMorphTargets();
+    this.tagVmHand(this.root);
+    // Re-apply current morph weights immediately onto newly mounted bare/gloved hands
+    this.setGripWeights(
+      this.lastMorphs[0],
+      this.lastMorphs[1],
+      this.lastMorphs[2],
+      this.lastMorphs[3],
+      this.lastMorphs[4],
+      this.lastMorphs[5],
+    );
+  }
+
+  private findBaseSkinAncestorName(obj: THREE.Object3D): string | null {
+    let cur: THREE.Object3D | null = obj;
+    while (cur) {
+      if (FP_BASE_SKIN_PARTS.has(cur.name)) return cur.name;
+      cur = cur.parent;
+    }
+    return null;
+  }
+
+  private extractMorphEntry(mesh: THREE.SkinnedMesh): HandMorphEntry | null {
+    const d = mesh.morphTargetDictionary;
+    if (!d || !mesh.morphTargetInfluences) return null;
+    const i0 = d[GRIP_KEYS[0]];
+    const i1 = d[GRIP_KEYS[1]];
+    const i2 = d[GRIP_KEYS[2]];
+    const i3 = d[GRIP_KEYS[3]];
+    if (i0 === undefined || i1 === undefined || i2 === undefined || i3 === undefined) return null;
+    return {
+      mesh,
+      i0,
+      i1,
+      i2,
+      i3,
+      iGrenR: d[GRENADE_GRIP_KEYS[0]] ?? -1,
+      iPinL: d[GRENADE_GRIP_KEYS[1]] ?? -1,
+    };
+  }
+
+  private tagVmHand(node: THREE.Object3D): void {
+    node.traverse((o) => {
+      o.userData.vmHand = true;
+    });
+  }
+
+  private unmountSlot(slot: 'shirt' | 'gloves'): void {
+    const cur = slot === 'shirt' ? this.mountedShirt : this.mountedGloves;
+    if (!cur) return;
+    cur.holder.removeFromParent();
+    for (const sk of cur.extraSkeletons) sk.dispose();
+    for (const g of cur.ownedGeos) g.dispose();
+    if (slot === 'shirt') this.mountedShirt = null;
+    else this.mountedGloves = null;
+  }
+
+  private mountSlot(slot: 'shirt' | 'gloves', tpl: SlotAssetTemplate): void {
+    const holder = new THREE.Group();
+    holder.name = `fp_slot_${slot}_${tpl.itemId}`;
+    const extraSkeletons: THREE.Skeleton[] = [];
+    const ownedGeos: THREE.BufferGeometry[] = [];
+    const isShirt = slot === 'shirt';
+
+    tpl.groups.forEach((specs) => {
+      for (const spec of specs) {
+        let geo = spec.templateMesh.geometry;
+        if (isShirt) {
+          const slotJointNames = spec.boneRemap.map((idx) => this.baseTpl.jointNames[idx]);
+          geo = buildArmOnlyGeometry(geo, slotJointNames);
+          ownedGeos.push(geo);
+        }
+        const mesh = new THREE.SkinnedMesh(geo, spec.templateMesh.material);
+        mesh.name = `fp_${spec.templateMesh.name}`;
+        mesh.position.copy(spec.templateMesh.position);
+        mesh.quaternion.copy(spec.templateMesh.quaternion);
+        mesh.scale.copy(spec.templateMesh.scale);
+        mesh.frustumCulled = false;
+        if (spec.templateMesh.morphTargetDictionary) {
+          mesh.morphTargetDictionary = spec.templateMesh.morphTargetDictionary;
+          mesh.morphTargetInfluences = new Array(
+            Object.keys(spec.templateMesh.morphTargetDictionary).length,
+          ).fill(0);
+        }
+        if (spec.isIdentityOrder) {
+          mesh.bind(this.skeleton, spec.bindMatrix.clone());
+        } else {
+          const sk = new THREE.Skeleton(
+            spec.boneRemap.map((idx) => this.skeleton.bones[idx]),
+            spec.boneRemap.map((idx) => this.skeleton.boneInverses[idx].clone()),
+          );
+          extraSkeletons.push(sk);
+          mesh.bind(sk, spec.bindMatrix.clone());
+        }
+        holder.add(mesh);
+      }
+    });
+
+    this.rigRoot.add(holder);
+    const mounted: MountedSlot = { itemId: tpl.itemId, def: tpl.def, holder, extraSkeletons, ownedGeos };
+    if (isShirt) this.mountedShirt = mounted;
+    else this.mountedGloves = mounted;
+  }
+
+  /** Resolve declarative `hidesBaseParts` rules & collect all active hand morph targets (gloves + bare skin!). */
+  private syncVisibilityAndMorphTargets(): void {
+    const hidden = new Set<string>();
+    if (this.mountedShirt) {
+      for (const p of this.mountedShirt.def.hidesBaseParts) hidden.add(p);
+    }
+    if (this.mountedGloves) {
+      for (const p of this.mountedGloves.def.hidesBaseParts) hidden.add(p);
+    }
+    const bareHandsVisible = !hidden.has('Body_Hands');
+    // Keep bare wrist/forearms visible whenever bare hands are shown so there is ZERO wrist gap at the sleeve cuff!
+    if (this.baseForearms) this.baseForearms.visible = !hidden.has('Body_Forearms') || bareHandsVisible;
+    if (this.baseHands) this.baseHands.visible = bareHandsVisible;
+
+    this.handMorphEntries = [...this.baseHandMorphEntries];
+    if (this.mountedGloves) {
+      this.mountedGloves.holder.traverse((o) => {
+        const sm = o as THREE.SkinnedMesh;
+        if (!sm.isSkinnedMesh) return;
+        const entry = this.extractMorphEntry(sm);
+        if (entry) this.handMorphEntries.push(entry);
+      });
+    }
   }
 
   private setGripWeights(w0: number, w1: number, w2: number, w3: number, wGrenR = 0, wPinL = 0): void {
-    for (let i = 0; i < this.gloveMeshes.length; i++) {
-      const t = this.gloveMeshes[i];
+    this.lastMorphs[0] = w0;
+    this.lastMorphs[1] = w1;
+    this.lastMorphs[2] = w2;
+    this.lastMorphs[3] = w3;
+    this.lastMorphs[4] = wGrenR;
+    this.lastMorphs[5] = wPinL;
+    for (let i = 0; i < this.handMorphEntries.length; i++) {
+      const t = this.handMorphEntries[i];
       const inf = t.mesh.morphTargetInfluences;
       if (!inf) continue;
       inf[t.i0] = w0;
@@ -529,12 +620,30 @@ export class FirstPersonArmsRig {
     }
   }
 
-  private resetBonesToBind(): void {
-    for (let i = 0; i < this.allBones.length; i++) {
-      const r = this.allBones[i];
-      r.bone.position.copy(r.bindLocalPos);
-      r.bone.quaternion.copy(r.bindLocalQuat);
+  /** Trigger a subtle mechanical `Fire_Recoil` hand/wrist pulse on each shot! */
+  triggerFirePulse(weaponId: WeaponId): void {
+    if (this.disposed) return;
+    const cfg = WEAPON_3D_CONFIGS[weaponId];
+    const map = cfg.useAkArmOverride ? this.upperActionsAk : this.upperActionsStd;
+    const act = map.get('Fire_Recoil') ?? this.upperActionsStd.get('Fire_Recoil');
+    if (!act) return;
+    if (this.firePulseAction && this.firePulseAction !== act) {
+      this.firePulseAction.stop();
     }
+    this.firePulseAction = act;
+    this.firePulseT = act.getClip().duration;
+    act.enabled = true;
+    act.timeScale = 1.15;
+    act.setEffectiveWeight(0.32);
+    act.reset().play();
+  }
+
+  private stopFirePulse(): void {
+    if (this.firePulseAction) {
+      this.firePulseAction.stop();
+      this.firePulseAction = null;
+    }
+    this.firePulseT = 0;
   }
 
   private activateUpperClip(clipName: string, useAk: boolean, fadeSec: number, normTime: number | null): void {
@@ -567,10 +676,8 @@ export class FirstPersonArmsRig {
   }
 
   /**
-   * Pose the real CT sleeved arms & armored gloves on the active firearm and lock
-   * `WeaponSocket` to exact weapon space (`0.002 mm` on M4A1 & AK-47!).
-   *
-   * Also syncs the `LOD0` detachable `Magazine` inside `LeftHand` during `Reload_Rifle`.
+   * Pose the loadout-driven arms/hands on the active firearm and lock `WeaponSocket`
+   * to exact weapon space (`0.002 mm` on M4A1 & AK-47!).
    */
   applyWeaponPose(
     weaponId: WeaponId,
@@ -581,28 +688,27 @@ export class FirstPersonArmsRig {
   ): void {
     if (this.disposed) return;
 
-    if (this.inGrenadeMode) {
-      this.inGrenadeMode = false;
-      this.resetBonesToBind();
-    }
-
-    const isAk = weaponId === 1;
-    const isPistol = weaponId === 4;
+    const cfg = WEAPON_3D_CONFIGS[weaponId];
     const profile = weaponToGripProfile(weaponId);
     const clipName = reloading
-      ? isPistol
+      ? cfg.isPistol
         ? 'Reload_Pistol'
         : 'Reload_Rifle'
-      : isPistol
+      : cfg.isPistol
         ? 'Idle_Pistol'
         : 'Idle_Rifle';
 
+    if (reloading) this.stopFirePulse();
+    else if (this.firePulseT > 0 && this.firePulseAction) {
+      this.firePulseT = Math.max(0, this.firePulseT - dt);
+      if (this.firePulseT <= 0) this.stopFirePulse();
+    }
+
     const fade = dt > 1e-4 ? (reloading ? 0.08 : 0.12) : 0;
     const u = reloading ? Math.max(0, Math.min(0.999, reloadProgress)) : null;
-    this.activateUpperClip(clipName, isAk && !isPistol, fade, u);
+    this.activateUpperClip(clipName, cfg.useAkArmOverride && !cfg.isPistol, fade, u);
     this.mixer.update(Math.max(0, Math.min(0.05, dt)));
 
-    // Drive all 4 sculpted glove hand morph targets!
     const morphU = u ?? 0;
     computeGripWeights(clipName, morphU, profile, this.gripScratch);
     this.setGripWeights(
@@ -610,16 +716,16 @@ export class FirstPersonArmsRig {
       this.gripScratch[1],
       this.gripScratch[2],
       this.gripScratch[3],
+      0,
+      0,
     );
 
-    // Compute WeaponSocket transform inside rigRoot local space
     this.rigRoot.matrix.identity();
     this.rigRoot.matrixWorld.identity();
     for (let i = 0; i < this.rigRoot.children.length; i++) {
       this.rigRoot.children[i].updateMatrixWorld(true);
     }
 
-    // Exact machine-precision similarity transform from WeaponSocket -> ViewModel weapon group
     let relScale: number;
     let relX: number;
     let relY: number;
@@ -631,7 +737,7 @@ export class FirstPersonArmsRig {
       relY = authoredRig.innerPos.y - relScale * fit.pos[1];
       relZ = authoredRig.innerPos.z - relScale * fit.pos[2];
     } else {
-      const pf = PROC_SOCKET_FITS[weaponId];
+      const pf = cfg.procSocketFit;
       relScale = pf.scale;
       relX = pf.pos[0];
       relY = pf.pos[1];
@@ -641,16 +747,15 @@ export class FirstPersonArmsRig {
     mSocketToVm.makeScale(relScale, relScale, relScale);
     mSocketToVm.setPosition(relX, relY, relZ);
 
-    // Lock WeaponSocket strictly onto the weapon: rigRoot.matrix = M_socket_to_vm * inv(WeaponSocket_in_Rig)
     mSockInv.copy(this.weaponSocket.matrixWorld).invert();
     this.rigRoot.matrix.copy(mSocketToVm).multiply(mSockInv);
     this.rigRoot.matrixWorldNeedsUpdate = true;
 
-    // Sync detachable LOD0 magazine directly to LeftHand during M4A1/AK-47 Reload_Rifle!
+    // Sync detachable LOD0 magazine directly to LeftHand during Reload_Rifle!
     if (authoredRig && authoredRig.magazine) {
       const mag = authoredRig.magazine;
       const h2s = this.magHandToSocket.get(weaponId);
-      const detached = reloading && !isPistol && h2s !== undefined && morphU > 0.195 && morphU < 0.62;
+      const detached = reloading && !cfg.isPistol && h2s !== undefined && morphU > 0.195 && morphU < 0.62;
       if (!detached) {
         mag.visible = true;
         mag.position.copy(authoredRig.magazineRestPos);
@@ -670,10 +775,8 @@ export class FirstPersonArmsRig {
           );
           mMagOrigin.premultiply(mInnerInSock);
 
-          // LeftHand -> WeaponSocket space (using pre-rigRoot-transform matrices from above!)
           mMagResult.copy(mSockInv).multiply(this.leftHand.matrixWorld).multiply(h2s);
 
-          // Natural gravity drop on the spent empty magazine (u ∈ 0.268..0.34)
           if (morphU > 0.268 && morphU < 0.34) {
             const dtDrop = (morphU - 0.268) * 2.2;
             this.weaponSocket.getWorldQuaternion(qSockInv).invert();
@@ -682,7 +785,6 @@ export class FirstPersonArmsRig {
             mMagResult.premultiply(mTmp);
           }
 
-          // Convert WeaponSocket -> inner local space and apply position + quaternion cleanly
           mMagResult.multiply(mMagOrigin).premultiply(mInnerInSockInv);
           mMagResult.decompose(vPos, qTmp1, vScale);
           mag.position.copy(vPos);
@@ -692,7 +794,7 @@ export class FirstPersonArmsRig {
     }
   }
 
-  private aimBoneTwistFree(
+  private aimLeftBone(
     rest: FpBoneRest,
     parentWorldQ: THREE.Quaternion,
     targetDir: THREE.Vector3,
@@ -714,47 +816,38 @@ export class FirstPersonArmsRig {
   }
 
   /**
-   * Build the exact `RightHand` or `LeftHand` bone world quaternion from true anatomical
-   * directions (`fingerDir = +t`, `thumbUpHint = +u`), using the exact Blender-measured
-   * canonical-to-bone rotation (`R_CAN_IN_BONE_T` / `L_CAN_IN_BONE_T`) — zero 55° wrist twist!
+   * Subtle blended left-arm wrist refinement on top of the baked `Grenade_PullPin` clip
+   * so M67 (44mm), M84 (56mm), M18 (66mm), and any future grenade lock cleanly into
+   * `LEFT_HOOK_LOCAL` to 0.000 mm while preserving 100% of baked breathing & torso motion!
    */
-  private makeAnatomicalHandQuat(
-    isRight: boolean,
-    fingerDir: THREE.Vector3,
-    thumbUpHint: THREE.Vector3,
-    out: THREE.Quaternion,
-  ): THREE.Quaternion {
-    vHandZ.copy(fingerDir).normalize(); // +t (fingertips)
-    vHandY.copy(thumbUpHint).addScaledVector(vHandZ, -thumbUpHint.dot(vHandZ)); // +u (thumb up)
-    if (vHandY.lengthSq() < 1e-5) vHandY.set(0, 1, 0);
-    else vHandY.normalize();
-    // Knuckle-back (+d): RightHand has t x u = +d (knuckles right); LeftHand has u x t = +d (knuckles left)
-    if (isRight) {
-      vHandX.crossVectors(vHandZ, vHandY).normalize();
-      mBasis.makeBasis(vHandX, vHandY, vHandZ).multiply(R_CAN_IN_BONE_T);
-    } else {
-      vHandX.crossVectors(vHandY, vHandZ).normalize();
-      mBasis.makeBasis(vHandX, vHandY, vHandZ).multiply(L_CAN_IN_BONE_T);
-    }
-    return out.setFromRotationMatrix(mBasis);
-  }
-
-  private solveArmIK(
-    arm: FpBoneRest,
-    fore: FpBoneRest,
-    hand: FpBoneRest,
-    targetInRig: THREE.Vector3,
-    poleX: number,
-    poleY: number,
-    poleZ: number,
-    handWorldQuat: THREE.Quaternion,
-  ): void {
-    arm.bone.updateWorldMatrix(true, false);
+  private refineLeftArmToPin(pinWorldInRig: THREE.Vector3, blend: number, pull: number, stow: number): void {
+    if (blend <= 1e-4) return;
+    this.armL.bone.updateWorldMatrix(true, true);
     mRigInv.copy(this.rigRoot.matrixWorld).invert();
     this.rigRoot.getWorldQuaternion(qInvRig).invert();
 
-    arm.bone.getWorldPosition(vShoulder).applyMatrix4(mRigInv);
-    const parentBone = arm.bone.parent;
+    // Save baked bone rotations for smooth blending
+    qArmBaked.copy(this.armL.bone.quaternion);
+    qForeBaked.copy(this.foreL.bone.quaternion);
+    qHandBaked.copy(this.handL.bone.quaternion);
+
+    // Build exact anatomical pin-hook hand orientation in rig space
+    vHandZ.set(0.78, 0.16 - stow * 0.24, -0.60).normalize();
+    vTmp2.set(-0.14 + pull * 0.14 * (1 - stow), 0.95, -0.28);
+    vHandY.copy(vTmp2).addScaledVector(vHandZ, -vTmp2.dot(vHandZ)).normalize();
+    vHandX.crossVectors(vHandY, vHandZ).normalize();
+    mBasis.makeBasis(vHandX, vHandY, vHandZ).multiply(L_CAN_IN_BONE_T);
+    qHandTarget.setFromRotationMatrix(mBasis);
+
+    vPinchOff.copy(LEFT_HOOK_LOCAL).applyQuaternion(qHandTarget);
+    vWristGoal.copy(pinWorldInRig).sub(vPinchOff);
+
+    // Blend gently from baked LeftHand wrist -> exact live grenade ring wrist!
+    this.leftHand.getWorldPosition(vWristCur).applyMatrix4(mRigInv);
+    vWristGoal.lerpVectors(vWristCur, vWristGoal, blend);
+
+    this.armL.bone.getWorldPosition(vShoulder).applyMatrix4(mRigInv);
+    const parentBone = this.armL.bone.parent;
     if (parentBone) {
       parentBone.getWorldQuaternion(qParentArm);
       qParentArm.premultiply(qInvRig);
@@ -762,10 +855,9 @@ export class FirstPersonArmsRig {
       qParentArm.identity();
     }
 
-    const a = arm.len;
-    const b = fore.len;
-
-    vTo.copy(targetInRig).sub(vShoulder);
+    const a = this.armL.len;
+    const b = this.foreL.len;
+    vTo.copy(vWristGoal).sub(vShoulder);
     const rawD = vTo.length();
     const d = Math.max(Math.abs(a - b) + 0.015, Math.min(a + b - 0.008, rawD));
     if (rawD > 1e-5) vTo.multiplyScalar(1 / rawD);
@@ -774,9 +866,9 @@ export class FirstPersonArmsRig {
     const cosA = Math.max(-1, Math.min(1, (a * a + d * d - b * b) / (2 * a * d)));
     const alpha = Math.acos(cosA);
 
-    vPole.set(poleX, poleY, poleZ);
+    vPole.set(-0.75, -1.05, 0.25);
     vPerp.copy(vPole).addScaledVector(vTo, -vPole.dot(vTo));
-    if (vPerp.lengthSq() < 1e-6) vPerp.set(poleX, -1, 0);
+    if (vPerp.lengthSq() < 1e-6) vPerp.set(-0.75, -1, 0);
     vPerp.normalize();
 
     vUpperDir
@@ -785,28 +877,26 @@ export class FirstPersonArmsRig {
       .addScaledVector(vPerp, Math.sin(alpha))
       .normalize();
     vElbow.copy(vShoulder).addScaledVector(vUpperDir, a);
-    vForeDir.copy(targetInRig).sub(vElbow);
+    vForeDir.copy(vWristGoal).sub(vElbow);
     if (vForeDir.lengthSq() < 1e-6) vForeDir.copy(vUpperDir);
     else vForeDir.normalize();
 
-    this.aimBoneTwistFree(arm, qParentArm, vUpperDir, vPerp, qArmW);
-    this.aimBoneTwistFree(fore, qArmW, vForeDir, vPerp, qForeW);
+    this.aimLeftBone(this.armL, qParentArm, vUpperDir, vPerp, qArmW);
+    this.aimLeftBone(this.foreL, qArmW, vForeDir, vPerp, qForeW);
+    this.handL.bone.quaternion.copy(qForeW).invert().multiply(qHandTarget);
 
-    // Orient wrist strictly to exact anatomical hand basis in rig space!
-    hand.bone.quaternion.copy(qForeW).invert().multiply(handWorldQuat);
-    arm.bone.updateMatrixWorld(true);
+    if (blend < 0.999) {
+      this.armL.bone.quaternion.slerpQuaternions(qArmBaked, this.armL.bone.quaternion, blend);
+      this.foreL.bone.quaternion.slerpQuaternions(qForeBaked, this.foreL.bone.quaternion, blend);
+      this.handL.bone.quaternion.slerpQuaternions(qHandBaked, this.handL.bone.quaternion, blend);
+    }
+    this.armL.bone.updateMatrixWorld(true);
   }
 
   /**
-   * Drive BOTH real CT gloved arms + attached grenade canister + physical `PullPinRing`
-   * extraction + `SafetySpoon` flip inside the grenade viewmodel root!
-   *
-   * Key AAA Guarantees:
-   *   - Right CT armored glove uses dedicated ARAP-sculpted `R_GrenadeGrip` wrapping
-   *     snugly around M67/M84/M18 body & clamping `SafetySpoon` in palm (0 clip, 0 float!).
-   *   - Left CT armored glove uses dedicated ARAP-sculpted `L_PinHookGrip` (middle/ring/pinky
-   *     curled compactly into palm, ONLY index finger hooked cleanly through `PullPinRing`!),
-   *     pulling the pin out 1:1 welded to `LEFT_HOOK_LOCAL` and stowing it off-screen.
+   * Drive real baked Blender grenade clips (`Grenade_Idle`, `Grenade_PullPin`,
+   * `Grenade_Throw_Over`, `Grenade_Throw_Under`) + exact per-grenade `PullPinRing`
+   * hook lock + `SafetySpoon` pop + forward launch out of the opening palm!
    */
   applyGrenadePose(
     kind: GrenadeKind,
@@ -815,89 +905,38 @@ export class FirstPersonArmsRig {
     primeT: number,
     throwing: boolean,
     throwT: number,
-    cockAtRelease: number,
+    _cockAtRelease: number,
+    dt: number,
   ): void {
     if (this.disposed) return;
 
-    if (!this.inGrenadeMode) {
-      this.inGrenadeMode = true;
-      this.mixer.stopAllAction();
-      this.activeAction = null;
-      this.activeKey = '';
-    }
-
-    this.resetBonesToBind();
-
-    // Seat OperatorRig so shoulders sit naturally around camera eye (0, 0, 0)
-    this.rigRoot.matrix.makeTranslation(0, -1.60, 0.06);
-    this.rigRoot.matrixWorld.copy(this.rigRoot.matrix);
-    this.rigRoot.updateMatrixWorld(true);
+    this.stopFirePulse();
 
     const under = mode === 'under';
     const p = Math.max(0, Math.min(1, primeT));
-
-    // 4-phase pin-pull choreography:
-    //   0.00..0.34 : left hand rises smoothly from lower-left to hook exact PullPinRing center
-    //   0.34..0.68 : left hooked index finger pulls PullPinRing cleanly outward (-X) 1:1 welded!
-    //   0.68..0.88 : left hand drops cleanly down-left off-screen -> pulled pin hides
-    //   0.64..1.00 : right arm cocks smoothly into overhand/underhand throw stance
-    const reach = smoothstep(0.0, 0.34, p);
-    const pull = smoothstep(0.34, 0.68, p);
-    const stow = smoothstep(0.68, 0.88, p);
-    const cock = throwing ? cockAtRelease : smoothstep(0.64, 1.0, p);
-
     const th = throwing ? Math.max(0, Math.min(1, throwT)) : 0;
-    const throwWhip = throwing ? Math.sin(Math.min(1, th * 1.55) * Math.PI) : 0;
-    const cockDecay = throwing ? 1 - smoothstep(0.0, 0.22, th) : 1;
-    const effCock = cock * cockDecay;
 
-    const rTiltIn = reach * (1 - stow);
-    const tugJolt = Math.sin(smoothstep(0.38, 0.66, p) * Math.PI) * (1 - stow) * 0.009;
+    // 1. Select & evaluate baked Blender upper-body grenade clip!
+    if (throwing) {
+      const clipName = under ? 'Grenade_Throw_Under' : 'Grenade_Throw_Over';
+      this.activateUpperClip(clipName, false, 0, th);
+    } else if (p > 0.001) {
+      if (under && p > 0.88) {
+        // Underhand primed cock smoothly settles at frame 0 of Grenade_Throw_Under!
+        this.activateUpperClip('Grenade_Throw_Under', false, dt > 1e-4 ? 0.09 : 0, 0);
+      } else {
+        this.activateUpperClip('Grenade_PullPin', false, dt > 1e-4 ? 0.06 : 0, p);
+      }
+    } else {
+      this.activateUpperClip('Grenade_Idle', false, dt > 1e-4 ? 0.14 : 0, null);
+    }
 
-    // 1. Solve RIGHT arm in crisp CS2/CoD hero foreground (grenade center ~ camera [0.11, -0.09, -0.35])
-    const rBaseX = 0.175;
-    const rBaseY = 1.472;
-    const rBaseZ = -0.345;
+    this.mixer.update(Math.max(0, Math.min(0.05, dt)));
 
-    const rCockX = (under ? -0.015 : 0.055) * effCock;
-    const rCockY = (under ? -0.055 : 0.048) * effCock;
-    const rCockZ = (under ? 0.015 : 0.052) * effCock;
-
-    const rThrowX = (under ? -0.04 : -0.055) * throwWhip;
-    const rThrowY = (under ? 0.12 : 0.025) * throwWhip;
-    const rThrowZ = (under ? -0.18 : -0.22) * throwWhip;
-
-    vTarget.set(
-      rBaseX - rTiltIn * 0.030 + tugJolt + rCockX + rThrowX,
-      rBaseY + rTiltIn * 0.014 + rCockY + rThrowY,
-      rBaseZ - rTiltIn * 0.015 + rCockZ + rThrowZ,
-    );
-
-    // True anatomical right-hand orientation:
-    //   +t (fingertips): forward & slightly left (-0.34, 0.06, -0.94) so palm faces left & stencil faces player!
-    //   +u (thumb edge): cleanly UP (-0.10, 0.99, -0.06) so grenade stands upright with thumb wrapping shoulder!
-    vTmp1.set(
-      -0.34 - rTiltIn * 0.14 - throwWhip * 0.12,
-      0.06 + (under ? -0.20 : 0.18) * effCock + (under ? 0.42 : -0.22) * throwWhip,
-      -0.94,
-    );
-    vTmp2.set(
-      -0.10 - rTiltIn * 0.12 + (under ? 0.18 : -0.14) * effCock,
-      0.99,
-      -0.06 + (under ? 0.25 : -0.18) * effCock + (under ? -0.28 : 0.34) * throwWhip,
-    );
-    this.makeAnatomicalHandQuat(true, vTmp1, vTmp2, qHandTarget);
-
-    this.solveArmIK(
-      this.armR,
-      this.foreR,
-      this.handR,
-      vTarget,
-      0.82,
-      -0.88,
-      0.28,
-      qHandTarget,
-    );
+    // Seat OperatorRig so shoulders frame cleanly around camera eye (0, 0, 0)
+    this.rigRoot.matrix.makeTranslation(0, -1.60, 0.06);
+    this.rigRoot.matrixWorld.copy(this.rigRoot.matrix);
+    this.rigRoot.updateMatrixWorld(true);
 
     // 2. Mount Blender grenade at exact Blender-verified 0-clip seat inside `R_GrenadeGrip`!
     const fit = GRENADE_PALM_FITS[kind];
@@ -911,7 +950,6 @@ export class FirstPersonArmsRig {
     // During throw release (th > 0.12), visually launch grenade cleanly FORWARD out of the opening palm!
     if (throwing && th > 0.12) {
       const launch = smoothstep(0.12, 0.28, th);
-      // Launch forward-left in camera space -> transform direction into RightHand local space
       this.rightHand.updateMatrixWorld(true);
       this.rightHand.getWorldQuaternion(qSockInv).invert();
       vTmp1.set(-0.025 * launch, (under ? 0.08 : 0.055) * launch, -0.24 * launch).applyQuaternion(qSockInv);
@@ -921,71 +959,24 @@ export class FirstPersonArmsRig {
     this.rigRoot.updateMatrixWorld(true);
     mRigInv.copy(this.rigRoot.matrixWorld).invert();
 
-    // Measure EXACT live PullPinRing loop center in rig space!
-    const pinSlideX = -pull * 0.056;
-    vPinTarget.copy(grenadeRig.pinGripLocal);
-    vPinTarget.x += pinSlideX;
-    vPinTarget.applyMatrix4(grenadeRig.root.matrixWorld).applyMatrix4(mRigInv);
-
-    // 3. Build true anatomical LeftHand pin-hook orientation:
-    //    Fingertips (+t) reach rightward-forward (+0.78, 0.18, -0.60) so the curved left index finger
-    //    hooks cleanly THROUGH the PullPinRing plane while thumb (+u) stays cleanly upright-back!
+    // 3. Per-grenade height lock on left arm during pin hook/pull (adapts baked M67 clip to M84 & M18 cleanly!)
+    const reach = smoothstep(0.0, 0.34, p);
+    const pull = smoothstep(0.36, 0.68, p);
+    const stow = smoothstep(0.68, 0.88, p);
     const guide = throwing ? 1 : smoothstep(0.84, 1.0, p);
-    vTmp1.set(
-      0.78 - guide * 0.42,
-      0.16 - stow * 0.22 + guide * 0.26,
-      -0.60 - guide * 0.28,
-    );
-    vTmp2.set(
-      -0.14 + pull * 0.12 * (1 - stow),
-      0.95,
-      -0.28,
-    );
-    this.makeAnatomicalHandQuat(false, vTmp1, vTmp2, qHandTarget);
 
-    // Exact offset from LeftHand wrist to `LEFT_HOOK_LOCAL` crook -> 0.000 mm index-in-ring lock!
-    vPinchOff.copy(LEFT_HOOK_LOCAL).applyQuaternion(qHandTarget);
-    vTmp1.copy(vPinTarget).sub(vPinchOff);
-
-    // Compact CS2/CoD left arm framing (kept further back & lower so sleeve never blocks the screen!)
-    const lRestX = -0.25;
-    const lRestY = 1.29;
-    const lRestZ = -0.37;
-
-    const lStowX = -0.32;
-    const lStowY = 1.15;
-    const lStowZ = -0.33;
-
-    const lGuideX = -0.23 - throwWhip * 0.05;
-    const lGuideY = 1.37 - throwWhip * 0.04;
-    const lGuideZ = -0.44 + throwWhip * 0.08;
-
-    if (p <= 0.001 && !throwing) {
-      vTarget.set(lRestX, lRestY, lRestZ);
-    } else if (stow < 0.001 && !throwing) {
-      vTarget.set(lRestX, lRestY, lRestZ).lerp(vTmp1, reach);
-    } else if (!throwing) {
-      vTmp2.set(lStowX, lStowY, lStowZ);
-      vTarget.copy(vTmp1).lerp(vTmp2, stow);
-      if (guide > 0.001) {
-        vTmp3.set(lGuideX, lGuideY, lGuideZ);
-        vTarget.lerp(vTmp3, guide);
+    if (!throwing && p > 0.01 && p < 0.85) {
+      const pinLock = smoothstep(0.08, 0.32, p) * (1 - smoothstep(0.68, 0.82, p));
+      if (pinLock > 1e-4) {
+        vPinTarget.copy(grenadeRig.pinGripLocal);
+        vPinTarget.x -= pull * 0.058;
+        vPinTarget.applyMatrix4(grenadeRig.root.matrixWorld).applyMatrix4(mRigInv);
+        vPinTarget.x -= pull * 0.012;
+        vPinTarget.y -= pull * 0.008;
+        vPinTarget.z += pull * 0.010;
+        this.refineLeftArmToPin(vPinTarget, pinLock, pull, stow);
       }
-    } else {
-      vTarget.set(lGuideX, lGuideY, lGuideZ);
     }
-
-    // Low elbow pole (-0.75, -1.05, 0.25) keeps left sleeve tucked naturally down toward bottom-left corner!
-    this.solveArmIK(
-      this.armL,
-      this.foreL,
-      this.handL,
-      vTarget,
-      -0.75,
-      -1.05,
-      0.25,
-      qHandTarget,
-    );
 
     // 4. Weld `PullPinRing` directly inside `LEFT_HOOK_LOCAL` index crook during pull & stow (0 mm drift!)
     if (throwing || p >= 0.85) {
@@ -1009,7 +1000,7 @@ export class FirstPersonArmsRig {
       grenadeRig.pullPinRing.rotation.set(stow * 0.28, 0, pull * 0.22 + stow * 0.42);
     }
 
-    // 5. Drive `SafetySpoon` pop & crisp right-hand release (`R_GrenadeGrip` opens as grenade launches!)
+    // 5. Drive `SafetySpoon` pop & crisp right-hand release
     if (throwing) {
       const spoonPop = smoothstep(0.13, 0.27, th);
       grenadeRig.safetySpoon.position.set(
@@ -1025,13 +1016,12 @@ export class FirstPersonArmsRig {
       grenadeRig.root.visible = true;
     }
 
-    // 6. Drive dedicated ARAP grenade morphs (`R_GrenadeGrip` + `L_PinHookGrip`), with natural relaxed
-    //    follow-through & open-guide finger curl (never stiff board-flat bind fingers!).
+    // 6. Drive ARAP grenade morphs across BOTH gloves & bare hands (with natural relaxed follow-through!)
     const releaseOpen = throwing ? smoothstep(0.11, 0.27, th) : 0;
     const rGren = fit.gripWeight * (1 - releaseOpen * 0.80);
     const lHook = (0.35 + reach * 0.65) * (1 - guide);
     const lGuideRelax = guide * 0.34;
-    const hasCustomMorphs = this.gloveMeshes.length > 0 && this.gloveMeshes[0].iGrenR >= 0;
+    const hasCustomMorphs = this.handMorphEntries.length > 0 && this.handMorphEntries[0].iGrenR >= 0;
     if (hasCustomMorphs) {
       this.setGripWeights(0, lGuideRelax, 0, 0, rGren, lHook);
     } else {
@@ -1042,12 +1032,11 @@ export class FirstPersonArmsRig {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.stopFirePulse();
     this.mixer.stopAllAction();
     this.mixer.uncacheRoot(this.rigRoot);
-    for (const g of this.ownedGeos) g.dispose();
-    this.ownedGeos.length = 0;
-    for (const sk of this.extraSkeletons) sk.dispose();
-    this.extraSkeletons.length = 0;
+    this.unmountSlot('shirt');
+    this.unmountSlot('gloves');
     this.skeleton.dispose();
     this.root.removeFromParent();
   }

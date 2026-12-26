@@ -26,7 +26,7 @@ import {
   type LoadedLoadoutBundle,
   type SlotAssetTemplate,
 } from './character-assets';
-import { GRIP_KEYS } from './hand-grips';
+import { GRENADE_GRIP_KEYS, GRIP_KEYS } from './hand-grips';
 
 interface EquippedSlotRuntime {
   readonly def: OutfitItemDef;
@@ -50,6 +50,8 @@ interface GripMorphTarget {
   readonly i1: number;
   readonly i2: number;
   readonly i3: number;
+  readonly iGrenR: number;
+  readonly iPinL: number;
 }
 
 const SQRT2_MINUS_1 = Math.SQRT2 - 1;
@@ -124,7 +126,7 @@ export class ModularOperatorRig {
   private readonly boneByName = new Map<string, THREE.Bone>();
   private kneeDrivers: KneeDriverTarget[] = [];
   private gripTargets: GripMorphTarget[] = [];
-  private lastGripWeights: [number, number, number, number] = [0, 0, 0, 0];
+  private lastGripWeights: [number, number, number, number, number, number] = [0, 0, 0, 0, 0, 0];
   private farDetail = false;
   private disposed = false;
 
@@ -278,6 +280,10 @@ export class ModularOperatorRig {
     this.equipped.forEach(({ def }) => {
       for (const part of def.hidesBaseParts) hiddenBase.add(part);
     });
+    // Keep bare wrist/forearms visible whenever bare hands are exposed so shirt cuffs never leave a wrist gap!
+    if (!hiddenBase.has('Body_Hands')) {
+      hiddenBase.delete('Body_Forearms');
+    }
     this.bodyParts.forEach((node, part) => {
       node.visible = !hiddenBase.has(part);
     });
@@ -381,22 +387,28 @@ export class ModularOperatorRig {
       const i1 = d[GRIP_KEYS[1]];
       const i2 = d[GRIP_KEYS[2]];
       const i3 = d[GRIP_KEYS[3]];
+      const iGrenR = d[GRENADE_GRIP_KEYS[0]] ?? -1;
+      const iPinL = d[GRENADE_GRIP_KEYS[1]] ?? -1;
       if (i0 === undefined || i1 === undefined || i2 === undefined || i3 === undefined) return;
-      this.gripTargets.push({ mesh: sm, i0, i1, i2, i3 });
+      this.gripTargets.push({ mesh: sm, i0, i1, i2, i3, iGrenR, iPinL });
       // Sync newly attached gloves/hands immediately to current grip state
       sm.morphTargetInfluences[i0] = this.lastGripWeights[0];
       sm.morphTargetInfluences[i1] = this.lastGripWeights[1];
       sm.morphTargetInfluences[i2] = this.lastGripWeights[2];
       sm.morphTargetInfluences[i3] = this.lastGripWeights[3];
+      if (iGrenR >= 0) sm.morphTargetInfluences[iGrenR] = this.lastGripWeights[4];
+      if (iPinL >= 0) sm.morphTargetInfluences[iPinL] = this.lastGripWeights[5];
     });
   }
 
-  /** Apply all 4 V9 hand grip morph targets onto both `Body_Hands` and `Slot_Gloves`. */
-  setGripWeights(w0: number, w1: number, w2: number, w3: number): void {
+  /** Apply all 6 V9 hand grip morph targets onto both `Body_Hands` and `Slot_Gloves`. */
+  setGripWeights(w0: number, w1: number, w2: number, w3: number, wGrenR = 0, wPinL = 0): void {
     this.lastGripWeights[0] = w0;
     this.lastGripWeights[1] = w1;
     this.lastGripWeights[2] = w2;
     this.lastGripWeights[3] = w3;
+    this.lastGripWeights[4] = wGrenR;
+    this.lastGripWeights[5] = wPinL;
     for (let i = 0; i < this.gripTargets.length; i++) {
       const t = this.gripTargets[i];
       const inf = t.mesh.morphTargetInfluences;
@@ -405,12 +417,14 @@ export class ModularOperatorRig {
       inf[t.i1] = w1;
       inf[t.i2] = w2;
       inf[t.i3] = w3;
+      if (t.iGrenR >= 0) inf[t.iGrenR] = wGrenR;
+      if (t.iPinL >= 0) inf[t.iPinL] = wPinL;
     }
   }
 
-  /** Relax all 4 hand grip morph targets back to neutral open Basis (0). */
+  /** Relax all 6 hand grip morph targets back to neutral open Basis (0). */
   resetGripWeights(): void {
-    this.setGripWeights(0, 0, 0, 0);
+    this.setGripWeights(0, 0, 0, 0, 0, 0);
   }
 
   /** Reset corrective knee morphs to neutral bind pose (0). */

@@ -2,6 +2,30 @@
 
 export type Team = 'CT' | 'T';
 
+export type OutfitSlotId =
+  | 'helmet'
+  | 'mask'
+  | 'vest'
+  | 'shirt'
+  | 'pants'
+  | 'gloves'
+  | 'boots';
+
+export type BaseBodyPart =
+  | 'Body_Head'
+  | 'Body_Torso'
+  | 'Body_Legs'
+  | 'Body_Forearms'
+  | 'Body_Hands'
+  | 'Body_Feet';
+
+export interface CharacterLoadout {
+  readonly baseId: 'operator_v9';
+  readonly slots: Partial<Record<OutfitSlotId, string | null>>;
+  /** Optional per-subgroup toggles (e.g. `{ Headset: false, Slot_Holster: false }`). */
+  readonly subToggles?: Partial<Record<string, boolean>>;
+}
+
 export type BotState =
   | 'PATROL'
   | 'ENGAGE'
@@ -168,6 +192,8 @@ export interface MatchSettings {
   haptics: boolean;
   /** Opt-in 1.12× speed when the stick is pegged forward. */
   sprintAid: boolean;
+  /** Persistent PUBG-style modular character loadout (syncs Lobby Wardrobe -> 1st-Person Arms). */
+  playerLoadout: CharacterLoadout;
 }
 
 /** Gyro aim source. */
@@ -231,6 +257,25 @@ export const DEFAULT_SETTINGS: MatchSettings = {
   fireDragAim: true,
   haptics: true,
   sprintAid: false,
+  playerLoadout: {
+    baseId: 'operator_v9',
+    slots: {
+      helmet: 'ct_helmet',
+      mask: 'ct_mask_goggles',
+      vest: 'ct_vest',
+      shirt: 'ct_shirt',
+      pants: 'ct_pants_v2',
+      gloves: 'ct_gloves',
+      boots: 'ct_boots_v2',
+    },
+    subToggles: {
+      Headset: true,
+      Microphone: true,
+      Slot_KneePads: true,
+      Slot_Holster: true,
+      Slot_Belt: true,
+    },
+  },
 };
 
 export interface KillFeedEntry {

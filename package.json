@@ -8,7 +8,8 @@
     "build": "vite build",
     "preview": "vite preview",
     "deploy": "wrangler deploy",
-    "db:migrate": "drizzle-kit push"
+    "db:migrate": "drizzle-kit push",
+    "verify:assets": "node scripts/validate-assets.mjs"
   },
   "dependencies": {
     "drizzle-orm": "^0.45.0",

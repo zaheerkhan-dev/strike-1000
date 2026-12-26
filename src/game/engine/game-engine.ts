@@ -379,6 +379,7 @@ export class GameEngine {
     reloading: false,
     wallDist: 99,
   };
+  private brazierLightScratch = { x: 0, y: 0, z: 0, intensity: 0 };
   private botPoseScratch: BotPose = {
     x: 0,
     z: 0,
@@ -500,7 +501,7 @@ export class GameEngine {
     );
     this.scene.add(this.grenades.group);
 
-    this.viewmodel = new ViewModel(this.textures);
+    this.viewmodel = new ViewModel(this.textures, this.settings.playerLoadout);
     this.viewmodel.setEnvironment(this.envMap);
     this.viewmodel.setSkin(this.settings.skin);
     const akOptic = this.settings.akOptic ?? false;
@@ -2978,6 +2979,20 @@ export class GameEngine {
     vm.scoped = this.scoped > 0;
     vm.reloading = this.reloadTimer > 0;
     vm.wallDist = wallDist;
+    /* Sync live arena wall-brazier firelight onto 1st-person sleeves, gloves & weapon metal! */
+    const bl = this.brazierLightScratch;
+    this.staticScene.sampleNearestBrazierLight(px, py + eye, pz, bl);
+    this.viewmodel.updateEnvironmentLighting(
+      px,
+      py + eye,
+      pz,
+      this.camera.rotation.y,
+      bl.x,
+      bl.y,
+      bl.z,
+      bl.intensity,
+      this.time,
+    );
     this.viewmodel.update(dt, vm);
 
     /* bot models — interpolated with `alpha` + frustum-culled IK skip (zero allocation) */
@@ -3409,6 +3424,9 @@ export class GameEngine {
 
     this.bots.setDifficulty(safeNext.difficulty);
     this.viewmodel.setSkin(safeNext.skin);
+    if (safeNext.playerLoadout) {
+      this.viewmodel.setLoadout(safeNext.playerLoadout);
+    }
     this.applyAudioSettings();
     if (needsRebuild) {
       /* A rebuild restarts the match cleanly, clearing all stale HUD/combat state. */

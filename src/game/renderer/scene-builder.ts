@@ -124,6 +124,12 @@ export interface StaticScene {
   ) => void;
   getActiveLightCount: () => number;
   getVisibleBrazierCount: () => number;
+  sampleNearestBrazierLight: (
+    px: number,
+    py: number,
+    pz: number,
+    out: { x: number; y: number; z: number; intensity: number },
+  ) => void;
   raycastBrazier: (
     ox: number,
     oy: number,
@@ -513,6 +519,8 @@ export function buildStaticScene(
       lighting.triggerBurst(x, y, z, colorHex, peak, duration, distance),
     getActiveLightCount: () => lighting.activeLightCount,
     getVisibleBrazierCount: () => braziers.visibleCount,
+    sampleNearestBrazierLight: (px, py, pz, out) =>
+      braziers.sampleNearestLight(px, py, pz, out),
     raycastBrazier: (ox, oy, oz, dx, dy, dz, maxT) =>
       braziers.raycastHit(ox, oy, oz, dx, dy, dz, maxT),
     destroyBrazier: (index, dx, dy, dz) => braziers.destroyAt(index, dx, dy, dz),

@@ -6,9 +6,14 @@
  * `Boom Mic`, `Knee Pads`, `Holster`, `Belt`), camera zoom presets, and a clean
  * Terrorist faction tab ready to plug in as soon as Astra's T kit arrives.
  */
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Eye, EyeOff, Focus, Lock, MoveHorizontal, RotateCcw, Shield } from 'lucide-react';
-import { OUTFIT_SLOTS, type OutfitSlotId } from '../../game/renderer/character-catalog';
+import {
+  DEFAULT_CT_LOADOUT,
+  OUTFIT_SLOTS,
+  type OutfitSlotId,
+} from '../../game/renderer/character-catalog';
+import type { MatchSettings } from '../../game/types';
 import { OperatorStage3D } from './OperatorStage3D';
 
 interface SlotRowMeta {
@@ -63,25 +68,70 @@ const ALL_SUBS_ON: Record<string, boolean> = {
   Slot_Belt: true,
 };
 
-export function OperatorScreen({ paused = false }: { paused?: boolean }) {
+export function OperatorScreen({
+  settings,
+  onChange,
+  paused = false,
+}: {
+  settings: MatchSettings;
+  onChange: (s: MatchSettings) => void;
+  paused?: boolean;
+}) {
   const [faction, setFaction] = useState<'CT' | 'T'>('CT');
-  const [enabledSlots, setEnabledSlots] = useState<Record<OutfitSlotId, boolean>>(ALL_SLOTS_ON);
-  const [subToggles, setSubToggles] = useState<Record<string, boolean>>(ALL_SUBS_ON);
   const [focusMode, setFocusMode] = useState<'full' | 'head'>('full');
+
+  const loadout = settings.playerLoadout;
+
+  const enabledSlots = useMemo(() => {
+    const out = { ...ALL_SLOTS_ON };
+    for (const slot of OUTFIT_SLOTS) {
+      out[slot] = Boolean(loadout.slots[slot]);
+    }
+    return out;
+  }, [loadout]);
+
+  const subToggles = useMemo<Record<string, boolean>>(() => {
+    const out: Record<string, boolean> = { ...ALL_SUBS_ON };
+    if (loadout.subToggles) {
+      for (const [k, v] of Object.entries(loadout.subToggles)) {
+        if (typeof v === 'boolean') out[k] = v;
+      }
+    }
+    return out;
+  }, [loadout]);
 
   const equippedCount = OUTFIT_SLOTS.filter((s) => enabledSlots[s]).length;
 
   const toggleSlot = (slot: OutfitSlotId): void => {
-    setEnabledSlots((prev) => ({ ...prev, [slot]: !prev[slot] }));
+    const nextItem = enabledSlots[slot] ? null : (DEFAULT_CT_LOADOUT.slots[slot] ?? null);
+    onChange({
+      ...settings,
+      playerLoadout: {
+        ...loadout,
+        slots: { ...loadout.slots, [slot]: nextItem },
+      },
+    });
   };
 
   const toggleSub = (key: string): void => {
-    setSubToggles((prev) => ({ ...prev, [key]: !(prev[key] ?? true) }));
+    onChange({
+      ...settings,
+      playerLoadout: {
+        ...loadout,
+        subToggles: { ...subToggles, [key]: !(subToggles[key] ?? true) },
+      },
+    });
   };
 
   const resetAll = (): void => {
-    setEnabledSlots(ALL_SLOTS_ON);
-    setSubToggles(ALL_SUBS_ON);
+    onChange({
+      ...settings,
+      playerLoadout: {
+        baseId: 'operator_v9',
+        slots: { ...DEFAULT_CT_LOADOUT.slots },
+        subToggles: { ...ALL_SUBS_ON },
+      },
+    });
   };
 
   return (
@@ -193,7 +243,12 @@ export function OperatorScreen({ paused = false }: { paused?: boolean }) {
       <aside className="no-scrollbar flex flex-col justify-between gap-4 border-t border-[var(--orunk-border)] bg-[rgba(11,14,20,0.92)] p-4 backdrop-blur-md sm:min-h-0 sm:overflow-y-auto sm:border-l sm:border-t-0 sm:p-5">
         <div className="space-y-3">
           <div className="flex items-center justify-between">
-            <span className="panel-title">Modular Wardrobe</span>
+            <div>
+              <span className="panel-title">Modular Wardrobe</span>
+              <div className="mt-0.5 text-[10px] text-[var(--orunk-muted)]">
+                Syncs live to 1st-person sleeves &amp; hands
+              </div>
+            </div>
             <span className="font-mono-t text-[11px] font-semibold text-[var(--orunk-accent)]">
               {equippedCount} / {OUTFIT_SLOTS.length} Equipped
             </span>

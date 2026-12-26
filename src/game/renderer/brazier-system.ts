@@ -1651,6 +1651,47 @@ export class BrazierSystem {
     }
   }
 
+  /**
+   * Sample the strongest nearby burning wall brazier in world space (zero GC per frame)
+   * so the first-person viewmodel gloves, sleeves & steel glow with live torchlight!
+   */
+  sampleNearestLight(
+    px: number,
+    py: number,
+    pz: number,
+    out: { x: number; y: number; z: number; intensity: number },
+  ): void {
+    let bestScore = 0;
+    let bestX = px;
+    let bestY = py + 1;
+    let bestZ = pz;
+    const maxDistSq = 13 * 13;
+    for (let i = 0; i < this.count; i++) {
+      const f = this.lightFactors[i];
+      if (f <= 0.02) continue;
+      const i3 = i * 3;
+      const fx = this.srcFlameOff[i3];
+      const fy = this.srcFlameOff[i3 + 1];
+      const fz = this.srcFlameOff[i3 + 2];
+      const dx = fx - px;
+      const dy = fy - py;
+      const dz = fz - pz;
+      const d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 >= maxDistSq) continue;
+      const atten = f / (1 + d2 * 0.14);
+      if (atten > bestScore) {
+        bestScore = atten;
+        bestX = fx;
+        bestY = fy;
+        bestZ = fz;
+      }
+    }
+    out.x = bestX;
+    out.y = bestY;
+    out.z = bestZ;
+    out.intensity = bestScore;
+  }
+
   /* ------------------------------------------------------------- reset */
 
   reset(): void {

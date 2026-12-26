@@ -120,7 +120,9 @@ export function Lobby({
         <ArmoryScreen settings={settings} onChange={onChange} paused={stagePaused} />
       )}
 
-      {screen === 'operator' && <OperatorScreen paused={stagePaused} />}
+      {screen === 'operator' && (
+        <OperatorScreen settings={settings} onChange={onChange} paused={stagePaused} />
+      )}
 
       {matchDrawerOpen && (
         <MatchSetupDrawer

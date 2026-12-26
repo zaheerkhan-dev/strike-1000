@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { GameEngine } from '../game/engine/game-engine';
 import { MAX_BOTS } from '../game/constants';
-import { DEFAULT_SETTINGS, type MatchSettings } from '../game/types';
+import { DEFAULT_SETTINGS, type CharacterLoadout, type MatchSettings, type OutfitSlotId } from '../game/types';
+import { DEFAULT_CT_LOADOUT, OUTFIT_ITEMS, OUTFIT_SLOTS } from '../game/renderer/character-catalog';
 import { Lobby } from '../components/Lobby';
 import { Hud } from '../components/Hud';
 import { FlashOverlay } from '../components/FlashOverlay';
@@ -38,6 +39,29 @@ function mobileDefaults(force = false): MatchSettings {
   };
 }
 
+function sanitizeLoadout(raw: Partial<CharacterLoadout> | undefined): CharacterLoadout {
+  const slots: Partial<Record<OutfitSlotId, string | null>> = {};
+  for (const slot of OUTFIT_SLOTS) {
+    const val = raw?.slots ? raw.slots[slot] : undefined;
+    if (val === null) {
+      slots[slot] = null;
+    } else if (typeof val === 'string' && OUTFIT_ITEMS[val]?.slot === slot) {
+      slots[slot] = val;
+    } else {
+      slots[slot] = DEFAULT_CT_LOADOUT.slots[slot] ?? null;
+    }
+  }
+  const subToggles: Partial<Record<string, boolean>> = {
+    ...(DEFAULT_SETTINGS.playerLoadout.subToggles ?? {}),
+  };
+  if (raw?.subToggles) {
+    for (const [k, v] of Object.entries(raw.subToggles)) {
+      if (typeof v === 'boolean') subToggles[k] = v;
+    }
+  }
+  return { baseId: 'operator_v9', slots, subToggles };
+}
+
 function sanitizeSettings(s: MatchSettings): MatchSettings {
   const mode = s.mode === 'ELIMINATION' || s.mode === 'FFA' || s.mode === 'TDM' ? s.mode : 'TDM';
   const botCount = Math.max(1, Math.min(MAX_BOTS, Math.round(Number(s.botCount) || DEFAULT_SETTINGS.botCount)));
@@ -57,6 +81,7 @@ function sanitizeSettings(s: MatchSettings): MatchSettings {
     dynamicRes: true,
     fireDragAim: true,
     sprintAid: false,
+    playerLoadout: sanitizeLoadout(s.playerLoadout),
   };
 }
 

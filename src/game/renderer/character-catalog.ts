@@ -7,24 +7,9 @@
  * and placing binary `.glb` files under `public/models/characters/` — zero
  * renderer or rigging changes needed.
  */
-import type { Team } from '../types';
+import type { BaseBodyPart, CharacterLoadout, OutfitSlotId, Team } from '../types';
 
-export type OutfitSlotId =
-  | 'helmet'
-  | 'mask'
-  | 'vest'
-  | 'shirt'
-  | 'pants'
-  | 'gloves'
-  | 'boots';
-
-export type BaseBodyPart =
-  | 'Body_Head'
-  | 'Body_Torso'
-  | 'Body_Legs'
-  | 'Body_Forearms'
-  | 'Body_Hands'
-  | 'Body_Feet';
+export type { BaseBodyPart, CharacterLoadout, OutfitSlotId };
 
 export const OUTFIT_SLOTS: readonly OutfitSlotId[] = [
   'helmet',
@@ -77,13 +62,6 @@ export interface OutfitItemDef {
   readonly parentSubGroup?: Readonly<Record<string, string>>;
   /** Cross-slot fit couplings (tucks, strap clearance, corrective knee drivers). */
   readonly coupling?: SlotCouplingRules;
-}
-
-export interface CharacterLoadout {
-  readonly baseId: 'operator_v9';
-  readonly slots: Partial<Record<OutfitSlotId, string | null>>;
-  /** Optional per-subgroup toggles (e.g. `{ Headset: false, Slot_Holster: false }`). */
-  readonly subToggles?: Partial<Record<string, boolean>>;
 }
 
 export const BASE_OPERATOR_GLB_URL = '/models/characters/base-operator.glb';
