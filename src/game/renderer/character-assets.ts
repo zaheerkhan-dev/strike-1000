@@ -1,16 +1,17 @@
 /**
  * STRIKE 1000 — Lazy Modular Character Asset Loader & Shared GPU Resource Cache.
  *
- * Decodes each gzipped base64 GLB chunk once via `DecompressionStream('gzip')` +
- * `GLTFLoader.parse()`, validates exact 19-bone `OperatorRig` joint alignment,
- * preserves Astra's authored PBR roughness/metalness/specular materials, applies
- * a safe r171-guarded `OperatorSkin` wrap-diffuse hook on `BaseOperator`, and
- * shares every `BufferGeometry`, `Material`, and `Texture` across all bots
- * (0 KB extra VRAM per additional operator!).
+ * Fetches binary `.glb` models directly from `public/models/characters/` via
+ * `fetch()` + `GLTFLoader.parse()`, validates exact 19-bone `OperatorRig` joint
+ * alignment, preserves Astra's authored PBR roughness/metalness/specular
+ * materials, applies a safe r171-guarded `OperatorSkin` wrap-diffuse hook on
+ * `BaseOperator`, and shares every `BufferGeometry`, `Material`, and `Texture`
+ * across all bots (0 KB extra VRAM per additional operator!).
  */
 import * as THREE from '../three';
 import {
-  BASE_OPERATOR_LOADER,
+  BASE_OPERATOR_GLB_URL,
+  OPERATOR_ANIMATIONS_GLB_URL,
   OUTFIT_SLOTS,
   getOutfitItem,
   type CharacterLoadout,
@@ -63,11 +64,6 @@ const AK_ARM_BONES = [
   'RightForeArm',
   'RightHand',
 ] as const;
-
-const OPERATOR_ANIMATIONS_LOADER = (): Promise<string> =>
-  import('../assets/characters/operator-animations-data').then(
-    (m) => m.OPERATOR_ANIMATIONS_GLB_GZ_B64,
-  );
 
 /* ----------------------------------------------------- shared caches */
 
@@ -137,27 +133,23 @@ async function getLoader() {
   return gltfLoaderPromise;
 }
 
-async function decodeGzipBase64(b64: string): Promise<ArrayBuffer> {
-  const bin = atob(b64);
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-  if (typeof DecompressionStream === 'undefined') {
-    throw new Error('DecompressionStream unavailable');
+async function fetchBinaryBuffer(url: string): Promise<ArrayBuffer> {
+  const res = await fetch(url);
+  if (!res.ok) {
+    throw new Error(`Failed to fetch binary asset "${url}" (HTTP ${res.status})`);
   }
-  const ds = new DecompressionStream('gzip');
-  const stream = new Blob([bytes]).stream().pipeThrough(ds);
-  return new Response(stream).arrayBuffer();
+  return res.arrayBuffer();
 }
 
-async function parseGltfFromGzB64(b64: string): Promise<ParsedGltf> {
-  const [loader, buf] = await Promise.all([getLoader(), decodeGzipBase64(b64)]);
+async function parseGltfFromUrl(url: string): Promise<ParsedGltf> {
+  const [loader, buf] = await Promise.all([getLoader(), fetchBinaryBuffer(url)]);
   return new Promise<ParsedGltf>((resolve, reject) => {
     loader.parse(buf, '', (gltf) => resolve(gltf), reject);
   });
 }
 
-async function parseGlbFromGzB64(b64: string): Promise<THREE.Group> {
-  const gltf = await parseGltfFromGzB64(b64);
+async function parseGlbFromUrl(url: string): Promise<THREE.Group> {
+  const gltf = await parseGltfFromUrl(url);
   return gltf.scene;
 }
 
@@ -285,8 +277,7 @@ export function loadBaseOperatorTemplate(): Promise<BaseOperatorTemplate> {
     const epoch = assetEpoch;
     basePromise = (async () => {
       try {
-        const b64 = await BASE_OPERATOR_LOADER();
-        const scene = await parseGlbFromGzB64(b64);
+        const scene = await parseGlbFromUrl(BASE_OPERATOR_GLB_URL);
         if (epoch !== assetEpoch) {
           disposeSceneResources(scene);
           throw new Error('BaseOperator load aborted after dispose');
@@ -333,8 +324,10 @@ export function loadOutfitItemTemplate(itemId: string): Promise<SlotAssetTemplat
         const def = getOutfitItem(itemId);
         if (!def) throw new Error(`Unknown outfit item: ${itemId}`);
 
-        const [base, b64] = await Promise.all([loadBaseOperatorTemplate(), def.loadGlbGzB64()]);
-        const scene = await parseGlbFromGzB64(b64);
+        const [base, scene] = await Promise.all([
+          loadBaseOperatorTemplate(),
+          parseGlbFromUrl(def.glbUrl),
+        ]);
         if (epoch !== assetEpoch) {
           disposeSceneResources(scene);
           throw new Error(`Slot "${itemId}" load aborted after dispose`);
@@ -473,8 +466,7 @@ export function loadOperatorAnimations(): Promise<OperatorAnimationPack> {
     const epoch = assetEpoch;
     animPromise = (async () => {
       try {
-        const b64 = await OPERATOR_ANIMATIONS_LOADER();
-        const gltf = await parseGltfFromGzB64(b64);
+        const gltf = await parseGltfFromUrl(OPERATOR_ANIMATIONS_GLB_URL);
         if (epoch !== assetEpoch) {
           throw new Error('Operator animations load aborted after dispose');
         }

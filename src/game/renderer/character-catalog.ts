@@ -4,7 +4,7 @@
  * Pure data-driven registry for the 19-bone `OperatorRig` base body and all
  * 7 detachable PUBG-style outfit slots. Adding Terrorist outfits or future
  * customizable skins requires ONLY registering new `OutfitItemDef` entries here
- * and adding lazy asset chunks under `src/game/assets/characters/` — zero
+ * and placing binary `.glb` files under `public/models/characters/` — zero
  * renderer or rigging changes needed.
  */
 import type { Team } from '../types';
@@ -65,8 +65,8 @@ export interface OutfitItemDef {
   readonly slot: OutfitSlotId;
   readonly team: Team | 'ANY';
   readonly label: string;
-  /** Lazy code-split dynamic import returning the gzipped base64 GLB payload. */
-  readonly loadGlbGzB64: () => Promise<string>;
+  /** Public URL to the binary `.glb` model served from `public/models/characters/`. */
+  readonly glbUrl: string;
   /** Top-level named mesh groups extracted from the slot GLB. */
   readonly meshGroups: readonly string[];
   /** BaseOperator body meshes automatically hidden while this slot is equipped. */
@@ -86,8 +86,8 @@ export interface CharacterLoadout {
   readonly subToggles?: Partial<Record<string, boolean>>;
 }
 
-export const BASE_OPERATOR_LOADER = (): Promise<string> =>
-  import('../assets/characters/base-operator-data').then((m) => m.BASE_OPERATOR_GLB_GZ_B64);
+export const BASE_OPERATOR_GLB_URL = '/models/characters/base-operator.glb';
+export const OPERATOR_ANIMATIONS_GLB_URL = '/models/characters/operator-animations.glb';
 
 export const OUTFIT_ITEMS: Readonly<Record<string, OutfitItemDef>> = {
   ct_helmet: {
@@ -95,8 +95,7 @@ export const OUTFIT_ITEMS: Readonly<Record<string, OutfitItemDef>> = {
     slot: 'helmet',
     team: 'CT',
     label: 'CT High-Cut Tactical Helmet',
-    loadGlbGzB64: () =>
-      import('../assets/characters/ct-helmet-data').then((m) => m.CT_HELMET_GLB_GZ_B64),
+    glbUrl: '/models/characters/ct-helmet.glb',
     meshGroups: ['Slot_Helmet', 'Headset', 'Microphone'],
     hidesBaseParts: [],
     farCullGroups: ['Microphone'],
@@ -108,8 +107,7 @@ export const OUTFIT_ITEMS: Readonly<Record<string, OutfitItemDef>> = {
     slot: 'mask',
     team: 'CT',
     label: 'CT Balaclava & Smoked Goggles',
-    loadGlbGzB64: () =>
-      import('../assets/characters/ct-mask-goggles-data').then((m) => m.CT_MASK_GOGGLES_GLB_GZ_B64),
+    glbUrl: '/models/characters/ct-mask-goggles.glb',
     meshGroups: ['Slot_Mask', 'Slot_Goggles', 'Goggle_Band'],
     hidesBaseParts: ['Body_Head'],
     coupling: {
@@ -123,8 +121,7 @@ export const OUTFIT_ITEMS: Readonly<Record<string, OutfitItemDef>> = {
     slot: 'vest',
     team: 'CT',
     label: 'CT Charcoal Plate Carrier',
-    loadGlbGzB64: () =>
-      import('../assets/characters/ct-vest-data').then((m) => m.CT_VEST_GLB_GZ_B64),
+    glbUrl: '/models/characters/ct-vest.glb',
     meshGroups: ['Slot_Vest'],
     hidesBaseParts: [],
   },
@@ -134,8 +131,7 @@ export const OUTFIT_ITEMS: Readonly<Record<string, OutfitItemDef>> = {
     slot: 'shirt',
     team: 'CT',
     label: 'CT Night-Slate Field Shirt',
-    loadGlbGzB64: () =>
-      import('../assets/characters/ct-shirt-data').then((m) => m.CT_SHIRT_GLB_GZ_B64),
+    glbUrl: '/models/characters/ct-shirt.glb',
     meshGroups: ['Slot_Top'],
     hidesBaseParts: ['Body_Torso', 'Body_Forearms'],
     coupling: {
@@ -148,8 +144,7 @@ export const OUTFIT_ITEMS: Readonly<Record<string, OutfitItemDef>> = {
     slot: 'pants',
     team: 'CT',
     label: 'CT Cargo Trousers, Belt, Knee Pads & Holster (V2)',
-    loadGlbGzB64: () =>
-      import('../assets/characters/ct-pants-v2-data').then((m) => m.CT_PANTS_V2_GLB_GZ_B64),
+    glbUrl: '/models/characters/ct-pants-v2.glb',
     meshGroups: ['Slot_Pants', 'Slot_Belt', 'Slot_KneePads', 'Slot_Holster'],
     hidesBaseParts: ['Body_Legs'],
     farCullGroups: ['Slot_Holster'],
@@ -164,8 +159,7 @@ export const OUTFIT_ITEMS: Readonly<Record<string, OutfitItemDef>> = {
     slot: 'gloves',
     team: 'CT',
     label: 'CT Graphite Tactical Gloves',
-    loadGlbGzB64: () =>
-      import('../assets/characters/ct-gloves-data').then((m) => m.CT_GLOVES_GLB_GZ_B64),
+    glbUrl: '/models/characters/ct-gloves.glb',
     meshGroups: ['Slot_Gloves'],
     hidesBaseParts: ['Body_Hands'],
   },
@@ -175,8 +169,7 @@ export const OUTFIT_ITEMS: Readonly<Record<string, OutfitItemDef>> = {
     slot: 'boots',
     team: 'CT',
     label: 'CT Obsidian Combat Boots (V2)',
-    loadGlbGzB64: () =>
-      import('../assets/characters/ct-boots-v2-data').then((m) => m.CT_BOOTS_V2_GLB_GZ_B64),
+    glbUrl: '/models/characters/ct-boots-v2.glb',
     meshGroups: ['Slot_Boots'],
     hidesBaseParts: ['Body_Feet'],
     coupling: {

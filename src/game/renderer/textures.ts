@@ -1,28 +1,23 @@
 /**
- * Texture factory — Cycles-baked seamless photogrammetry PBR maps (embedded
- * WebP data URLs, zero network 404s) with instant 4×4 calibrated solid
- * placeholders (eliminating ~200 ms of discarded startup procedural canvas
- * rendering) + crisp radial glow, flame, bullet-hole, and muzzle decals.
+ * Texture factory — Cycles-baked seamless photogrammetry PBR maps served from
+ * `public/textures/arena/*.webp` with instant 4×4 calibrated solid placeholders
+ * (eliminating ~200 ms of discarded startup procedural canvas rendering) +
+ * crisp radial glow, flame, bullet-hole, and muzzle decals.
  */
 import * as THREE from '../three';
-import {
-  WALL_SANDSTONE_ALBEDO_URL,
-  WALL_SANDSTONE_NORMAL_URL,
-  WALL_SANDSTONE_ORM_URL,
-} from '../assets/wall-sandstone-textures';
-import {
-  WALL_BRICK_ALBEDO_URL,
-  WALL_BRICK_NORMAL_URL,
-  WALL_BRICK_ORM_URL,
-} from '../assets/wall-brick-textures';
-import {
-  ARENA_FLOOR_ALBEDO_URL,
-  ARENA_FLOOR_NORMAL_URL,
-  ARENA_FLOOR_ORM_URL,
-  ARENA_CEILING_ALBEDO_URL,
-  ARENA_CEILING_NORMAL_URL,
-  ARENA_CEILING_ORM_URL,
-} from '../assets/arena-surface-textures';
+
+const WALL_SANDSTONE_ALBEDO_URL = '/textures/arena/sandstone-albedo.webp';
+const WALL_SANDSTONE_NORMAL_URL = '/textures/arena/sandstone-normal.webp';
+const WALL_SANDSTONE_ORM_URL = '/textures/arena/sandstone-orm.webp';
+const WALL_BRICK_ALBEDO_URL = '/textures/arena/brick-albedo.webp';
+const WALL_BRICK_NORMAL_URL = '/textures/arena/brick-normal.webp';
+const WALL_BRICK_ORM_URL = '/textures/arena/brick-orm.webp';
+const ARENA_FLOOR_ALBEDO_URL = '/textures/arena/floor-albedo.webp';
+const ARENA_FLOOR_NORMAL_URL = '/textures/arena/floor-normal.webp';
+const ARENA_FLOOR_ORM_URL = '/textures/arena/floor-orm.webp';
+const ARENA_CEILING_ALBEDO_URL = '/textures/arena/ceiling-albedo.webp';
+const ARENA_CEILING_NORMAL_URL = '/textures/arena/ceiling-normal.webp';
+const ARENA_CEILING_ORM_URL = '/textures/arena/ceiling-orm.webp';
 
 const TAU = Math.PI * 2;
 
@@ -47,18 +42,19 @@ const loadedKeys = new WeakMap<TextureSet, Set<PbrTextureKey>>();
 const disposedSets = new WeakSet<TextureSet>();
 const decodedImageCache = new Map<PbrTextureKey, Promise<HTMLImageElement>>();
 
-function decodeWebpCached(key: PbrTextureKey, dataUrl: string): Promise<HTMLImageElement> {
+function decodeWebpCached(key: PbrTextureKey, url: string): Promise<HTMLImageElement> {
   const cached = decodedImageCache.get(key);
   if (cached) return cached;
   const p = new Promise<HTMLImageElement>((resolve, reject) => {
     const img = new Image();
+    img.crossOrigin = 'anonymous';
     img.decoding = 'async';
     img.onload = () => resolve(img);
     img.onerror = (err) => {
       decodedImageCache.delete(key);
       reject(err);
     };
-    img.src = dataUrl;
+    img.src = url;
   });
   decodedImageCache.set(key, p);
   return p;

@@ -17,22 +17,6 @@ import * as THREE from '../three';
 import type { SkinId, WeaponId } from '../types';
 import { SOCKET_WEAPON_FITS } from './hand-grips';
 import { SKINS } from './skins';
-import {
-  AK47_ALBEDO_URL,
-  AK47_LOD0_GLB_GZ_B64,
-  AK47_LOD2_GLB_GZ_B64,
-  AK47_NORMAL_URL,
-  AK47_ORM_URL,
-  AK47_ZONES_URL,
-} from '../assets/ak47-asset-data';
-import {
-  M4A1_ALBEDO_URL,
-  M4A1_LOD0_GLB_GZ_B64,
-  M4A1_LOD2_GLB_GZ_B64,
-  M4A1_NORMAL_URL,
-  M4A1_ORM_URL,
-  M4A1_ZONES_URL,
-} from '../assets/m4a1-asset-data';
 
 const GLTF_LOADER_URL = 'https://esm.sh/three@0.171.0/examples/jsm/loaders/GLTFLoader.js';
 
@@ -54,8 +38,8 @@ interface SuppressorSpec {
 
 interface WeaponAssetDef {
   id: WeaponId;
-  lod0GlbGzB64: string;
-  lod2GlbGzB64: string;
+  lod0GlbUrl: string;
+  lod2GlbUrl: string;
   albedoUrl: string;
   normalUrl: string;
   ormUrl: string;
@@ -79,12 +63,12 @@ interface WeaponAssetDef {
 const WEAPON_REGISTRY: Partial<Record<WeaponId, WeaponAssetDef>> = {
   1: {
     id: 1,
-    lod0GlbGzB64: AK47_LOD0_GLB_GZ_B64,
-    lod2GlbGzB64: AK47_LOD2_GLB_GZ_B64,
-    albedoUrl: AK47_ALBEDO_URL,
-    normalUrl: AK47_NORMAL_URL,
-    ormUrl: AK47_ORM_URL,
-    zonesUrl: AK47_ZONES_URL,
+    lod0GlbUrl: '/models/weapons/ak47-lod0.glb',
+    lod2GlbUrl: '/models/weapons/ak47-lod2.glb',
+    albedoUrl: '/textures/weapons/ak47-albedo.webp',
+    normalUrl: '/textures/weapons/ak47-normal.webp',
+    ormUrl: '/textures/weapons/ak47-orm.webp',
+    zonesUrl: '/textures/weapons/ak47-zones.webp',
     zoneRefLuma: [60, 91, 78],
     defaultOpticVisible: false,
     worldLength: 0.88,
@@ -98,12 +82,12 @@ const WEAPON_REGISTRY: Partial<Record<WeaponId, WeaponAssetDef>> = {
   },
   2: {
     id: 2,
-    lod0GlbGzB64: M4A1_LOD0_GLB_GZ_B64,
-    lod2GlbGzB64: M4A1_LOD2_GLB_GZ_B64,
-    albedoUrl: M4A1_ALBEDO_URL,
-    normalUrl: M4A1_NORMAL_URL,
-    ormUrl: M4A1_ORM_URL,
-    zonesUrl: M4A1_ZONES_URL,
+    lod0GlbUrl: '/models/weapons/m4a1-lod0.glb',
+    lod2GlbUrl: '/models/weapons/m4a1-lod2.glb',
+    albedoUrl: '/textures/weapons/m4a1-albedo.webp',
+    normalUrl: '/textures/weapons/m4a1-normal.webp',
+    ormUrl: '/textures/weapons/m4a1-orm.webp',
+    zonesUrl: '/textures/weapons/m4a1-zones.webp',
     zoneRefLuma: [60, 49, 78],
     defaultOpticVisible: true,
     worldLength: 0.84,
@@ -226,25 +210,22 @@ async function getLoader() {
   return gltfLoaderPromise;
 }
 
-async function decodeGzipBase64(b64: string): Promise<ArrayBuffer> {
-  const bin = atob(b64);
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-  if (typeof DecompressionStream === 'undefined') {
-    throw new Error('DecompressionStream unavailable');
+async function fetchBinaryBuffer(url: string): Promise<ArrayBuffer> {
+  const res = await fetch(url);
+  if (!res.ok) {
+    throw new Error(`Failed to fetch weapon model "${url}" (HTTP ${res.status})`);
   }
-  const ds = new DecompressionStream('gzip');
-  const stream = new Blob([bytes]).stream().pipeThrough(ds);
-  return new Response(stream).arrayBuffer();
+  return res.arrayBuffer();
 }
 
-function loadImage(dataUrl: string): Promise<HTMLImageElement> {
+function loadImage(url: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const img = new Image();
+    img.crossOrigin = 'anonymous';
     img.decoding = 'async';
     img.onload = () => resolve(img);
     img.onerror = (err) => reject(err);
-    img.src = dataUrl;
+    img.src = url;
   });
 }
 
@@ -281,8 +262,8 @@ function getRedDotTexture(): THREE.CanvasTexture {
   return redDotTex;
 }
 
-async function parseGeometryGlb(gzB64: string): Promise<ParsedGlbParts> {
-  const [loader, buf] = await Promise.all([getLoader(), decodeGzipBase64(gzB64)]);
+async function parseGeometryGlb(url: string): Promise<ParsedGlbParts> {
+  const [loader, buf] = await Promise.all([getLoader(), fetchBinaryBuffer(url)]);
   const gltf = await new Promise<{ scene: THREE.Group }>((resolve, reject) => {
     loader.parse(buf, '', resolve, reject);
   });
@@ -319,7 +300,7 @@ function getParsedLod0(id: WeaponId): Promise<ParsedGlbParts> {
     const def = WEAPON_REGISTRY[id];
     if (!def) return Promise.reject(new Error(`No authored weapon ${id}`));
     const gen = weaponAssetGen;
-    p = parseGeometryGlb(def.lod0GlbGzB64)
+    p = parseGeometryGlb(def.lod0GlbUrl)
       .then((parts) => {
         if (gen !== weaponAssetGen) {
           parts.bodyGeo.dispose();
@@ -344,7 +325,7 @@ function getParsedLod2(id: WeaponId): Promise<ParsedGlbParts> {
     const def = WEAPON_REGISTRY[id];
     if (!def) return Promise.reject(new Error(`No authored weapon ${id}`));
     const gen = weaponAssetGen;
-    p = parseGeometryGlb(def.lod2GlbGzB64)
+    p = parseGeometryGlb(def.lod2GlbUrl)
       .then((parts) => {
         if (gen !== weaponAssetGen) {
           parts.bodyGeo.dispose();

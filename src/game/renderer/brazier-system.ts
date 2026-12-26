@@ -15,9 +15,9 @@ import type { TextureSet } from './textures';
 import type { PerfProfile } from './perf-config';
 import { getSharedNoiseLut } from './noise-lut';
 import { raycastSolids } from '../weapons/ballistics';
-import { BRAZIER_GLB_GZIP_BASE64 } from '../assets/brazier-glb-data';
 
 const GLTF_LOADER_URL = 'https://esm.sh/three@0.171.0/examples/jsm/loaders/GLTFLoader.js';
+const BRAZIER_GLB_URL = '/models/arena/wall-brazier.glb';
 
 /** Exact local-space CoM pivots from Blender `wall_brazier.glb` (+Y up, +Z outward). */
 const BOWL_PIVOT_Y = 0.073;
@@ -473,18 +473,12 @@ const sSphere = new THREE.Sphere();
 const sBlastNorm = { x: 0, y: 1, z: 0 };
 const Y_AXIS = new THREE.Vector3(0, 1, 0);
 
-async function decodeGzipBase64(b64: string): Promise<ArrayBuffer> {
-  const bin = atob(b64);
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-  if (typeof DecompressionStream === 'undefined') {
-    throw new Error('DecompressionStream unavailable');
+async function fetchBrazierGlb(): Promise<ArrayBuffer> {
+  const res = await fetch(BRAZIER_GLB_URL);
+  if (!res.ok) {
+    throw new Error(`Failed to fetch brazier model "${BRAZIER_GLB_URL}" (HTTP ${res.status})`);
   }
-  const ds = new DecompressionStream('gzip');
-  const writer = ds.writable.getWriter();
-  void writer.write(bytes);
-  void writer.close();
-  return new Response(ds.readable).arrayBuffer();
+  return res.arrayBuffer();
 }
 
 /* ------------------------------------------------------- system class */
@@ -837,7 +831,7 @@ export class BrazierSystem {
     try {
       const [{ GLTFLoader }, buf] = await Promise.all([
         import(GLTF_LOADER_URL),
-        decodeGzipBase64(BRAZIER_GLB_GZIP_BASE64),
+        fetchBrazierGlb(),
       ]);
       if (this.disposed) return;
 

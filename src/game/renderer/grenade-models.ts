@@ -11,13 +11,14 @@
  */
 import * as THREE from '../three';
 import type { GrenadeKind } from '../types';
-import {
-  M18_GLB_GZIP_BASE64,
-  M67_GLB_GZIP_BASE64,
-  M84_GLB_GZIP_BASE64,
-} from '../assets/grenade-glb-data';
 
 const GLTF_LOADER_URL = 'https://esm.sh/three@0.171.0/examples/jsm/loaders/GLTFLoader.js';
+
+const GRENADE_GLB_URLS: Readonly<Record<GrenadeKind, string>> = {
+  he: '/models/grenades/m67.glb',
+  flash: '/models/grenades/m84.glb',
+  smoke: '/models/grenades/m18.glb',
+};
 
 export interface GrenadeParts {
   root: THREE.Group;
@@ -124,19 +125,13 @@ async function getGrenadeGltfLoader() {
   return gltfLoaderPromise;
 }
 
-async function decodeGzipBase64(b64: string): Promise<ArrayBuffer> {
-  const bin = atob(b64);
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-  const ds = new DecompressionStream('gzip');
-  const stream = new Blob([bytes]).stream().pipeThrough(ds);
-  return await new Response(stream).arrayBuffer();
-}
-
-function payloadFor(kind: GrenadeKind): string {
-  if (kind === 'he') return M67_GLB_GZIP_BASE64;
-  if (kind === 'flash') return M84_GLB_GZIP_BASE64;
-  return M18_GLB_GZIP_BASE64;
+async function fetchGrenadeGlb(kind: GrenadeKind): Promise<ArrayBuffer> {
+  const url = GRENADE_GLB_URLS[kind];
+  const res = await fetch(url);
+  if (!res.ok) {
+    throw new Error(`Failed to fetch grenade model "${url}" (HTTP ${res.status})`);
+  }
+  return res.arrayBuffer();
 }
 
 /** Tune PBR materials gently so painted bodies and metallic fuzes stay crisp in dim corridors. */
@@ -174,7 +169,7 @@ export function loadGrenadeTemplate(kind: GrenadeKind): Promise<CachedTemplate |
     try {
       const [loader, buf] = await Promise.all([
         getGrenadeGltfLoader(),
-        decodeGzipBase64(payloadFor(kind)),
+        fetchGrenadeGlb(kind),
       ]);
       const gltf = await new Promise<{ scene: THREE.Group }>((resolve, reject) => {
         loader.parse(buf, '', (g: unknown) => resolve(g as { scene: THREE.Group }), reject);
