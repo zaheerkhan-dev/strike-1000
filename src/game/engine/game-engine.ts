@@ -2964,7 +2964,7 @@ export class GameEngine {
     if (this.activeGrenade) {
       this.viewmodel.setGrenadeAction(
         this.grenadePrimeMode,
-        this.grenadePriming ? this.grenadePrimeT : 0,
+        this.grenadePriming || this.grenadeThrowing ? this.grenadePrimeT : 0,
         this.grenadeThrowing,
         this.grenadeThrowing ? Math.min(1, this.grenadeThrowT / 0.36) : 0,
       );

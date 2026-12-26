@@ -29,6 +29,7 @@ import {
   type GrenadeParts,
 } from './grenade-models';
 import { SKINS, type ProcSlot } from './skins';
+import { FirstPersonArmsRig } from './fp-arms';
 
 interface Build {
   group: THREE.Group;
@@ -275,6 +276,8 @@ export class ViewModel {
   private opticPrefs: Partial<Record<WeaponId, boolean>> = { 1: false, 2: true };
   private authoredRigs = new Map<WeaponId, WeaponViewModelRig>();
   private hands: { left: Hand; right: Hand } | null = null;
+  private fpArms: FirstPersonArmsRig | null = null;
+  readonly ready: Promise<void>;
   private disposed = false;
 
   /* First-person detachable Blender grenade viewmodel */
@@ -284,6 +287,7 @@ export class ViewModel {
   private grenadeHands: { left: Hand; right: Hand } | null = null;
   private grenadePrimeMode: 'over' | 'under' = 'over';
   private grenadePrimeT = 0; // 0..1 pin-pull progress
+  private grenadeCockAtRelease = 0;
   private grenadeThrowT = 0; // 0..1 release throw swing
   private grenadeThrowing = false;
   private grenadeHiddenAfterThrow = false;
@@ -367,8 +371,48 @@ export class ViewModel {
       this.scene.add(b.group);
     });
     this.setWeapon(1, false);
-    this.installAuthoredWeapon(1);
-    this.installAuthoredWeapon(2);
+    const pAk = this.installAuthoredWeapon(1);
+    const pM4 = this.installAuthoredWeapon(2);
+    const pArms = FirstPersonArmsRig.create()
+      .then((arms) => {
+        if (this.disposed) {
+          arms.dispose();
+          return;
+        }
+        this.fpArms = arms;
+        this.hideFallbackHands();
+        if (this.grenadeMode) {
+          this.grenadeRoot.add(arms.root);
+        } else if (this.current) {
+          this.attachHands(this.current);
+          arms.applyWeaponPose(this.weaponId, this.current.rig, false, 0, 0);
+        }
+      })
+      .catch((err: unknown) => {
+        console.warn('[viewmodel] Real CT first-person arms unavailable, keeping fallback hands:', err);
+      });
+    this.ready = Promise.all([pAk, pM4, pArms]).then(() => undefined);
+  }
+
+  private hideFallbackHands(): void {
+    if (this.hands) {
+      this.hands.left.group.visible = false;
+      this.hands.right.group.visible = false;
+    }
+    if (this.grenadeHands) {
+      this.grenadeHands.left.group.visible = false;
+      this.grenadeHands.right.group.visible = false;
+    }
+  }
+
+  /** Return all grenade rigs from `fpArms.rightHand` cleanly back into `grenadeRoot`. */
+  private parkGrenadeRigs(): void {
+    this.grenadeRigs.forEach((rig) => {
+      if (rig.root.parent !== this.grenadeRoot) {
+        this.grenadeRoot.add(rig.root);
+      }
+      rig.root.visible = false;
+    });
   }
 
   private part(
@@ -531,6 +575,17 @@ export class ViewModel {
   }
 
   private attachHands(build: Build): void {
+    if (this.fpArms) {
+      this.hideFallbackHands();
+      this.parkGrenadeRigs();
+      if (this.fpArms.root.parent !== build.group) {
+        build.group.add(this.fpArms.root);
+      }
+      this.fpArms.root.position.set(0, 0, 0);
+      this.fpArms.root.rotation.set(0, 0, 0);
+      this.fpArms.root.visible = true;
+      return;
+    }
     if (!this.hands) return;
     const { right, left } = this.hands;
     /* The hands live inside the active weapon group, so any bounds pass run
@@ -737,10 +792,10 @@ export class ViewModel {
    * Swap a procedural rifle for its authored `LOD0` PBR rig once decoded.
    * Procedural geometry stays visible until hydrated (zero empty-hand frames).
    */
-  private installAuthoredWeapon(id: WeaponId): void {
-    if (!hasAuthoredWeapon(id)) return;
+  private installAuthoredWeapon(id: WeaponId): Promise<void> {
+    if (!hasAuthoredWeapon(id)) return Promise.resolve();
     const procedural = this.builds.get(id);
-    if (!procedural) return;
+    if (!procedural) return Promise.resolve();
 
     /* Weapon-only silhouette captured in `finish()`. Re-measuring the group here
        was the AK-47 bug: `setWeapon(1)` runs before this call, so the hands were
@@ -751,7 +806,7 @@ export class ViewModel {
       console.warn('[viewmodel] authored fit bounds too wide — hands included?', target);
     }
 
-    loadWeaponViewModel(id, target)
+    return loadWeaponViewModel(id, target)
       .then((rig) => {
         if (this.disposed) {
           rig.dispose();
@@ -784,6 +839,7 @@ export class ViewModel {
         if (this.weaponId === id && this.grenadeMode === null) {
           this.current = build;
           this.attachHands(build);
+          this.fpArms?.applyWeaponPose(id, rig, this.reloadT > 0, this.reloadDur > 0 ? this.reloadT / this.reloadDur : 0, 0);
           // Synthesize custom skin lazily only for the active weapon!
           rig.applySkin(this.skinId);
         } else {
@@ -842,6 +898,10 @@ export class ViewModel {
       left.group.rotation.set(0.18, 0.45, -0.28);
       this.grenadeRoot.add(right.group, left.group);
       this.grenadeHands = { left, right };
+      if (this.fpArms) {
+        right.group.visible = false;
+        left.group.visible = false;
+      }
     }
 
     const existing = this.grenadeRigs.get(kind);
@@ -884,7 +944,7 @@ export class ViewModel {
 
   private swapGrenadeRig(kind: GrenadeKind, oldRig: GrenadeParts, newRig: GrenadeParts): void {
     const wasVis = oldRig.root.visible;
-    this.grenadeRoot.remove(oldRig.root);
+    oldRig.root.removeFromParent();
     disposeFallbackGrenade(oldRig);
     this.styleGrenadeRig(newRig, kind);
     newRig.root.visible = wasVis;
@@ -904,9 +964,8 @@ export class ViewModel {
       b.group.visible = false;
     });
     const rig = this.ensureGrenadeRig(kind);
-    this.grenadeRigs.forEach((r, k) => {
-      r.root.visible = k === kind;
-    });
+    this.parkGrenadeRigs();
+    rig.root.visible = true;
     rig.pullPinRing.position.copy(rig.pinRestPos);
     rig.pullPinRing.rotation.set(0, 0, 0);
     rig.pullPinRing.visible = true;
@@ -914,8 +973,19 @@ export class ViewModel {
     rig.safetySpoon.rotation.set(0, 0, 0);
     rig.safetySpoon.visible = true;
 
+    if (this.fpArms) {
+      this.hideFallbackHands();
+      if (this.fpArms.root.parent !== this.grenadeRoot) {
+        this.grenadeRoot.add(this.fpArms.root);
+      }
+      this.fpArms.root.position.set(0, 0, 0);
+      this.fpArms.root.rotation.set(0, 0, 0);
+      this.fpArms.root.visible = true;
+    }
+
     this.grenadeRoot.visible = true;
     this.grenadePrimeT = 0;
+    this.grenadeCockAtRelease = 0;
     this.grenadeThrowT = 0;
     this.grenadeThrowing = false;
     this.grenadeHiddenAfterThrow = false;
@@ -934,7 +1004,12 @@ export class ViewModel {
     throwProgress: number,
   ): void {
     this.grenadePrimeMode = mode;
-    this.grenadePrimeT = Math.max(0, Math.min(1, primeProgress));
+    const p = Math.max(0, Math.min(1, primeProgress));
+    this.grenadePrimeT = p;
+    if (!throwing) {
+      const c = Math.max(0, Math.min(1, (p - 0.64) / 0.36));
+      this.grenadeCockAtRelease = c * c * (3 - 2 * c);
+    }
     this.grenadeThrowing = throwing;
     this.grenadeThrowT = Math.max(0, Math.min(1, throwProgress));
   }
@@ -1203,12 +1278,32 @@ export class ViewModel {
     let magHandY = 0;
     let magHandZ = 0;
     let seatKickY = 0;
+    let activeReloadP = 0;
+    const isReloading = this.reloadT > 0;
 
     if (this.reloadT > 0) {
       this.reloadT += dt;
       const p = Math.min(1, this.reloadT / Math.max(0.1, this.reloadDur));
+      activeReloadP = p;
 
-      if (rig && rig.magazine) {
+      if (this.fpArms) {
+        /* Real Blender V9 `Reload_Rifle` / `Reload_Pistol` choreography!
+           Gently lift & cant the weapon so the gloved left hand + magwell + detaching
+           STANAG / Bakelite magazine sit heroically in full view of the 1st-person camera. */
+        const env = smoothstep(0.0, 0.14, p) * smoothstep(1.0, 0.86, p);
+        const isPistol = this.weaponId === 4;
+        reloadX = -env * (isPistol ? 0.032 : 0.044);
+        reloadDrop = -env * (isPistol ? 0.028 : 0.056);
+        reloadPitch = env * (isPistol ? 0.22 : 0.24);
+        reloadRoll = -env * (isPistol ? 0.34 : 0.46);
+
+        // Tactile mechanical upward impulse right as fresh magazine locks into receiver (0.61..0.72)
+        if (p >= 0.61 && p < 0.72) {
+          const sp = (p - 0.61) / 0.11;
+          seatKickY = Math.sin(sp * Math.PI) * 0.014;
+          reloadPitch += Math.sin(sp * Math.PI) * 0.038;
+        }
+      } else if (rig && rig.magazine) {
         const env = smoothstep(0.0, 0.16, p) * smoothstep(1.0, 0.84, p);
         const reachToMag = smoothstep(0.02, 0.20, p) * smoothstep(0.98, 0.78, p);
         reloadArc = reachToMag;
@@ -1415,16 +1510,25 @@ export class ViewModel {
     this.vmTmp.copy(b.pivot).applyQuaternion(this.vmQuat);
     b.group.position.copy(this.vmAnchor).sub(this.vmTmp);
 
-    /* Counter-rotate sleeves by the full inverse rifle orientation so elbows stay
-       anchored toward the torso across reload cants, recoil kicks, and wall lifts. */
-    this.vmInvQuat.copy(this.vmQuat).invert();
-    if (this.hands) {
+    if (this.fpArms) {
+      if (this.fpArms.root.parent !== b.group) {
+        this.attachHands(b);
+      }
+      this.fpArms.applyWeaponPose(
+        this.weaponId,
+        b.rig,
+        isReloading && activeReloadP < 1,
+        activeReloadP,
+        dt,
+      );
+    } else if (this.hands) {
+      /* Counter-rotate fallback sleeves by the full inverse rifle orientation so elbows stay
+         anchored toward the torso across reload cants, recoil kicks, and wall lifts. */
+      this.vmInvQuat.copy(this.vmQuat).invert();
       this.hands.left.arm.quaternion.copy(this.vmInvQuat).multiply(this.hands.left.armBase);
       this.hands.right.arm.quaternion.copy(this.vmInvQuat).multiply(this.hands.right.armBase);
-    }
 
-    /* the support hand tracks the detachable magazine out & back in during reload */
-    if (this.hands) {
+      /* the support hand tracks the detachable magazine out & back in during reload */
       this.hands.left.group.position.copy(b.support).lerp(b.mag, reloadArc);
       this.hands.left.group.position.x += magHandX;
       this.hands.left.group.position.y += magHandY;
@@ -1485,8 +1589,48 @@ export class ViewModel {
 
     const p = this.grenadePrimeT;
     const under = this.grenadePrimeMode === 'under';
+    const crouchDrop = s.crouching ? 0.012 : 0;
 
-    // Pin extraction curve: left hand approaches ring (0..0.42), then physically slides PullPinRing out (-X)!
+    if (this.fpArms) {
+      if (this.fpArms.root.parent !== this.grenadeRoot) {
+        this.grenadeRoot.add(this.fpArms.root);
+      }
+      this.hideFallbackHands();
+      // Keep grenadeRoot at camera eye origin with draw drop, bob, sway & wall-clearance motion
+      this.grenadeRoot.position.set(
+        bobX + (this.swayX + this.swayAccX),
+        bobY + (this.swayY + this.swayAccY) - drawDrop - crouchDrop - this.landDip,
+        0,
+      );
+      this.grenadeRoot.rotation.set(
+        -this.landDip * 0.4 + this.wallTuck * 0.45,
+        (this.swayX + this.swayAccX) * 0.45,
+        -this.wallTuck * 0.08,
+      );
+
+      this.fpArms.applyGrenadePose(
+        kind,
+        rig,
+        this.grenadePrimeMode,
+        p,
+        this.grenadeThrowing,
+        this.grenadeThrowT,
+        this.grenadeCockAtRelease,
+      );
+      if (this.grenadeThrowing && this.grenadeThrowT >= 0.25) {
+        this.grenadeHiddenAfterThrow = true;
+      } else if (!this.grenadeThrowing && this.grenadeHiddenAfterThrow) {
+        rig.root.visible = false;
+      }
+
+      this.builds.forEach((b) => {
+        if (b.group.visible) b.group.visible = false;
+      });
+      this.grenadeRoot.visible = this.drawT > 0.02;
+      return;
+    }
+
+    // Fallback procedural grenade animation (only before fpArms resolves)
     const approach = Math.min(1, p / 0.42);
     const pull = Math.max(0, Math.min(1, (p - 0.36) / 0.56));
     const pullEase = pull * pull * (3 - 2 * pull);
@@ -1536,7 +1680,6 @@ export class ViewModel {
     rig.pullPinRing.rotation.set(0, 0, pullEase * 0.32);
     rig.pullPinRing.visible = !this.grenadeThrowing;
 
-    const crouchDrop = s.crouching ? 0.012 : 0;
     const cockX = (under ? -0.012 : 0.022) * cockEase;
     const cockY = (under ? -0.045 : 0.032) * cockEase;
     const cockZ = (under ? 0.015 : 0.032) * cockEase;
@@ -1602,6 +1745,9 @@ export class ViewModel {
 
   dispose(): void {
     this.disposed = true;
+    this.parkGrenadeRigs();
+    this.fpArms?.dispose();
+    this.fpArms = null;
     if (this.hands) {
       this.hands.left.group.removeFromParent();
       this.hands.right.group.removeFromParent();

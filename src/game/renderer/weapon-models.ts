@@ -126,6 +126,9 @@ export interface WeaponViewModelRig {
   magGrab: THREE.Vector3;
   ironSightLocal: THREE.Vector3;
   opticSightLocal: THREE.Vector3;
+  /** Exact uniform scale & offset of normalized LOD0 geometry inside `group` (for 0.000 mm FP WeaponSocket alignment). */
+  innerScale: number;
+  innerPos: THREE.Vector3;
   opticVisible: boolean;
   reloadStyle: MagReloadStyle;
   applySkin: (skinId: SkinId) => void;
@@ -896,6 +899,8 @@ export async function loadWeaponViewModel(
     magGrab,
     ironSightLocal,
     opticSightLocal,
+    innerScale: scale,
+    innerPos: inner.position.clone(),
     opticVisible: def.defaultOpticVisible,
     reloadStyle: def.reloadStyle,
     applySkin(skinId: SkinId) {

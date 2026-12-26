@@ -240,10 +240,18 @@ export function cloneGrenadeGlb(kind: GrenadeKind): GrenadeParts | null {
   const pinObj = pullPinRing ?? dummy();
   const spoonObj = safetySpoon ?? dummy();
   const metrics = GRENADE_METRICS[kind];
-  const pinGripLocal =
-    kind === 'smoke'
-      ? new THREE.Vector3(-0.025, 0.068, 0.008)
-      : new THREE.Vector3(-0.024, 0.056, 0.006);
+  // Measure exact PullPinRing loop grip point directly from its real geometry bounding box!
+  root.updateMatrixWorld(true);
+  const pinBox = new THREE.Box3().setFromObject(pinObj);
+  const pinGripLocal = !pinBox.isEmpty()
+    ? new THREE.Vector3(
+        pinBox.min.x + 0.011,
+        (pinBox.min.y + pinBox.max.y) * 0.5,
+        (pinBox.min.z + pinBox.max.z) * 0.5,
+      )
+    : kind === 'smoke'
+      ? new THREE.Vector3(-0.025, 0.067, 0.0)
+      : new THREE.Vector3(-0.021, 0.045, 0.0);
   return {
     root,
     bodyFuze: bodyFuze ?? dummy(),
