@@ -31,6 +31,7 @@ import {
 } from './character-assets';
 import {
   FP_GRIP_KEYS,
+  FP_RIGHT_GRIP_KEYS,
   GRENADE_GRIP_KEYS,
   GRIP_KEYS,
   GRIP_WRAP,
@@ -119,6 +120,8 @@ interface HandMorphEntry {
   readonly iFpRail: number;
   readonly iFpAk: number;
   readonly iFpPistol: number;
+  readonly iFpTrigR: number;
+  readonly iFpPistR: number;
 }
 
 interface MountedSlot {
@@ -237,6 +240,8 @@ const qSockInv = new THREE.Quaternion();
 const qArmBaked = new THREE.Quaternion();
 const qForeBaked = new THREE.Quaternion();
 const qHandBaked = new THREE.Quaternion();
+const eSockRot = new THREE.Euler();
+const qSockRot = new THREE.Quaternion();
 
 export class FirstPersonArmsRig {
   /** Root container parented into either active weapon `Build.group` or `grenadeRoot`. */
@@ -268,9 +273,9 @@ export class FirstPersonArmsRig {
   private readonly upperActionsAk = new Map<string, THREE.AnimationAction>();
   private readonly magHandToSocket = new Map<WeaponId, THREE.Matrix4>();
   private readonly gripScratch: GripWeightTuple = [0, 0, 0, 0];
-  private readonly lastMorphs: [number, number, number, number, number, number, number, number, number] = [
-    0, 0, 0, 0, 0, 0, 0, 0, 0,
-  ];
+  private readonly lastMorphs: [
+    number, number, number, number, number, number, number, number, number, number, number,
+  ] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
 
   private activeAction: THREE.AnimationAction | null = null;
   private activeKey = '';
@@ -492,6 +497,8 @@ export class FirstPersonArmsRig {
       this.lastMorphs[6],
       this.lastMorphs[7],
       this.lastMorphs[8],
+      this.lastMorphs[9],
+      this.lastMorphs[10],
     );
   }
 
@@ -523,6 +530,8 @@ export class FirstPersonArmsRig {
       iFpRail: d[FP_GRIP_KEYS[0]] ?? -1,
       iFpAk: d[FP_GRIP_KEYS[1]] ?? -1,
       iFpPistol: d[FP_GRIP_KEYS[2]] ?? -1,
+      iFpTrigR: d[FP_RIGHT_GRIP_KEYS[0]] ?? -1,
+      iFpPistR: d[FP_RIGHT_GRIP_KEYS[1]] ?? -1,
     };
   }
 
@@ -624,6 +633,8 @@ export class FirstPersonArmsRig {
     wFpRail = 0,
     wFpAk = 0,
     wFpPistol = 0,
+    wFpTrigR = 0,
+    wFpPistR = 0,
   ): void {
     this.lastMorphs[0] = w0;
     this.lastMorphs[1] = w1;
@@ -634,6 +645,8 @@ export class FirstPersonArmsRig {
     this.lastMorphs[6] = wFpRail;
     this.lastMorphs[7] = wFpAk;
     this.lastMorphs[8] = wFpPistol;
+    this.lastMorphs[9] = wFpTrigR;
+    this.lastMorphs[10] = wFpPistR;
     for (let i = 0; i < this.handMorphEntries.length; i++) {
       const t = this.handMorphEntries[i];
       const inf = t.mesh.morphTargetInfluences;
@@ -647,6 +660,8 @@ export class FirstPersonArmsRig {
       if (t.iFpRail >= 0) inf[t.iFpRail] = wFpRail;
       if (t.iFpAk >= 0) inf[t.iFpAk] = wFpAk;
       if (t.iFpPistol >= 0) inf[t.iFpPistol] = wFpPistol;
+      if (t.iFpTrigR >= 0) inf[t.iFpTrigR] = wFpTrigR;
+      if (t.iFpPistR >= 0) inf[t.iFpPistR] = wFpPistR;
     }
   }
 
@@ -757,11 +772,22 @@ export class FirstPersonArmsRig {
     const baseWrap = GRIP_WRAP[profile] || 1;
     const fullSupportW = baseWrap > 1e-4 ? Math.min(1, this.gripScratch[1] / baseWrap) : 0;
     const m0 = this.handMorphEntries[0];
+    let wTrigLegacy = this.gripScratch[0];
+    let wFpTrigR = 0;
+    let wFpPistR = 0;
     let wLegacy = this.gripScratch[1];
     let wFpRail = 0;
     let wFpAk = 0;
     let wFpPistol = 0;
     if (m0) {
+      // Dedicated zero-noodle right trigger hand (safety-shelf thumb for rifles/SMGs, isosceles stacked thumb for pistols!)
+      if (cfg.isPistol && m0.iFpPistR >= 0) {
+        wTrigLegacy = 0;
+        wFpPistR = this.gripScratch[0];
+      } else if (!cfg.isPistol && m0.iFpTrigR >= 0) {
+        wTrigLegacy = 0;
+        wFpTrigR = this.gripScratch[0];
+      }
       if (cfg.fpGripStyle === 'pistol' && m0.iFpPistol >= 0) {
         wLegacy = 0;
         wFpPistol = fullSupportW;
@@ -774,7 +800,7 @@ export class FirstPersonArmsRig {
       }
     }
     this.setGripWeights(
-      this.gripScratch[0],
+      wTrigLegacy,
       wLegacy,
       this.gripScratch[2],
       this.gripScratch[3],
@@ -783,6 +809,8 @@ export class FirstPersonArmsRig {
       wFpRail,
       wFpAk,
       wFpPistol,
+      wFpTrigR,
+      wFpPistR,
     );
 
     this.rigRoot.matrix.identity();
@@ -795,6 +823,7 @@ export class FirstPersonArmsRig {
     let relX: number;
     let relY: number;
     let relZ: number;
+    let sockRot: readonly [number, number, number] | undefined;
     if (authoredRig) {
       const fit = SOCKET_WEAPON_FITS[weaponId];
       relScale = authoredRig.innerScale / fit.scale;
@@ -807,10 +836,24 @@ export class FirstPersonArmsRig {
       relX = pf.pos[0];
       relY = pf.pos[1];
       relZ = pf.pos[2];
+      sockRot = pf.rot;
     }
 
-    mSocketToVm.makeScale(relScale, relScale, relScale);
-    mSocketToVm.setPosition(relX, relY, relZ);
+    if (sockRot) {
+      // Smoothly yield pistol isosceles yaw during reload mag-swap (`u in [0.14, 0.84]`)
+      // in 1:1 lockstep with `FP_Reload_Pistol` so the right upper sleeve never crosses the camera!
+      const rotBlend = reloading
+        ? 1 - smoothstep(0.03, 0.14, morphU) * (1 - smoothstep(0.84, 0.96, morphU))
+        : 1;
+      eSockRot.set(sockRot[0] * rotBlend, sockRot[1] * rotBlend, sockRot[2] * rotBlend, 'YXZ');
+      qSockRot.setFromEuler(eSockRot);
+      vPos.set(relX * rotBlend, relY * rotBlend, relZ * rotBlend);
+      vScale.set(relScale, relScale, relScale);
+      mSocketToVm.compose(vPos, qSockRot, vScale);
+    } else {
+      mSocketToVm.makeScale(relScale, relScale, relScale);
+      mSocketToVm.setPosition(relX, relY, relZ);
+    }
 
     mSockInv.copy(this.weaponSocket.matrixWorld).invert();
     this.rigRoot.matrix.copy(mSocketToVm).multiply(mSockInv);
@@ -1088,9 +1131,9 @@ export class FirstPersonArmsRig {
     const lGuideRelax = guide * 0.34;
     const hasCustomMorphs = this.handMorphEntries.length > 0 && this.handMorphEntries[0].iGrenR >= 0;
     if (hasCustomMorphs) {
-      this.setGripWeights(0, lGuideRelax, 0, 0, rGren, lHook, 0, 0, 0);
+      this.setGripWeights(0, lGuideRelax, 0, 0, rGren, lHook, 0, 0, 0, 0, 0);
     } else {
-      this.setGripWeights(0, lGuideRelax, lHook * 0.75, rGren * 0.85, 0, 0, 0, 0, 0);
+      this.setGripWeights(0, lGuideRelax, lHook * 0.75, rGren * 0.85, 0, 0, 0, 0, 0, 0, 0);
     }
   }
 

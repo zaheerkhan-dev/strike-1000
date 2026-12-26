@@ -27,6 +27,8 @@ export interface SocketWeaponFit {
 export interface ProcSocketFit {
   readonly scale: number;
   readonly pos: Vec3Tuple;
+  /** Optional Euler [x, y, z] (rad) aligning WeaponSocket into weapon biomechanics (e.g. -28 deg isosceles pistol). */
+  readonly rot?: Vec3Tuple;
 }
 
 /**
@@ -243,7 +245,11 @@ export const WEAPON_3D_CONFIGS: Readonly<Record<WeaponId, Weapon3DConfig>> = {
       pos: [0, -0.033, -0.008],
       muzzleSocket: [0, 0.046, -0.215],
     },
-    procSocketFit: { scale: 1.0, pos: [0, 0, 0] },
+    procSocketFit: {
+      scale: 1.0,
+      pos: [-0.008, 0, -0.02],
+      rot: [0, (-28 * Math.PI) / 180, 0],
+    },
     recoil: {
       hipZVel: 2.25,
       hipZMax: 0.062,

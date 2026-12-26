@@ -26,7 +26,7 @@ import {
   type LoadedLoadoutBundle,
   type SlotAssetTemplate,
 } from './character-assets';
-import { FP_GRIP_KEYS, GRENADE_GRIP_KEYS, GRIP_KEYS } from './hand-grips';
+import { FP_GRIP_KEYS, FP_RIGHT_GRIP_KEYS, GRENADE_GRIP_KEYS, GRIP_KEYS } from './hand-grips';
 
 interface EquippedSlotRuntime {
   readonly def: OutfitItemDef;
@@ -55,6 +55,8 @@ interface GripMorphTarget {
   readonly iFpRail: number;
   readonly iFpAk: number;
   readonly iFpPistol: number;
+  readonly iFpTrigR: number;
+  readonly iFpPistR: number;
 }
 
 const SQRT2_MINUS_1 = Math.SQRT2 - 1;
@@ -395,8 +397,10 @@ export class ModularOperatorRig {
       const iFpRail = d[FP_GRIP_KEYS[0]] ?? -1;
       const iFpAk = d[FP_GRIP_KEYS[1]] ?? -1;
       const iFpPistol = d[FP_GRIP_KEYS[2]] ?? -1;
+      const iFpTrigR = d[FP_RIGHT_GRIP_KEYS[0]] ?? -1;
+      const iFpPistR = d[FP_RIGHT_GRIP_KEYS[1]] ?? -1;
       if (i0 === undefined || i1 === undefined || i2 === undefined || i3 === undefined) return;
-      this.gripTargets.push({ mesh: sm, i0, i1, i2, i3, iGrenR, iPinL, iFpRail, iFpAk, iFpPistol });
+      this.gripTargets.push({ mesh: sm, i0, i1, i2, i3, iGrenR, iPinL, iFpRail, iFpAk, iFpPistol, iFpTrigR, iFpPistR });
       // Sync newly attached gloves/hands immediately to current grip state
       sm.morphTargetInfluences[i0] = this.lastGripWeights[0];
       sm.morphTargetInfluences[i1] = this.lastGripWeights[1];
@@ -407,6 +411,8 @@ export class ModularOperatorRig {
       if (iFpRail >= 0) sm.morphTargetInfluences[iFpRail] = 0;
       if (iFpAk >= 0) sm.morphTargetInfluences[iFpAk] = 0;
       if (iFpPistol >= 0) sm.morphTargetInfluences[iFpPistol] = 0;
+      if (iFpTrigR >= 0) sm.morphTargetInfluences[iFpTrigR] = 0;
+      if (iFpPistR >= 0) sm.morphTargetInfluences[iFpPistR] = 0;
     });
   }
 
@@ -431,6 +437,8 @@ export class ModularOperatorRig {
       if (t.iFpRail >= 0) inf[t.iFpRail] = 0;
       if (t.iFpAk >= 0) inf[t.iFpAk] = 0;
       if (t.iFpPistol >= 0) inf[t.iFpPistol] = 0;
+      if (t.iFpTrigR >= 0) inf[t.iFpTrigR] = 0;
+      if (t.iFpPistR >= 0) inf[t.iFpPistR] = 0;
     }
   }
 

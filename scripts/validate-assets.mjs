@@ -36,6 +36,8 @@ const REQUIRED_HAND_MORPHS = [
   'L_FP_HandguardGrip',
   'L_FP_AkGrip',
   'L_FP_PistolGrip',
+  'R_FP_TriggerGrip',
+  'R_FP_PistolTriggerGrip',
 ];
 
 const REQUIRED_BASE_PARTS = [

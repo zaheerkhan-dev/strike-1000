@@ -13,8 +13,10 @@
  *   4: `R_GrenadeGrip`      — Right hand sculpted tactical palm-wrap around M67/M84/M18 & spoon
  *   5: `L_PinHookGrip`      — Left hand curled lower fingers + hooked index finger through PullPinRing
  *   6: `L_FP_HandguardGrip` — First-person CS2 0-gap wide-rail grip (M4A1 quad rail + AWP chassis)
- *   7: `L_FP_AkGrip`        — First-person CS2 0-gap slim-handguard grip (AK-47 wood + MP5 slim forearm)
- *   8: `L_FP_PistolGrip`    — First-person thumbs-forward two-handed pistol wrap (Desert Eagle & pistols)
+ *   7: `L_FP_AkGrip`           — First-person CS2 0-gap slim-handguard grip (AK-47 wood + MP5 slim forearm)
+ *   8: `L_FP_PistolGrip`       — First-person thumbs-forward two-handed pistol wrap (Desert Eagle & pistols)
+ *   9: `R_FP_TriggerGrip`      — First-person full-volume rifle/SMG/sniper right hand (safety-shelf thumb, 0 noodle!)
+ *  10: `R_FP_PistolTriggerGrip`— First-person isosceles deep-seated pistol right hand (0 canyon gap, 0 noodle!)
  */
 import type { WeaponId } from '../types';
 import {
@@ -38,6 +40,11 @@ export const FP_GRIP_KEYS = [
   'L_FP_HandguardGrip',
   'L_FP_AkGrip',
   'L_FP_PistolGrip',
+] as const;
+
+export const FP_RIGHT_GRIP_KEYS = [
+  'R_FP_TriggerGrip',
+  'R_FP_PistolTriggerGrip',
 ] as const;
 
 export const FP_HANDGUARD_GRIP_KEY = FP_GRIP_KEYS[0];
