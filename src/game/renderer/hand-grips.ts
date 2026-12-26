@@ -10,8 +10,9 @@
  *   1: `L_HandguardGrip` — Left hand quad-rail / wood handguard cradle
  *   2: `L_MagGrip`       — Left hand magazine wrap during reloads
  *   3: `R_FistGrip`      — Right hand closed fist (melee)
- *   4: `R_GrenadeGrip`   — Right hand sculpted tactical palm-wrap around M67/M84/M18 & spoon
- *   5: `L_PinHookGrip`   — Left hand curled lower fingers + hooked index finger through PullPinRing
+ *   4: `R_GrenadeGrip`      — Right hand sculpted tactical palm-wrap around M67/M84/M18 & spoon
+ *   5: `L_PinHookGrip`      — Left hand curled lower fingers + hooked index finger through PullPinRing
+ *   6: `L_FP_HandguardGrip` — First-person CS2 flat-forward left thumb hugging AK wood / M4 rail
  */
 import type { WeaponId } from '../types';
 import {
@@ -30,6 +31,8 @@ export const GRIP_KEYS = [
 ] as const;
 
 export const GRENADE_GRIP_KEYS = ['R_GrenadeGrip', 'L_PinHookGrip'] as const;
+
+export const FP_HANDGUARD_GRIP_KEY = 'L_FP_HandguardGrip' as const;
 
 export const GRIP_WRAP: Readonly<Record<GripProfileId, number>> = {
   m4: 1.0,
@@ -82,7 +85,7 @@ export function computeGripWeights(
     return out;
   }
   const wrap = GRIP_WRAP[profile] ?? 1;
-  if (clipName.startsWith('Reload')) {
+  if (clipName.startsWith('Reload') || clipName.startsWith('FP_Reload')) {
     const free = smoothRamp(u, 0.04, 0.12) * (1 - smoothRamp(u, 0.86, 0.955));
     out[0] = 1;
     out[1] = wrap * (1 - free);

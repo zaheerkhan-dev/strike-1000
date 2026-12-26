@@ -63,6 +63,13 @@ export interface Weapon3DConfig {
   readonly useAkArmOverride: boolean;
   /** First-person hip resting camera-space base position (metres). */
   readonly hipBasePos: Vec3Tuple;
+  /** First-person hip resting convergence rotation [pitch, yaw, roll] (rad), blended to 0 in ADS. */
+  readonly hipBaseRot: Vec3Tuple;
+  /** Exact ADS camera-space Z eye-relief target (metres), invariant to hipBasePos.z tuning. */
+  readonly adsTargetZ: {
+    readonly optic: number;
+    readonly iron: number;
+  };
   /** Narrowed viewmodel FOV while aiming down sights (degrees). */
   readonly adsFov: {
     readonly optic: number;
@@ -85,7 +92,7 @@ export interface Weapon3DConfig {
   readonly equipRoll: number;
 }
 
-export const VM_FOV_HIP = 58;
+export const VM_FOV_HIP = 63;
 
 export const WEAPON_3D_CONFIGS: Readonly<Record<WeaponId, Weapon3DConfig>> = {
   1: {
@@ -93,7 +100,9 @@ export const WEAPON_3D_CONFIGS: Readonly<Record<WeaponId, Weapon3DConfig>> = {
     gripProfile: 'ak',
     isPistol: false,
     useAkArmOverride: true,
-    hipBasePos: [0.2, -0.16, -0.56],
+    hipBasePos: [0.21, -0.168, -0.385],
+    hipBaseRot: [0.015, 0.082, -0.025],
+    adsTargetZ: { optic: -0.455, iron: -0.495 },
     adsFov: { optic: 44, iron: 46, proc: 48 },
     socketFit: {
       scale: 0.855,
@@ -133,7 +142,9 @@ export const WEAPON_3D_CONFIGS: Readonly<Record<WeaponId, Weapon3DConfig>> = {
     gripProfile: 'm4',
     isPistol: false,
     useAkArmOverride: false,
-    hipBasePos: [0.2, -0.16, -0.56],
+    hipBasePos: [0.21, -0.165, -0.38],
+    hipBaseRot: [0.015, 0.082, -0.025],
+    adsTargetZ: { optic: -0.455, iron: -0.495 },
     adsFov: { optic: 44, iron: 46, proc: 48 },
     socketFit: {
       scale: 0.85,
@@ -173,7 +184,9 @@ export const WEAPON_3D_CONFIGS: Readonly<Record<WeaponId, Weapon3DConfig>> = {
     gripProfile: 'm4',
     isPistol: false,
     useAkArmOverride: false,
-    hipBasePos: [0.185, -0.15, -0.5],
+    hipBasePos: [0.195, -0.155, -0.4],
+    hipBaseRot: [0.015, 0.068, -0.02],
+    adsTargetZ: { optic: -0.44, iron: -0.46 },
     adsFov: { optic: 46, iron: 47, proc: 48 },
     socketFit: {
       scale: 1.0,
@@ -207,7 +220,9 @@ export const WEAPON_3D_CONFIGS: Readonly<Record<WeaponId, Weapon3DConfig>> = {
     gripProfile: 'side',
     isPistol: true,
     useAkArmOverride: false,
-    hipBasePos: [0.16, -0.135, -0.42],
+    hipBasePos: [0.175, -0.14, -0.43],
+    hipBaseRot: [0.012, 0.055, -0.015],
+    adsTargetZ: { optic: -0.38, iron: -0.38 },
     adsFov: { optic: 48, iron: 48, proc: 48 },
     socketFit: {
       scale: 1.0,
@@ -241,7 +256,9 @@ export const WEAPON_3D_CONFIGS: Readonly<Record<WeaponId, Weapon3DConfig>> = {
     gripProfile: 'm4',
     isPistol: false,
     useAkArmOverride: false,
-    hipBasePos: [0.21, -0.165, -0.64],
+    hipBasePos: [0.22, -0.17, -0.48],
+    hipBaseRot: [0.016, 0.065, -0.02],
+    adsTargetZ: { optic: -0.52, iron: -0.54 },
     adsFov: { optic: 44, iron: 46, proc: 48 },
     socketFit: {
       scale: 1.0,

@@ -26,7 +26,7 @@ import {
   type LoadedLoadoutBundle,
   type SlotAssetTemplate,
 } from './character-assets';
-import { GRENADE_GRIP_KEYS, GRIP_KEYS } from './hand-grips';
+import { FP_HANDGUARD_GRIP_KEY, GRENADE_GRIP_KEYS, GRIP_KEYS } from './hand-grips';
 
 interface EquippedSlotRuntime {
   readonly def: OutfitItemDef;
@@ -52,6 +52,7 @@ interface GripMorphTarget {
   readonly i3: number;
   readonly iGrenR: number;
   readonly iPinL: number;
+  readonly iFpHandL: number;
 }
 
 const SQRT2_MINUS_1 = Math.SQRT2 - 1;
@@ -389,8 +390,9 @@ export class ModularOperatorRig {
       const i3 = d[GRIP_KEYS[3]];
       const iGrenR = d[GRENADE_GRIP_KEYS[0]] ?? -1;
       const iPinL = d[GRENADE_GRIP_KEYS[1]] ?? -1;
+      const iFpHandL = d[FP_HANDGUARD_GRIP_KEY] ?? -1;
       if (i0 === undefined || i1 === undefined || i2 === undefined || i3 === undefined) return;
-      this.gripTargets.push({ mesh: sm, i0, i1, i2, i3, iGrenR, iPinL });
+      this.gripTargets.push({ mesh: sm, i0, i1, i2, i3, iGrenR, iPinL, iFpHandL });
       // Sync newly attached gloves/hands immediately to current grip state
       sm.morphTargetInfluences[i0] = this.lastGripWeights[0];
       sm.morphTargetInfluences[i1] = this.lastGripWeights[1];
@@ -398,6 +400,7 @@ export class ModularOperatorRig {
       sm.morphTargetInfluences[i3] = this.lastGripWeights[3];
       if (iGrenR >= 0) sm.morphTargetInfluences[iGrenR] = this.lastGripWeights[4];
       if (iPinL >= 0) sm.morphTargetInfluences[iPinL] = this.lastGripWeights[5];
+      if (iFpHandL >= 0) sm.morphTargetInfluences[iFpHandL] = 0;
     });
   }
 
@@ -419,6 +422,7 @@ export class ModularOperatorRig {
       inf[t.i3] = w3;
       if (t.iGrenR >= 0) inf[t.iGrenR] = wGrenR;
       if (t.iPinL >= 0) inf[t.iPinL] = wPinL;
+      if (t.iFpHandL >= 0) inf[t.iFpHandL] = 0;
     }
   }
 

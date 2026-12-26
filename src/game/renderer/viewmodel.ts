@@ -587,7 +587,7 @@ export class ViewModel {
   }
 
   private styleGrenadeRig(parts: GrenadeParts, kind: GrenadeKind): void {
-    const sc = kind === 'he' ? 1.02 : kind === 'flash' ? 1.15 : 0.98;
+    const sc = kind === 'he' ? 1.04 : kind === 'flash' ? 1.15 : 0.98;
     parts.root.scale.setScalar(sc);
     parts.root.position.set(0, kind === 'he' ? 0.012 : 0.0, 0);
     parts.root.rotation.set(0.1, 0.34, -0.12);
@@ -905,7 +905,8 @@ export class ViewModel {
       activeSight = rig.opticVisible ? rig.opticSightLocal : rig.ironSightLocal;
       targetAdsX = -(b.base.x + activeSight.x) * this.adsBlend;
       targetAdsY = -(b.base.y + activeSight.y) * this.adsBlend;
-      targetAdsZ = (rig.opticVisible ? 0.095 : 0.055) * this.adsBlend;
+      const goalZ = rig.opticVisible ? cfg.adsTargetZ.optic : cfg.adsTargetZ.iron;
+      targetAdsZ = (goalZ - b.base.z) * this.adsBlend;
     }
     const adsOffEase = dt > 0 ? 1 - Math.exp(-26 * dt) : 0;
     this.vmAdsOff.x += (targetAdsX - this.vmAdsOff.x) * adsOffEase;
@@ -924,11 +925,13 @@ export class ViewModel {
       b.base.y + adsY + bobY + sp.pos[1] * sb + (this.swayY + this.swayAccY) * adsTransDamp - drawDrop - reloadDrop + seatKickY - crouchDrop - dipAmt,
       b.base.z + adsZ + sp.pos[2] * sb + this.recoil.z,
     );
+    const invAds = 1 - this.adsBlend;
     const swayRoll = Math.max(-0.025, Math.min(0.025, -(this.swayX + this.swayAccX) * 1.4)) * this.adsBlend;
-    const crouchRoll = this.crouchBlend * cfg.crouchCantRoll * (1 - this.adsBlend);
-    const rx = this.recoil.pitch + reloadPitch + drawPitch + sp.rot[0] * sb - dipAmt * 0.45;
-    const ry = this.recoil.yaw + sp.rot[1] * sb + (this.swayX + this.swayAccX) * 0.55 * adsRotDamp;
-    const rz = reloadRoll + drawRoll + crouchRoll + sp.rot[2] * sb + this.recoil.roll + swayRoll;
+    const crouchRoll = this.crouchBlend * cfg.crouchCantRoll * invAds;
+    const hr = cfg.hipBaseRot;
+    const rx = hr[0] * invAds + this.recoil.pitch + reloadPitch + drawPitch + sp.rot[0] * sb - dipAmt * 0.45;
+    const ry = hr[1] * invAds + this.recoil.yaw + sp.rot[1] * sb + (this.swayX + this.swayAccX) * 0.55 * adsRotDamp;
+    const rz = hr[2] * invAds + reloadRoll + drawRoll + crouchRoll + sp.rot[2] * sb + this.recoil.roll + swayRoll;
 
     /* Sight-anchored recoil pivot in ADS */
     this.vmEuler.set(rx, ry, rz);
@@ -939,7 +942,6 @@ export class ViewModel {
       this.vmPos.add(this.vmRecoilPivot).sub(this.vmTmp);
     }
 
-    const invAds = 1 - this.adsBlend;
     const wallPitch = this.wallTuck * invAds * invAds;
     this.vmPos.z += Math.min(0.045, this.wallTuck * 0.08) * this.adsBlend;
     this.vmAnchor.copy(b.pivot).applyQuaternion(this.vmQuat).add(this.vmPos);

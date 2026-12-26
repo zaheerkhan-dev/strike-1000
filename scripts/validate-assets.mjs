@@ -33,6 +33,7 @@ const REQUIRED_HAND_MORPHS = [
   'R_FistGrip',
   'R_GrenadeGrip',
   'L_PinHookGrip',
+  'L_FP_HandguardGrip',
 ];
 
 const REQUIRED_BASE_PARTS = [
@@ -72,6 +73,14 @@ const REQUIRED_GRENADE_CLIPS = [
   'Grenade_PullPin',
   'Grenade_Throw_Over',
   'Grenade_Throw_Under',
+];
+
+const REQUIRED_FP_CLIPS = [
+  'FP_Idle_Rifle',
+  'FP_Reload_Rifle',
+  'FP_Fire_Recoil',
+  'FP_Idle_Pistol',
+  'FP_Reload_Pistol',
 ];
 
 const errors = [];
@@ -293,7 +302,7 @@ function checkCharacterAssets() {
     }
   }
 
-  console.log(`[Character Rig] BaseOperator 19 bones + 6 morphs OK | ${slotCount} modular outfit slots IBM-verified (<=0.001 m)`);
+  console.log(`[Character Rig] BaseOperator 19 bones + ${REQUIRED_HAND_MORPHS.length} morphs OK | ${slotCount} modular outfit slots IBM-verified (<=0.001 m)`);
 }
 
 /* =========================================================================
@@ -318,9 +327,21 @@ function checkAnimations() {
       fail(`operator-animations.glb missing baked grenade clip "${req}"`);
     }
   }
+  for (const req of REQUIRED_FP_CLIPS) {
+    if (!clipNames.has(req)) {
+      fail(`operator-animations.glb missing dedicated CS2 FP clip "${req}"`);
+    }
+  }
   const akSupport = glb.json.scenes?.[0]?.extras?.akSupport;
-  if (!akSupport || !akSupport.Idle_Rifle || !akSupport.Reload_Rifle) {
-    fail('operator-animations.glb missing scene.extras.akSupport AK arm overrides');
+  if (
+    !akSupport ||
+    !akSupport.Idle_Rifle ||
+    !akSupport.Reload_Rifle ||
+    !akSupport.FP_Idle_Rifle ||
+    !akSupport.FP_Reload_Rifle ||
+    !akSupport.FP_Fire_Recoil
+  ) {
+    fail('operator-animations.glb missing scene.extras.akSupport AK arm overrides (3P or FP)');
   }
   console.log(`[Animation Pack] ${clipNames.size} clips + WeaponSocket + akSupport verified`);
 }
