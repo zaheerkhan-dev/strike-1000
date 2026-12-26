@@ -13,6 +13,8 @@ import type { WeaponId } from '../types';
 
 export type Vec3Tuple = readonly [number, number, number];
 export type GripProfileId = 'm4' | 'ak' | 'side' | 'none';
+/** Dedicated 1st-person left-hand morph style covering every firearm class permanently. */
+export type FpGripStyle = 'rail' | 'slim' | 'pistol';
 
 /** Exact 3rd-person WeaponSocket mount & barrel muzzle offset (metres). */
 export interface SocketWeaponFit {
@@ -57,6 +59,10 @@ export interface SprintPoseSpec {
 export interface Weapon3DConfig {
   readonly id: WeaponId;
   readonly gripProfile: GripProfileId;
+  /** First-person 0-gap left-hand morph style (`rail`=M4/AWP, `slim`=AK/MP5, `pistol`=Deagle). */
+  readonly fpGripStyle: FpGripStyle;
+  /** Dedicated CS2 first-person idle clip (`FP_Idle_Rifle`, `FP_Idle_SMG`, `FP_Idle_Pistol`). */
+  readonly fpIdleClip: 'FP_Idle_Rifle' | 'FP_Idle_SMG' | 'FP_Idle_Pistol';
   /** True when weapon uses pistol upper-body clips (`Idle_Pistol` / `Reload_Pistol`). */
   readonly isPistol: boolean;
   /** True when weapon activates the AK-47 handguard arm override tracks. */
@@ -98,6 +104,8 @@ export const WEAPON_3D_CONFIGS: Readonly<Record<WeaponId, Weapon3DConfig>> = {
   1: {
     id: 1,
     gripProfile: 'ak',
+    fpGripStyle: 'slim',
+    fpIdleClip: 'FP_Idle_Rifle',
     isPistol: false,
     useAkArmOverride: true,
     hipBasePos: [0.21, -0.168, -0.385],
@@ -140,6 +148,8 @@ export const WEAPON_3D_CONFIGS: Readonly<Record<WeaponId, Weapon3DConfig>> = {
   2: {
     id: 2,
     gripProfile: 'm4',
+    fpGripStyle: 'rail',
+    fpIdleClip: 'FP_Idle_Rifle',
     isPistol: false,
     useAkArmOverride: false,
     hipBasePos: [0.21, -0.165, -0.38],
@@ -182,18 +192,20 @@ export const WEAPON_3D_CONFIGS: Readonly<Record<WeaponId, Weapon3DConfig>> = {
   3: {
     id: 3,
     gripProfile: 'm4',
+    fpGripStyle: 'slim',
+    fpIdleClip: 'FP_Idle_SMG',
     isPistol: false,
     useAkArmOverride: false,
-    hipBasePos: [0.195, -0.155, -0.4],
-    hipBaseRot: [0.015, 0.068, -0.02],
-    adsTargetZ: { optic: -0.44, iron: -0.46 },
+    hipBasePos: [0.19, -0.162, -0.36],
+    hipBaseRot: [0.014, 0.072, -0.022],
+    adsTargetZ: { optic: -0.36, iron: -0.38 },
     adsFov: { optic: 46, iron: 47, proc: 48 },
     socketFit: {
       scale: 1.0,
       pos: [0, -0.018, 0.004],
-      muzzleSocket: [0, 0.058, -0.436],
+      muzzleSocket: [0, 0.052, -0.4],
     },
-    procSocketFit: { scale: 1.12, pos: [0, -0.068, 0.088] },
+    procSocketFit: { scale: 1.0, pos: [0, 0, 0] },
     recoil: {
       hipZVel: 0.98,
       hipZMax: 0.032,
@@ -218,18 +230,20 @@ export const WEAPON_3D_CONFIGS: Readonly<Record<WeaponId, Weapon3DConfig>> = {
   4: {
     id: 4,
     gripProfile: 'side',
+    fpGripStyle: 'pistol',
+    fpIdleClip: 'FP_Idle_Pistol',
     isPistol: true,
     useAkArmOverride: false,
-    hipBasePos: [0.175, -0.14, -0.43],
+    hipBasePos: [0.148, -0.118, -0.37],
     hipBaseRot: [0.012, 0.055, -0.015],
     adsTargetZ: { optic: -0.38, iron: -0.38 },
     adsFov: { optic: 48, iron: 48, proc: 48 },
     socketFit: {
       scale: 1.0,
       pos: [0, -0.033, -0.008],
-      muzzleSocket: [0, 0.029, -0.208],
+      muzzleSocket: [0, 0.046, -0.215],
     },
-    procSocketFit: { scale: 1.06, pos: [0.028, -0.066, 0.064] },
+    procSocketFit: { scale: 1.0, pos: [0, 0, 0] },
     recoil: {
       hipZVel: 2.25,
       hipZMax: 0.062,
@@ -254,18 +268,20 @@ export const WEAPON_3D_CONFIGS: Readonly<Record<WeaponId, Weapon3DConfig>> = {
   5: {
     id: 5,
     gripProfile: 'm4',
+    fpGripStyle: 'rail',
+    fpIdleClip: 'FP_Idle_Rifle',
     isPistol: false,
     useAkArmOverride: false,
-    hipBasePos: [0.22, -0.17, -0.48],
-    hipBaseRot: [0.016, 0.065, -0.02],
-    adsTargetZ: { optic: -0.52, iron: -0.54 },
+    hipBasePos: [0.215, -0.185, -0.42],
+    hipBaseRot: [0.015, 0.075, -0.022],
+    adsTargetZ: { optic: -0.46, iron: -0.48 },
     adsFov: { optic: 44, iron: 46, proc: 48 },
     socketFit: {
       scale: 1.0,
       pos: [0, -0.022, 0.0],
-      muzzleSocket: [0, 0.068, -0.85],
+      muzzleSocket: [0, 0.088, -0.84],
     },
-    procSocketFit: { scale: 1.16, pos: [0, -0.066, 0.118] },
+    procSocketFit: { scale: 1.0, pos: [0, 0, 0] },
     recoil: {
       hipZVel: 2.85,
       hipZMax: 0.078,

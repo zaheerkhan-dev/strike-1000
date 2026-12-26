@@ -12,7 +12,9 @@
  *   3: `R_FistGrip`      — Right hand closed fist (melee)
  *   4: `R_GrenadeGrip`      — Right hand sculpted tactical palm-wrap around M67/M84/M18 & spoon
  *   5: `L_PinHookGrip`      — Left hand curled lower fingers + hooked index finger through PullPinRing
- *   6: `L_FP_HandguardGrip` — First-person CS2 flat-forward left thumb hugging AK wood / M4 rail
+ *   6: `L_FP_HandguardGrip` — First-person CS2 0-gap wide-rail grip (M4A1 quad rail + AWP chassis)
+ *   7: `L_FP_AkGrip`        — First-person CS2 0-gap slim-handguard grip (AK-47 wood + MP5 slim forearm)
+ *   8: `L_FP_PistolGrip`    — First-person thumbs-forward two-handed pistol wrap (Desert Eagle & pistols)
  */
 import type { WeaponId } from '../types';
 import {
@@ -32,7 +34,13 @@ export const GRIP_KEYS = [
 
 export const GRENADE_GRIP_KEYS = ['R_GrenadeGrip', 'L_PinHookGrip'] as const;
 
-export const FP_HANDGUARD_GRIP_KEY = 'L_FP_HandguardGrip' as const;
+export const FP_GRIP_KEYS = [
+  'L_FP_HandguardGrip',
+  'L_FP_AkGrip',
+  'L_FP_PistolGrip',
+] as const;
+
+export const FP_HANDGUARD_GRIP_KEY = FP_GRIP_KEYS[0];
 
 export const GRIP_WRAP: Readonly<Record<GripProfileId, number>> = {
   m4: 1.0,

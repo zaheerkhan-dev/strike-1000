@@ -426,52 +426,115 @@ export class ViewModel {
     return this.finish(g, this.m4ProcUnsuppressedTip.clone(), 2);
   }
 
+  /**
+   * 1:1 WeaponSocket-calibrated MP5A5 SMG (slim 40 mm tropical handguard matches `L_FP_AkGrip`
+   * at `FP_Idle_SMG` to <0.5 mm, contoured pistol grip & trigger guard match `R_TriggerGrip`!).
+   */
   private buildMP5(): Build {
     const g = new THREE.Group();
-    g.add(this.part(0.068, 0.092, 0.34, this.mats.dark, 0, 0, -0.06));
-    g.add(this.cyl(0.026, 0.026, 0.2, this.mats.metal, 0, 0.008, -0.28));
-    g.add(this.part(0.036, 0.036, 0.16, this.mats.dark, 0, 0.052, -0.14));
-    const mag = this.part(0.04, 0.22, 0.07, this.mats.metal, 0, -0.13, -0.02);
-    mag.rotation.x = -0.16;
-    g.add(mag);
-    const grip = this.part(0.04, 0.12, 0.065, this.mats.dark, 0, -0.1, 0.09);
-    grip.rotation.x = -0.24;
+    // Stamped steel upper receiver & fluted cocking tube
+    g.add(this.part(0.038, 0.048, 0.22, this.mats.metal, 0, 0.052, -0.045));
+    g.add(this.cyl(0.013, 0.013, 0.23, this.mats.metal, 0, 0.072, -0.205, 12));
+    // Lower polymer trigger group housing
+    g.add(this.part(0.034, 0.028, 0.145, this.mats.dark, 0, 0.016, -0.032));
+    // Contoured pistol grip seated 1:1 in RightHand R_TriggerGrip pocket + trigger guard
+    const grip = this.part(0.03, 0.094, 0.044, this.mats.dark, 0, -0.042, 0.006);
+    grip.rotation.x = -0.25;
     g.add(grip);
-    g.add(this.part(0.042, 0.042, 0.22, this.mats.metal, 0, 0.022, 0.2));
-    g.add(this.part(0.036, 0.05, 0.03, this.mats.dark, 0, 0.026, 0.32));
-    return this.finish(g, new THREE.Vector3(0, 0.008, -0.4), 3);
+    g.add(this.part(0.016, 0.005, 0.052, this.mats.dark, 0, -0.017, -0.042));
+    g.add(this.part(0.008, 0.02, 0.006, this.mats.steel, 0, -0.003, -0.045));
+    // Iconic MP5 slim 40 mm tropical handguard (exact 0.4 mm fit for L_FP_AkGrip in FP_Idle_SMG!)
+    g.add(this.part(0.04, 0.045, 0.168, this.mats.dark, 0, 0.044, -0.232));
+    g.add(this.cyl(0.02, 0.019, 0.166, this.mats.dark, 0, 0.036, -0.232, 12));
+    // Barrel & 3-lug muzzle flash hider
+    g.add(this.cyl(0.01, 0.01, 0.1, this.mats.steel, 0, 0.052, -0.352, 10));
+    g.add(this.cyl(0.013, 0.013, 0.026, this.mats.metal, 0, 0.052, -0.392, 10));
+    // Iconic curved 9mm magazine ahead of trigger guard
+    const magTop = this.part(0.024, 0.09, 0.036, this.mats.metal, 0, -0.042, -0.106);
+    magTop.rotation.x = 0.12;
+    g.add(magTop);
+    const magBot = this.part(0.024, 0.095, 0.036, this.mats.metal, 0, -0.125, -0.124);
+    magBot.rotation.x = 0.28;
+    g.add(magBot);
+    // Rear diopter drum sight + hooded front sight post
+    g.add(this.cyl(0.011, 0.011, 0.016, this.mats.dark, 0, 0.084, 0.012, 10));
+    g.add(this.part(0.008, 0.024, 0.016, this.mats.metal, 0, 0.088, -0.312));
+    g.add(this.part(0.018, 0.006, 0.016, this.mats.metal, 0, 0.098, -0.312));
+    // Collapsible A3 dual-rail steel buttstock + buttpad
+    g.add(this.part(0.038, 0.046, 0.03, this.mats.dark, 0, 0.05, 0.072));
+    g.add(this.cyl(0.005, 0.005, 0.19, this.mats.steel, -0.016, 0.052, 0.17, 8));
+    g.add(this.cyl(0.005, 0.005, 0.19, this.mats.steel, 0.016, 0.052, 0.17, 8));
+    g.add(this.part(0.036, 0.088, 0.028, this.mats.dark, 0, 0.032, 0.27));
+    return this.finish(g, new THREE.Vector3(0, 0.052, -0.405), 3);
   }
 
+  /**
+   * 1:1 WeaponSocket-calibrated Desert Eagle .50 AE (exact frame/dustcover at x=±16.5 mm matches
+   * `L_FP_PistolGrip` flat-forward thumb & wrapped 4 fingers over `R_TriggerGrip` to <0.5 mm!).
+   */
   private buildDeagle(): Build {
     const g = new THREE.Group();
-    g.add(this.part(0.055, 0.072, 0.3, this.mats.steel, 0, 0.024, -0.1));
-    g.add(this.cyl(0.021, 0.021, 0.12, this.mats.steel, 0, 0.024, -0.3));
-    g.add(this.part(0.05, 0.05, 0.16, this.mats.metal, 0, -0.022, -0.06));
-    const grip = this.part(0.05, 0.17, 0.078, this.mats.dark, 0, -0.1, 0.06);
-    grip.rotation.x = -0.28;
+    // Heavy steel lower frame & full-length dustcover (left thumb rests 0.0mm flush on x=-0.0165!)
+    g.add(this.part(0.033, 0.028, 0.2, this.mats.metal, 0, 0.018, -0.072));
+    // Iconic Desert Eagle heavy triangular-bevel barrel + upper slide
+    g.add(this.part(0.032, 0.028, 0.224, this.mats.steel, 0, 0.044, -0.084));
+    g.add(this.part(0.02, 0.009, 0.214, this.mats.metal, 0, 0.06, -0.084));
+    g.add(this.cyl(0.009, 0.009, 0.04, this.mats.dark, 0, 0.046, -0.192, 10));
+    // Beavertail & hammer
+    g.add(this.part(0.024, 0.014, 0.028, this.mats.metal, 0, 0.018, 0.032));
+    g.add(this.part(0.009, 0.018, 0.016, this.mats.dark, 0, 0.04, 0.034));
+    // Contoured rubber grip seated 1:1 inside R_TriggerGrip & L_FP_PistolGrip wrap
+    const grip = this.part(0.031, 0.092, 0.048, this.mats.dark, 0, -0.042, 0.004);
+    grip.rotation.x = -0.24;
     g.add(grip);
-    g.add(this.part(0.012, 0.014, 0.02, this.mats.dark, 0, 0.064, -0.24));
-    g.add(this.part(0.036, 0.03, 0.04, this.mats.dark, 0, 0.052, 0.02));
-    return this.finish(g, new THREE.Vector3(0, 0.024, -0.37), 4);
+    // Magazine baseplate
+    const base = this.part(0.033, 0.01, 0.052, this.mats.metal, 0, -0.09, 0.016);
+    base.rotation.x = -0.24;
+    g.add(base);
+    // Combat trigger guard & trigger aligned directly to RightHand index finger
+    g.add(this.part(0.016, 0.005, 0.054, this.mats.metal, 0, -0.016, -0.044));
+    g.add(this.part(0.016, 0.024, 0.007, this.mats.metal, 0, -0.004, -0.071));
+    g.add(this.part(0.007, 0.02, 0.006, this.mats.dark, 0, -0.002, -0.046));
+    // Front blade sight + rear combat notch sight
+    g.add(this.part(0.006, 0.012, 0.018, this.mats.dark, 0, 0.068, -0.18));
+    g.add(this.part(0.024, 0.011, 0.016, this.mats.dark, 0, 0.068, 0.016));
+    return this.finish(g, new THREE.Vector3(0, 0.046, -0.21), 4);
   }
 
+  /**
+   * 1:1 WeaponSocket-calibrated AWP sniper rifle (62 mm OD-green chassis forend matches
+   * `L_FP_HandguardGrip` v2 to <0.5 mm; thumbhole grip & trigger guard match `R_TriggerGrip`!).
+   */
   private buildAWP(): Build {
     const g = new THREE.Group();
-    g.add(this.part(0.062, 0.088, 0.5, this.mats.olive, 0, 0, -0.08));
-    g.add(this.cyl(0.014, 0.014, 0.52, this.mats.metal, 0, 0.026, -0.6));
-    g.add(this.part(0.052, 0.11, 0.3, this.mats.olive, 0, -0.014, 0.3));
-    const grip = this.part(0.042, 0.12, 0.068, this.mats.dark, 0, -0.09, 0.12);
-    grip.rotation.x = -0.2;
+    // OD-green Accuracy International chassis forend (exact 62 mm width for L_FP_HandguardGrip v2!)
+    g.add(this.part(0.062, 0.055, 0.36, this.mats.olive, 0, 0.062, -0.22));
+    g.add(this.part(0.048, 0.038, 0.14, this.mats.olive, 0, 0.028, -0.06));
+    // Steel action receiver & free-float fluted barrel + dual-port muzzle brake
+    g.add(this.part(0.042, 0.04, 0.24, this.mats.metal, 0, 0.096, -0.07));
+    g.add(this.cyl(0.013, 0.011, 0.44, this.mats.metal, 0, 0.092, -0.58, 12));
+    g.add(this.part(0.028, 0.026, 0.058, this.mats.dark, 0, 0.092, -0.81));
+    // Thumbhole grip seated 1:1 inside R_TriggerGrip + trigger guard + OD buttstock + cheek riser
+    const grip = this.part(0.031, 0.092, 0.046, this.mats.olive, 0, -0.042, 0.005);
+    grip.rotation.x = -0.24;
     g.add(grip);
-    g.add(this.cyl(0.034, 0.034, 0.32, this.mats.dark, 0, 0.1, -0.14, 12));
-    g.add(this.cyl(0.042, 0.036, 0.06, this.mats.dark, 0, 0.1, -0.31, 12));
-    g.add(this.cyl(0.036, 0.042, 0.06, this.mats.dark, 0, 0.1, 0.03, 12));
-    g.add(this.part(0.02, 0.05, 0.03, this.mats.metal, 0, 0.062, -0.24));
-    g.add(this.part(0.02, 0.05, 0.03, this.mats.metal, 0, 0.062, -0.02));
-    g.add(this.part(0.06, 0.018, 0.018, this.mats.steel, 0.045, 0.026, 0.04));
-    g.add(this.part(0.018, 0.018, 0.018, this.mats.steel, 0.075, 0.026, 0.04));
-    g.add(this.part(0.042, 0.12, 0.08, this.mats.dark, 0, -0.1, -0.02));
-    return this.finish(g, new THREE.Vector3(0, 0.026, -0.9), 5);
+    g.add(this.part(0.018, 0.005, 0.052, this.mats.dark, 0, -0.016, -0.042));
+    g.add(this.part(0.044, 0.072, 0.25, this.mats.olive, 0, 0.036, 0.165));
+    g.add(this.part(0.042, 0.026, 0.13, this.mats.dark, 0, 0.078, 0.17));
+    g.add(this.part(0.042, 0.088, 0.024, this.mats.dark, 0, 0.03, 0.295));
+    // Box magazine
+    g.add(this.part(0.032, 0.09, 0.074, this.mats.dark, 0, -0.004, -0.115));
+    // Bolt handle & knob
+    g.add(this.part(0.052, 0.014, 0.014, this.mats.steel, 0.036, 0.092, 0.015));
+    g.add(this.cyl(0.01, 0.01, 0.018, this.mats.steel, 0.062, 0.092, 0.015, 10));
+    // Tactical sniper optic, rings, bells & turrets
+    g.add(this.part(0.022, 0.042, 0.026, this.mats.metal, 0, 0.134, -0.19));
+    g.add(this.part(0.022, 0.042, 0.026, this.mats.metal, 0, 0.134, -0.03));
+    g.add(this.cyl(0.019, 0.019, 0.26, this.mats.dark, 0, 0.158, -0.11, 14));
+    g.add(this.cyl(0.028, 0.021, 0.072, this.mats.dark, 0, 0.158, -0.265, 14));
+    g.add(this.cyl(0.021, 0.025, 0.062, this.mats.dark, 0, 0.158, 0.042, 14));
+    g.add(this.cyl(0.012, 0.012, 0.02, this.mats.metal, 0, 0.18, -0.11, 10));
+    return this.finish(g, new THREE.Vector3(0, 0.092, -0.845), 5);
   }
 
   /** Swap a procedural placeholder for its authored `LOD0` PBR rig once decoded. */

@@ -34,6 +34,8 @@ const REQUIRED_HAND_MORPHS = [
   'R_GrenadeGrip',
   'L_PinHookGrip',
   'L_FP_HandguardGrip',
+  'L_FP_AkGrip',
+  'L_FP_PistolGrip',
 ];
 
 const REQUIRED_BASE_PARTS = [
@@ -79,6 +81,7 @@ const REQUIRED_FP_CLIPS = [
   'FP_Idle_Rifle',
   'FP_Reload_Rifle',
   'FP_Fire_Recoil',
+  'FP_Idle_SMG',
   'FP_Idle_Pistol',
   'FP_Reload_Pistol',
 ];

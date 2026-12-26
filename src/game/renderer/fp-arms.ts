@@ -30,9 +30,10 @@ import {
   type SlotAssetTemplate,
 } from './character-assets';
 import {
-  FP_HANDGUARD_GRIP_KEY,
+  FP_GRIP_KEYS,
   GRENADE_GRIP_KEYS,
   GRIP_KEYS,
+  GRIP_WRAP,
   RELOAD_MAG_HAND_TO_SOCKET,
   SOCKET_WEAPON_FITS,
   computeGripWeights,
@@ -115,7 +116,9 @@ interface HandMorphEntry {
   readonly i3: number;
   readonly iGrenR: number;
   readonly iPinL: number;
-  readonly iFpHandL: number;
+  readonly iFpRail: number;
+  readonly iFpAk: number;
+  readonly iFpPistol: number;
 }
 
 interface MountedSlot {
@@ -265,7 +268,9 @@ export class FirstPersonArmsRig {
   private readonly upperActionsAk = new Map<string, THREE.AnimationAction>();
   private readonly magHandToSocket = new Map<WeaponId, THREE.Matrix4>();
   private readonly gripScratch: GripWeightTuple = [0, 0, 0, 0];
-  private readonly lastMorphs: [number, number, number, number, number, number, number] = [0, 0, 0, 0, 0, 0, 0];
+  private readonly lastMorphs: [number, number, number, number, number, number, number, number, number] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0,
+  ];
 
   private activeAction: THREE.AnimationAction | null = null;
   private activeKey = '';
@@ -485,6 +490,8 @@ export class FirstPersonArmsRig {
       this.lastMorphs[4],
       this.lastMorphs[5],
       this.lastMorphs[6],
+      this.lastMorphs[7],
+      this.lastMorphs[8],
     );
   }
 
@@ -513,7 +520,9 @@ export class FirstPersonArmsRig {
       i3,
       iGrenR: d[GRENADE_GRIP_KEYS[0]] ?? -1,
       iPinL: d[GRENADE_GRIP_KEYS[1]] ?? -1,
-      iFpHandL: d[FP_HANDGUARD_GRIP_KEY] ?? -1,
+      iFpRail: d[FP_GRIP_KEYS[0]] ?? -1,
+      iFpAk: d[FP_GRIP_KEYS[1]] ?? -1,
+      iFpPistol: d[FP_GRIP_KEYS[2]] ?? -1,
     };
   }
 
@@ -612,7 +621,9 @@ export class FirstPersonArmsRig {
     w3: number,
     wGrenR = 0,
     wPinL = 0,
-    wFpHandL = 0,
+    wFpRail = 0,
+    wFpAk = 0,
+    wFpPistol = 0,
   ): void {
     this.lastMorphs[0] = w0;
     this.lastMorphs[1] = w1;
@@ -620,7 +631,9 @@ export class FirstPersonArmsRig {
     this.lastMorphs[3] = w3;
     this.lastMorphs[4] = wGrenR;
     this.lastMorphs[5] = wPinL;
-    this.lastMorphs[6] = wFpHandL;
+    this.lastMorphs[6] = wFpRail;
+    this.lastMorphs[7] = wFpAk;
+    this.lastMorphs[8] = wFpPistol;
     for (let i = 0; i < this.handMorphEntries.length; i++) {
       const t = this.handMorphEntries[i];
       const inf = t.mesh.morphTargetInfluences;
@@ -631,7 +644,9 @@ export class FirstPersonArmsRig {
       inf[t.i3] = w3;
       if (t.iGrenR >= 0) inf[t.iGrenR] = wGrenR;
       if (t.iPinL >= 0) inf[t.iPinL] = wPinL;
-      if (t.iFpHandL >= 0) inf[t.iFpHandL] = wFpHandL;
+      if (t.iFpRail >= 0) inf[t.iFpRail] = wFpRail;
+      if (t.iFpAk >= 0) inf[t.iFpAk] = wFpAk;
+      if (t.iFpPistol >= 0) inf[t.iFpPistol] = wFpPistol;
     }
   }
 
@@ -709,15 +724,19 @@ export class FirstPersonArmsRig {
 
     const cfg = WEAPON_3D_CONFIGS[weaponId];
     const profile = weaponToGripProfile(weaponId);
-    const baseClip = reloading
+    const desiredClip = reloading
+      ? cfg.isPistol
+        ? 'FP_Reload_Pistol'
+        : 'FP_Reload_Rifle'
+      : cfg.fpIdleClip;
+    const fallbackClip = reloading
       ? cfg.isPistol
         ? 'Reload_Pistol'
         : 'Reload_Rifle'
       : cfg.isPistol
         ? 'Idle_Pistol'
         : 'Idle_Rifle';
-    const fpClip = `FP_${baseClip}`;
-    const clipName = this.upperActionsStd.has(fpClip) ? fpClip : baseClip;
+    const clipName = this.upperActionsStd.has(desiredClip) ? desiredClip : fallbackClip;
 
     if (reloading) this.stopFirePulse();
     else if (this.firePulseT > 0 && this.firePulseAction) {
@@ -732,17 +751,38 @@ export class FirstPersonArmsRig {
 
     const morphU = u ?? 0;
     computeGripWeights(clipName, morphU, profile, this.gripScratch);
-    // Use CS2 flat-forward left thumb (`L_FP_HandguardGrip`) on rifles/SMGs/snipers (kills vertical antenna thumb!)
-    const useFpFlatThumb =
-      !cfg.isPistol && this.handMorphEntries.length > 0 && this.handMorphEntries[0].iFpHandL >= 0;
+
+    // Normalize left support grip weight to full 1.0 when driving our dedicated 0-gap FP morphs
+    // (`L_FP_HandguardGrip` for M4/AWP, `L_FP_AkGrip` for AK/MP5, `L_FP_PistolGrip` for Deagle)!
+    const baseWrap = GRIP_WRAP[profile] || 1;
+    const fullSupportW = baseWrap > 1e-4 ? Math.min(1, this.gripScratch[1] / baseWrap) : 0;
+    const m0 = this.handMorphEntries[0];
+    let wLegacy = this.gripScratch[1];
+    let wFpRail = 0;
+    let wFpAk = 0;
+    let wFpPistol = 0;
+    if (m0) {
+      if (cfg.fpGripStyle === 'pistol' && m0.iFpPistol >= 0) {
+        wLegacy = 0;
+        wFpPistol = fullSupportW;
+      } else if (cfg.fpGripStyle === 'slim' && m0.iFpAk >= 0) {
+        wLegacy = 0;
+        wFpAk = fullSupportW;
+      } else if (cfg.fpGripStyle === 'rail' && m0.iFpRail >= 0) {
+        wLegacy = 0;
+        wFpRail = fullSupportW;
+      }
+    }
     this.setGripWeights(
       this.gripScratch[0],
-      useFpFlatThumb ? 0 : this.gripScratch[1],
+      wLegacy,
       this.gripScratch[2],
       this.gripScratch[3],
       0,
       0,
-      useFpFlatThumb ? this.gripScratch[1] : 0,
+      wFpRail,
+      wFpAk,
+      wFpPistol,
     );
 
     this.rigRoot.matrix.identity();
@@ -1048,9 +1088,9 @@ export class FirstPersonArmsRig {
     const lGuideRelax = guide * 0.34;
     const hasCustomMorphs = this.handMorphEntries.length > 0 && this.handMorphEntries[0].iGrenR >= 0;
     if (hasCustomMorphs) {
-      this.setGripWeights(0, lGuideRelax, 0, 0, rGren, lHook, 0);
+      this.setGripWeights(0, lGuideRelax, 0, 0, rGren, lHook, 0, 0, 0);
     } else {
-      this.setGripWeights(0, lGuideRelax, lHook * 0.75, rGren * 0.85, 0, 0, 0);
+      this.setGripWeights(0, lGuideRelax, lHook * 0.75, rGren * 0.85, 0, 0, 0, 0, 0);
     }
   }
 
