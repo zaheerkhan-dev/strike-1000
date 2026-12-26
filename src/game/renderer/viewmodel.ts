@@ -1,15 +1,8 @@
 /**
- * STRIKE 1000 — AAA First-Person ViewModel Renderer (Loadout-Driven Arms, Dynamic
- * Arena Lighting, Unified 3D Weapon Contract & Baked Grenade Clips).
+ * STRIKE 1000 � First-person viewmodel: weapon and grenade motion, lighting, muzzle flash.
  *
- * Clean, future-proof architecture:
- *   - All weapon transforms, recoil profiles, ADS FOVs, sprint-tuck cants, crouch
- *     rolls & equip wrist-rolls live in `WEAPON_3D_CONFIGS` (`weapon-3d-config.ts`).
- *   - Analytical Hooke's Law 4-axis recoil lives in `ViewModelRecoilSolver`.
- *   - Real Blender arms/hands (`FirstPersonArmsRig`) mirror the player's live
- *     `CharacterLoadout` (CT/T sleeves, gloves, OR ARAP bare forearms & bare hands!).
- *   - Physical Hemisphere + Key + Rim + live World-Brazier PointLight keeps dark
- *     armor ridges, sleeve fabric folds, wood grain, and steel grounded in the arena.
+ * Weapons are posed in camera space from `WEAPON_3D_CONFIGS` (hip, ADS, sprint, recoil,
+ * reload); `FirstPersonArmsRig` then wraps the player's own arms around whatever is held.
  */
 import * as THREE from '../three';
 import { WEAPONS } from '../weapons/weapon-specs';
@@ -18,7 +11,6 @@ import type { CharacterLoadout, GrenadeKind, SkinId, WeaponId } from '../types';
 import { DEFAULT_CT_LOADOUT } from './character-catalog';
 import type { TextureSet } from './textures';
 import {
-  hasAuthoredWeapon,
   loadWeaponViewModel,
   type WeaponViewModelRig,
 } from './weapon-models';
@@ -29,21 +21,21 @@ import {
   loadGrenadeTemplate,
   type GrenadeParts,
 } from './grenade-models';
-import { SKINS, type ProcSlot } from './skins';
+import { SKINS } from './skins';
 import { FirstPersonArmsRig } from './fp-arms';
 import { ViewModelRecoilSolver } from './viewmodel-recoil';
 
 interface Build {
-  group: THREE.Group;
-  tip: THREE.Vector3;
-  base: THREE.Vector3;
-  /** Weapon-only silhouette, measured before any arms are parented in. */
-  bounds: THREE.Box3;
-  /** Rear anchor (stock end) the wall-clearance tilt pivots around. Group-local. */
-  pivot: THREE.Vector3;
-  /** Optional authored LOD0 weapon rig backing this slot (AK-47, M4A1, future AWM/MP5/Deagle). */
-  rig?: WeaponViewModelRig;
+  readonly rig: WeaponViewModelRig;
+  readonly group: THREE.Group;
+  /** Active muzzle tip (suppressed or not), group space. */
+  readonly tip: THREE.Vector3;
+  readonly base: THREE.Vector3;
+  /** Rear end of the weapon that the wall-clearance tilt pivots around, group space. */
+  readonly pivot: THREE.Vector3;
 }
+
+const WEAPON_IDS: readonly WeaponId[] = [1, 2, 3, 4, 5];
 
 export interface VmState {
   speed: number;
@@ -118,12 +110,10 @@ export class ViewModel {
   private vmQuat = new THREE.Quaternion();
   private vmAdsOff = new THREE.Vector3();
 
-  private silencerMesh: THREE.Mesh | null = null;
-  private m4ProcUnsuppressedTip = new THREE.Vector3(0, 0.014, -0.65);
-  private m4ProcSuppressedTip = new THREE.Vector3(0, 0.014, -0.84);
+  private vmRest = new THREE.Vector3();
+
   private silencedState = false;
   private opticPrefs: Partial<Record<WeaponId, boolean>> = { 1: false, 2: true };
-  private authoredRigs = new Map<WeaponId, WeaponViewModelRig>();
   private fpArms: FirstPersonArmsRig | null = null;
   private activeLoadout: CharacterLoadout;
   readonly ready: Promise<void>;
@@ -135,25 +125,10 @@ export class ViewModel {
   private grenadeRigs = new Map<GrenadeKind, GrenadeParts>();
   private grenadePrimeMode: 'over' | 'under' = 'over';
   private grenadePrimeT = 0;
-  private grenadeCockAtRelease = 0;
   private grenadeThrowT = 0;
   private grenadeThrowing = false;
   private grenadeHiddenAfterThrow = false;
   private grenadeBase = new THREE.Vector3(0.095, -0.128, -0.35);
-
-  private mats = {
-    metal: new THREE.MeshStandardMaterial({ color: 0x524e4a, roughness: 0.38, metalness: 0.62 }),
-    dark: new THREE.MeshStandardMaterial({ color: 0x2e2e34, roughness: 0.72, metalness: 0.18 }),
-    wood: new THREE.MeshStandardMaterial({ color: 0x7c4f2b, roughness: 0.68, metalness: 0.04 }),
-    steel: new THREE.MeshStandardMaterial({ color: 0xbec4cc, roughness: 0.26, metalness: 0.76 }),
-    olive: new THREE.MeshStandardMaterial({ color: 0x535d3a, roughness: 0.7, metalness: 0.18 }),
-    glass: new THREE.MeshStandardMaterial({
-      color: 0x22343e,
-      roughness: 0.12,
-      metalness: 0.45,
-      emissive: new THREE.Color(0x0e2632),
-    }),
-  };
 
   private geometries: THREE.BufferGeometry[] = [];
 
@@ -215,37 +190,21 @@ export class ViewModel {
     this.grenadeRoot.visible = false;
     this.scene.add(this.grenadeRoot);
 
-    this.builds.set(1, this.buildAK());
-    this.builds.set(2, this.buildM4());
-    this.builds.set(3, this.buildMP5());
-    this.builds.set(4, this.buildDeagle());
-    this.builds.set(5, this.buildAWP());
-    this.builds.forEach((b) => {
-      b.group.visible = false;
-      this.scene.add(b.group);
-    });
-
     this.setWeapon(1, false);
-    const pAk = this.installAuthoredWeapon(1);
-    const pM4 = this.installAuthoredWeapon(2);
-    const pArms = FirstPersonArmsRig.create(this.activeLoadout)
-      .then((arms) => {
+    const arms = FirstPersonArmsRig.create(this.activeLoadout)
+      .then((rig) => {
         if (this.disposed) {
-          arms.dispose();
+          rig.dispose();
           return;
         }
-        this.fpArms = arms;
-        if (this.grenadeMode) {
-          this.grenadeRoot.add(arms.root);
-        } else if (this.current) {
-          this.attachHands(this.current);
-          arms.applyWeaponPose(this.weaponId, this.current.rig, false, 0, 0);
-        }
+        this.fpArms = rig;
+        void rig.applyLoadout(this.activeLoadout);
+        this.attachArms();
       })
       .catch((err: unknown) => {
-        console.warn('[viewmodel] Loadout-driven 1st-person arms failed to initialize:', err);
+        console.warn('[viewmodel] First-person arms failed to initialize:', err);
       });
-    this.ready = Promise.all([pAk, pM4, pArms]).then(() => undefined);
+    this.ready = Promise.all([arms, ...WEAPON_IDS.map((id) => this.installWeapon(id))]).then(() => undefined);
   }
 
   /** Live hot-swap sleeves/gloves/bare-hands whenever player wardrobe loadout changes! */
@@ -300,293 +259,45 @@ export class ViewModel {
     });
   }
 
-  private part(
-    w: number,
-    h: number,
-    d: number,
-    m: THREE.Material,
-    x: number,
-    y: number,
-    z: number,
-  ): THREE.Mesh {
-    const g = new THREE.BoxGeometry(w, h, d);
-    this.geometries.push(g);
-    const mesh = new THREE.Mesh(g, m);
-    mesh.position.set(x, y, z);
-    return mesh;
-  }
-
-  private cyl(
-    r1: number,
-    r2: number,
-    len: number,
-    m: THREE.Material,
-    x: number,
-    y: number,
-    z: number,
-    seg = 10,
-  ): THREE.Mesh {
-    const g = new THREE.CylinderGeometry(r1, r2, len, seg);
-    g.rotateX(Math.PI / 2);
-    this.geometries.push(g);
-    const mesh = new THREE.Mesh(g, m);
-    mesh.position.set(x, y, z);
-    return mesh;
-  }
-
-  private attachHands(build: Build): void {
+  /** Arms share the parent space of whatever is held. */
+  private attachArms(): void {
     if (!this.fpArms) return;
-    this.parkGrenadeRigs();
-    if (this.fpArms.root.parent !== build.group) {
-      build.group.add(this.fpArms.root);
-    }
-    this.fpArms.root.position.set(0, 0, 0);
-    this.fpArms.root.rotation.set(0, 0, 0);
-    this.fpArms.root.visible = true;
+    const parent = this.grenadeMode ? this.grenadeRoot : this.scene;
+    if (this.fpArms.root.parent !== parent) parent.add(this.fpArms.root);
+    this.fpArms.root.visible = this.grenadeMode !== null || this.current !== null;
   }
 
-  /* ----------------------------------------------------------- geometry */
-
-  private localBounds(group: THREE.Group): THREE.Box3 {
-    const box = new THREE.Box3();
-    const tmp = new THREE.Box3();
-    const saved = group.position.clone();
-    group.position.set(0, 0, 0);
-    group.updateMatrixWorld(true);
-    group.traverse((obj) => {
-      const mesh = obj as THREE.Mesh;
-      if (!mesh.isMesh || !mesh.visible) return;
-      if (obj.userData?.vmHand) return;
-      const geo = mesh.geometry;
-      if (!geo) return;
-      if (!geo.boundingBox) geo.computeBoundingBox();
-      if (!geo.boundingBox) return;
-      tmp.copy(geo.boundingBox).applyMatrix4(mesh.matrixWorld);
-      box.union(tmp);
-    });
-    group.position.copy(saved);
-    group.updateMatrixWorld(true);
-    return box;
-  }
-
-  private finish(g: THREE.Group, tip: THREE.Vector3, id: WeaponId): Build {
-    const [bx, by, bz] = WEAPON_3D_CONFIGS[id].hipBasePos;
-    const base = new THREE.Vector3(bx, by, bz);
-    g.position.copy(base);
-    const box = this.localBounds(g);
-    return {
-      group: g,
-      tip,
-      base,
-      bounds: box.clone(),
-      pivot: new THREE.Vector3(0, 0, box.max.z),
-    };
-  }
-
-  /* ------------------------------------------------------------ models */
-
-  private buildAK(): Build {
-    const g = new THREE.Group();
-    g.add(this.part(0.072, 0.1, 0.42, this.mats.metal, 0, 0, -0.1));
-    g.add(this.cyl(0.017, 0.017, 0.44, this.mats.steel, 0, 0.024, -0.5));
-    g.add(this.part(0.062, 0.078, 0.26, this.mats.wood, 0, 0.004, -0.33));
-    g.add(this.part(0.03, 0.03, 0.3, this.mats.metal, 0, 0.062, -0.34));
-    const stock = this.part(0.056, 0.092, 0.3, this.mats.wood, 0, -0.012, 0.24);
-    stock.rotation.x = -0.06;
-    g.add(stock);
-    const mag = this.part(0.046, 0.21, 0.095, this.mats.metal, 0, -0.14, -0.05);
-    mag.rotation.x = 0.3;
-    g.add(mag);
-    const grip = this.part(0.044, 0.13, 0.07, this.mats.dark, 0, -0.11, 0.09);
-    grip.rotation.x = -0.2;
-    g.add(grip);
-    g.add(this.part(0.02, 0.028, 0.03, this.mats.dark, 0, 0.078, -0.02));
-    g.add(this.part(0.012, 0.012, 0.02, this.mats.steel, 0, 0.1, -0.02));
-    return this.finish(g, new THREE.Vector3(0, 0.024, -0.74), 1);
-  }
-
-  private buildM4(): Build {
-    const g = new THREE.Group();
-    g.add(this.part(0.07, 0.1, 0.44, this.mats.dark, 0, 0, -0.1));
-    g.add(this.cyl(0.015, 0.015, 0.36, this.mats.metal, 0, 0.014, -0.46));
-    g.add(this.part(0.06, 0.076, 0.26, this.mats.dark, 0, 0.002, -0.32));
-    g.add(this.part(0.05, 0.028, 0.3, this.mats.metal, 0, 0.068, -0.2));
-    g.add(this.part(0.056, 0.088, 0.28, this.mats.dark, 0, -0.004, 0.24));
-    const mag = this.part(0.044, 0.2, 0.085, this.mats.metal, 0, -0.135, -0.04);
-    mag.rotation.x = 0.16;
-    g.add(mag);
-    const grip = this.part(0.042, 0.13, 0.068, this.mats.dark, 0, -0.108, 0.09);
-    grip.rotation.x = -0.22;
-    g.add(grip);
-    g.add(this.part(0.03, 0.036, 0.05, this.mats.metal, 0, 0.086, -0.06));
-    const sil = this.cyl(0.031, 0.031, 0.22, this.mats.metal, 0, 0.014, -0.72);
-    sil.visible = false;
-    g.add(sil);
-    this.silencerMesh = sil;
-    return this.finish(g, this.m4ProcUnsuppressedTip.clone(), 2);
-  }
-
-  /**
-   * 1:1 WeaponSocket-calibrated MP5A5 SMG (slim 40 mm tropical handguard matches `L_FP_AkGrip`
-   * at `FP_Idle_SMG` to <0.5 mm, contoured pistol grip & trigger guard match `R_TriggerGrip`!).
-   */
-  private buildMP5(): Build {
-    const g = new THREE.Group();
-    // Stamped steel upper receiver & fluted cocking tube
-    g.add(this.part(0.038, 0.048, 0.22, this.mats.metal, 0, 0.052, -0.045));
-    g.add(this.cyl(0.013, 0.013, 0.23, this.mats.metal, 0, 0.072, -0.205, 12));
-    // Lower polymer trigger group housing
-    g.add(this.part(0.034, 0.028, 0.145, this.mats.dark, 0, 0.016, -0.032));
-    // Contoured pistol grip seated 1:1 in RightHand R_TriggerGrip pocket + trigger guard
-    const grip = this.part(0.03, 0.094, 0.044, this.mats.dark, 0, -0.042, 0.006);
-    grip.rotation.x = -0.25;
-    g.add(grip);
-    g.add(this.part(0.016, 0.005, 0.052, this.mats.dark, 0, -0.017, -0.042));
-    g.add(this.part(0.008, 0.02, 0.006, this.mats.steel, 0, -0.003, -0.045));
-    // Iconic MP5 slim 40 mm tropical handguard (exact 0.4 mm fit for L_FP_AkGrip in FP_Idle_SMG!)
-    g.add(this.part(0.04, 0.045, 0.168, this.mats.dark, 0, 0.044, -0.232));
-    g.add(this.cyl(0.02, 0.019, 0.166, this.mats.dark, 0, 0.036, -0.232, 12));
-    // Barrel & 3-lug muzzle flash hider
-    g.add(this.cyl(0.01, 0.01, 0.1, this.mats.steel, 0, 0.052, -0.352, 10));
-    g.add(this.cyl(0.013, 0.013, 0.026, this.mats.metal, 0, 0.052, -0.392, 10));
-    // Iconic curved 9mm magazine ahead of trigger guard
-    const magTop = this.part(0.024, 0.09, 0.036, this.mats.metal, 0, -0.042, -0.106);
-    magTop.rotation.x = 0.12;
-    g.add(magTop);
-    const magBot = this.part(0.024, 0.095, 0.036, this.mats.metal, 0, -0.125, -0.124);
-    magBot.rotation.x = 0.28;
-    g.add(magBot);
-    // Rear diopter drum sight + hooded front sight post
-    g.add(this.cyl(0.011, 0.011, 0.016, this.mats.dark, 0, 0.084, 0.012, 10));
-    g.add(this.part(0.008, 0.024, 0.016, this.mats.metal, 0, 0.088, -0.312));
-    g.add(this.part(0.018, 0.006, 0.016, this.mats.metal, 0, 0.098, -0.312));
-    // Collapsible A3 dual-rail steel buttstock + buttpad
-    g.add(this.part(0.038, 0.046, 0.03, this.mats.dark, 0, 0.05, 0.072));
-    g.add(this.cyl(0.005, 0.005, 0.19, this.mats.steel, -0.016, 0.052, 0.17, 8));
-    g.add(this.cyl(0.005, 0.005, 0.19, this.mats.steel, 0.016, 0.052, 0.17, 8));
-    g.add(this.part(0.036, 0.088, 0.028, this.mats.dark, 0, 0.032, 0.27));
-    return this.finish(g, new THREE.Vector3(0, 0.052, -0.405), 3);
-  }
-
-  /**
-   * 1:1 WeaponSocket-calibrated Desert Eagle .50 AE (exact frame/dustcover at x=±16.5 mm matches
-   * `L_FP_PistolGrip` flat-forward thumb & wrapped 4 fingers over `R_TriggerGrip` to <0.5 mm!).
-   */
-  private buildDeagle(): Build {
-    const g = new THREE.Group();
-    // Heavy steel lower frame & full-length dustcover (left thumb rests 0.0mm flush on x=-0.0165!)
-    g.add(this.part(0.033, 0.028, 0.2, this.mats.metal, 0, 0.018, -0.072));
-    // Iconic Desert Eagle heavy triangular-bevel barrel + upper slide
-    g.add(this.part(0.032, 0.028, 0.224, this.mats.steel, 0, 0.044, -0.084));
-    g.add(this.part(0.02, 0.009, 0.214, this.mats.metal, 0, 0.06, -0.084));
-    g.add(this.cyl(0.009, 0.009, 0.04, this.mats.dark, 0, 0.046, -0.192, 10));
-    // Beavertail & hammer
-    g.add(this.part(0.024, 0.014, 0.028, this.mats.metal, 0, 0.018, 0.032));
-    g.add(this.part(0.009, 0.018, 0.016, this.mats.dark, 0, 0.04, 0.034));
-    // Contoured rubber grip seated 1:1 inside R_TriggerGrip & L_FP_PistolGrip wrap
-    const grip = this.part(0.031, 0.092, 0.048, this.mats.dark, 0, -0.042, 0.004);
-    grip.rotation.x = -0.24;
-    g.add(grip);
-    // Magazine baseplate
-    const base = this.part(0.033, 0.01, 0.052, this.mats.metal, 0, -0.09, 0.016);
-    base.rotation.x = -0.24;
-    g.add(base);
-    // Combat trigger guard & trigger aligned directly to RightHand index finger
-    g.add(this.part(0.016, 0.005, 0.054, this.mats.metal, 0, -0.016, -0.044));
-    g.add(this.part(0.016, 0.024, 0.007, this.mats.metal, 0, -0.004, -0.071));
-    g.add(this.part(0.007, 0.02, 0.006, this.mats.dark, 0, -0.002, -0.046));
-    // Front blade sight + rear combat notch sight
-    g.add(this.part(0.006, 0.012, 0.018, this.mats.dark, 0, 0.068, -0.18));
-    g.add(this.part(0.024, 0.011, 0.016, this.mats.dark, 0, 0.068, 0.016));
-    return this.finish(g, new THREE.Vector3(0, 0.046, -0.21), 4);
-  }
-
-  /**
-   * 1:1 WeaponSocket-calibrated AWP sniper rifle (62 mm OD-green chassis forend matches
-   * `L_FP_HandguardGrip` v2 to <0.5 mm; thumbhole grip & trigger guard match `R_TriggerGrip`!).
-   */
-  private buildAWP(): Build {
-    const g = new THREE.Group();
-    // OD-green Accuracy International chassis forend (exact 62 mm width for L_FP_HandguardGrip v2!)
-    g.add(this.part(0.062, 0.055, 0.36, this.mats.olive, 0, 0.062, -0.22));
-    g.add(this.part(0.048, 0.038, 0.14, this.mats.olive, 0, 0.028, -0.06));
-    // Steel action receiver & free-float fluted barrel + dual-port muzzle brake
-    g.add(this.part(0.042, 0.04, 0.24, this.mats.metal, 0, 0.096, -0.07));
-    g.add(this.cyl(0.013, 0.011, 0.44, this.mats.metal, 0, 0.092, -0.58, 12));
-    g.add(this.part(0.028, 0.026, 0.058, this.mats.dark, 0, 0.092, -0.81));
-    // Thumbhole grip seated 1:1 inside R_TriggerGrip + trigger guard + OD buttstock + cheek riser
-    const grip = this.part(0.031, 0.092, 0.046, this.mats.olive, 0, -0.042, 0.005);
-    grip.rotation.x = -0.24;
-    g.add(grip);
-    g.add(this.part(0.018, 0.005, 0.052, this.mats.dark, 0, -0.016, -0.042));
-    g.add(this.part(0.044, 0.072, 0.25, this.mats.olive, 0, 0.036, 0.165));
-    g.add(this.part(0.042, 0.026, 0.13, this.mats.dark, 0, 0.078, 0.17));
-    g.add(this.part(0.042, 0.088, 0.024, this.mats.dark, 0, 0.03, 0.295));
-    // Box magazine
-    g.add(this.part(0.032, 0.09, 0.074, this.mats.dark, 0, -0.004, -0.115));
-    // Bolt handle & knob
-    g.add(this.part(0.052, 0.014, 0.014, this.mats.steel, 0.036, 0.092, 0.015));
-    g.add(this.cyl(0.01, 0.01, 0.018, this.mats.steel, 0.062, 0.092, 0.015, 10));
-    // Tactical sniper optic, rings, bells & turrets
-    g.add(this.part(0.022, 0.042, 0.026, this.mats.metal, 0, 0.134, -0.19));
-    g.add(this.part(0.022, 0.042, 0.026, this.mats.metal, 0, 0.134, -0.03));
-    g.add(this.cyl(0.019, 0.019, 0.26, this.mats.dark, 0, 0.158, -0.11, 14));
-    g.add(this.cyl(0.028, 0.021, 0.072, this.mats.dark, 0, 0.158, -0.265, 14));
-    g.add(this.cyl(0.021, 0.025, 0.062, this.mats.dark, 0, 0.158, 0.042, 14));
-    g.add(this.cyl(0.012, 0.012, 0.02, this.mats.metal, 0, 0.18, -0.11, 10));
-    return this.finish(g, new THREE.Vector3(0, 0.092, -0.845), 5);
-  }
-
-  /** Swap a procedural placeholder for its authored `LOD0` PBR rig once decoded. */
-  private installAuthoredWeapon(id: WeaponId): Promise<void> {
-    if (!hasAuthoredWeapon(id)) return Promise.resolve();
-    const procedural = this.builds.get(id);
-    if (!procedural) return Promise.resolve();
-
-    const target = procedural.bounds.clone();
-    return loadWeaponViewModel(id, target)
+  private installWeapon(id: WeaponId): Promise<void> {
+    return loadWeaponViewModel(id)
       .then((rig) => {
         if (this.disposed) {
           rig.dispose();
           return;
         }
-        this.authoredRigs.set(id, rig);
         const wantOptic = this.opticPrefs[id];
         if (wantOptic !== undefined) rig.setOpticVisible(wantOptic);
-        const activeTip = id === 2 ? rig.setSilenced(this.silencedState).clone() : rig.unsuppressedTip.clone();
-
-        rig.group.position.copy(procedural.base);
-        const build: Build = {
-          group: rig.group,
-          tip: activeTip,
-          base: procedural.base.clone(),
-          bounds: target,
-          pivot: new THREE.Vector3(0, 0, target.max.z),
-          rig,
-        };
+        const base = new THREE.Vector3(...WEAPON_3D_CONFIGS[id].hipBasePos);
+        rig.group.position.copy(base);
+        rig.group.visible = false;
         this.scene.add(rig.group);
+        const build: Build = {
+          rig,
+          group: rig.group,
+          tip: rig.setSilenced(id === 2 && this.silencedState).clone(),
+          base,
+          pivot: new THREE.Vector3(0, 0, rig.rearZ),
+        };
         this.builds.set(id, build);
-
-        this.scene.remove(procedural.group);
-        procedural.group.visible = false;
-
-        if (this.weaponId === id && this.grenadeMode === null) {
-          this.current = build;
-          this.attachHands(build);
-          this.fpArms?.applyWeaponPose(
-            id,
-            rig,
-            this.reloadT > 0,
-            this.reloadDur > 0 ? this.reloadT / this.reloadDur : 0,
-            0,
-          );
+        if (this.weaponId === id) {
           rig.applySkin(this.skinId);
-        } else {
-          rig.group.visible = false;
+          if (this.grenadeMode === null) {
+            this.current = build;
+            this.attachArms();
+          }
         }
       })
       .catch((err: unknown) => {
-        console.warn(`[viewmodel] Weapon ${id} authored asset unavailable, keeping placeholder`, err);
+        console.warn(`[viewmodel] Weapon ${id} failed to load`, err);
       });
   }
 
@@ -598,18 +309,14 @@ export class ViewModel {
   }
 
   private applySkin(): void {
-    const skin = SKINS[this.skinId] ?? SKINS.factory;
-    (Object.keys(skin.proc) as ProcSlot[]).forEach((slot) => {
-      this.mats[slot].color.setHex(skin.proc[slot]);
-    });
-    this.authoredRigs.get(this.weaponId)?.applySkin(this.skinId);
+    this.builds.get(this.weaponId)?.rig.applySkin(this.skinId);
   }
 
   setWeaponOptics(akOptic: boolean, m4Optic: boolean): void {
     this.opticPrefs[1] = akOptic;
     this.opticPrefs[2] = m4Optic;
-    this.authoredRigs.get(1)?.setOpticVisible(akOptic);
-    this.authoredRigs.get(2)?.setOpticVisible(m4Optic);
+    this.builds.get(1)?.rig.setOpticVisible(akOptic);
+    this.builds.get(2)?.rig.setOpticVisible(m4Optic);
   }
 
   /* ----------------------------------------------------------- controls */
@@ -633,7 +340,7 @@ export class ViewModel {
     }
 
     const parts = cloneGrenadeGlb(kind) ?? createFallbackGrenade(kind);
-    this.styleGrenadeRig(parts, kind);
+    parts.root.visible = false;
     this.grenadeRoot.add(parts.root);
     this.grenadeRigs.set(kind, parts);
 
@@ -649,19 +356,10 @@ export class ViewModel {
     return parts;
   }
 
-  private styleGrenadeRig(parts: GrenadeParts, kind: GrenadeKind): void {
-    const sc = kind === 'he' ? 1.04 : kind === 'flash' ? 1.15 : 0.98;
-    parts.root.scale.setScalar(sc);
-    parts.root.position.set(0, kind === 'he' ? 0.012 : 0.0, 0);
-    parts.root.rotation.set(0.1, 0.34, -0.12);
-    parts.root.visible = false;
-  }
-
   private swapGrenadeRig(kind: GrenadeKind, oldRig: GrenadeParts, newRig: GrenadeParts): void {
     const wasVis = oldRig.root.visible;
     oldRig.root.removeFromParent();
     disposeFallbackGrenade(oldRig);
-    this.styleGrenadeRig(newRig, kind);
     newRig.root.visible = wasVis;
     this.grenadeRoot.add(newRig.root);
     this.grenadeRigs.set(kind, newRig);
@@ -687,18 +385,10 @@ export class ViewModel {
     rig.safetySpoon.rotation.set(0, 0, 0);
     rig.safetySpoon.visible = true;
 
-    if (this.fpArms) {
-      if (this.fpArms.root.parent !== this.grenadeRoot) {
-        this.grenadeRoot.add(this.fpArms.root);
-      }
-      this.fpArms.root.position.set(0, 0, 0);
-      this.fpArms.root.rotation.set(0, 0, 0);
-      this.fpArms.root.visible = true;
-    }
+    this.attachArms();
 
     this.grenadeRoot.visible = true;
     this.grenadePrimeT = 0;
-    this.grenadeCockAtRelease = 0;
     this.grenadeThrowT = 0;
     this.grenadeThrowing = false;
     this.grenadeHiddenAfterThrow = false;
@@ -718,16 +408,12 @@ export class ViewModel {
     this.grenadePrimeMode = mode;
     const p = Math.max(0, Math.min(1, primeProgress));
     this.grenadePrimeT = p;
-    if (!throwing) {
-      const c = Math.max(0, Math.min(1, (p - 0.64) / 0.36));
-      this.grenadeCockAtRelease = c * c * (3 - 2 * c);
-    }
     this.grenadeThrowing = throwing;
     this.grenadeThrowT = Math.max(0, Math.min(1, throwProgress));
   }
 
   private resetActiveMagazine(): void {
-    this.authoredRigs.forEach((rig) => {
+    this.builds.forEach(({ rig }) => {
       if (!rig.magazine) return;
       rig.magazine.position.copy(rig.magazineRestPos);
       rig.magazine.rotation.copy(rig.magazineRestRot);
@@ -744,8 +430,8 @@ export class ViewModel {
       b.group.visible = k === id;
     });
     this.current = this.builds.get(id) ?? null;
-    if (this.current) this.attachHands(this.current);
-    this.authoredRigs.get(id)?.applySkin(this.skinId);
+    this.attachArms();
+    this.applySkin();
     this.setSilenced(silenced);
     this.drawT = 0;
     this.drawDur = WEAPONS[id].drawTime;
@@ -763,14 +449,8 @@ export class ViewModel {
 
   setSilenced(silenced: boolean): void {
     this.silencedState = silenced;
-    if (this.silencerMesh) this.silencerMesh.visible = silenced;
-    const m4Rig = this.authoredRigs.get(2);
-    const m4Build = this.builds.get(2);
-    if (m4Rig && m4Build) {
-      m4Build.tip.copy(m4Rig.setSilenced(silenced));
-    } else if (m4Build) {
-      m4Build.tip.copy(silenced ? this.m4ProcSuppressedTip : this.m4ProcUnsuppressedTip);
-    }
+    const m4 = this.builds.get(2);
+    if (m4) m4.tip.copy(m4.rig.setSilenced(silenced));
   }
 
   trigger(ads = false, suppressed = false): void {
@@ -779,7 +459,7 @@ export class ViewModel {
     const adsMix = ads ? Math.max(0.7, this.adsBlend) : this.adsBlend;
     this.recoil.impulse(prof, adsMix, suppressed);
     this.fireRecentT = 0.24;
-    this.fpArms?.triggerFirePulse(this.weaponId);
+    this.fpArms?.triggerFirePulse();
 
     const fm = this.flashMat;
     if (suppressed) {
@@ -903,8 +583,6 @@ export class ViewModel {
         this.reloadT = 0;
         this.resetActiveMagazine();
       }
-    } else if (rig?.magazine && !rig.magazine.visible) {
-      this.resetActiveMagazine();
     }
 
     /* ADS blend & narrowed sight FOV */
@@ -913,14 +591,10 @@ export class ViewModel {
     const adsTransDamp = 1 - 0.9 * this.adsBlend;
     const adsRotDamp = 1 - 0.78 * this.adsBlend;
 
-    const adsVmFov = rig
-      ? rig.opticVisible
-        ? cfg.adsFov.optic
-        : cfg.adsFov.iron
-      : cfg.adsFov.proc;
+    const adsVmFov = rig.opticVisible ? cfg.adsFov.optic : cfg.adsFov.iron;
     this.syncViewmodelFov(dt, VM_FOV_HIP + (adsVmFov - VM_FOV_HIP) * this.adsBlend);
 
-    if (rig?.opticReticle) {
+    if (rig.opticReticle) {
       const sm = rig.opticReticle.material as THREE.SpriteMaterial;
       sm.opacity = 0.55 + 0.45 * this.adsBlend;
     }
@@ -960,17 +634,11 @@ export class ViewModel {
 
     const crouchDrop = this.crouchBlend * 0.012 * (1 - this.adsBlend);
     const dipAmt = this.landDip * (1 - 0.72 * this.adsBlend);
-    let targetAdsX = -b.base.x * 0.52 * this.adsBlend;
-    let targetAdsY = 0.032 * this.adsBlend;
-    let targetAdsZ = 0.042 * this.adsBlend;
-    let activeSight: THREE.Vector3 | null = null;
-    if (rig) {
-      activeSight = rig.opticVisible ? rig.opticSightLocal : rig.ironSightLocal;
-      targetAdsX = -(b.base.x + activeSight.x) * this.adsBlend;
-      targetAdsY = -(b.base.y + activeSight.y) * this.adsBlend;
-      const goalZ = rig.opticVisible ? cfg.adsTargetZ.optic : cfg.adsTargetZ.iron;
-      targetAdsZ = (goalZ - b.base.z) * this.adsBlend;
-    }
+    const activeSight = rig.opticVisible ? rig.opticSightLocal : rig.ironSightLocal;
+    const relief = rig.opticVisible ? cfg.adsEyeRelief.optic : cfg.adsEyeRelief.iron;
+    const targetAdsX = -(b.base.x + activeSight.x) * this.adsBlend;
+    const targetAdsY = -(b.base.y + activeSight.y) * this.adsBlend;
+    const targetAdsZ = -(relief + activeSight.z + b.base.z) * this.adsBlend;
     const adsOffEase = dt > 0 ? 1 - Math.exp(-26 * dt) : 0;
     this.vmAdsOff.x += (targetAdsX - this.vmAdsOff.x) * adsOffEase;
     this.vmAdsOff.y += (targetAdsY - this.vmAdsOff.y) * adsOffEase;
@@ -999,7 +667,7 @@ export class ViewModel {
     /* Sight-anchored recoil pivot in ADS */
     this.vmEuler.set(rx, ry, rz);
     this.vmQuat.setFromEuler(this.vmEuler);
-    if (activeSight && this.adsBlend > 0.001) {
+    if (this.adsBlend > 0.001) {
       this.vmRecoilPivot.lerpVectors(ZERO_VEC, activeSight, this.adsBlend);
       this.vmTmp.copy(this.vmRecoilPivot).applyQuaternion(this.vmQuat);
       this.vmPos.add(this.vmRecoilPivot).sub(this.vmTmp);
@@ -1015,17 +683,11 @@ export class ViewModel {
     this.vmTmp.copy(b.pivot).applyQuaternion(this.vmQuat);
     b.group.position.copy(this.vmAnchor).sub(this.vmTmp);
 
+    b.group.visible = !(spec.id === 5 && s.scoped) && this.drawT > 0.02;
     if (this.fpArms) {
-      if (this.fpArms.root.parent !== b.group) {
-        this.attachHands(b);
-      }
-      this.fpArms.applyWeaponPose(
-        this.weaponId,
-        b.rig,
-        isReloading && activeReloadP < 1,
-        activeReloadP,
-        dt,
-      );
+      this.fpArms.root.visible = b.group.visible;
+      this.vmRest.set(b.base.x + adsX, b.base.y + adsY, b.base.z + adsZ);
+      this.fpArms.applyWeaponPose(rig, this.vmRest, isReloading && activeReloadP < 1 ? activeReloadP : -1, dt);
     }
 
     /* Muzzle flash follows rotated & recoiling barrel tip */
@@ -1044,11 +706,9 @@ export class ViewModel {
         }
       }
     }
-
-    b.group.visible = !(spec.id === 5 && s.scoped) && this.drawT > 0.02;
   }
 
-  /** Animate held Blender grenade via baked Blender clips (`Grenade_*`) + live pin tracking! */
+  /** Bob, sway and draw for a held grenade; the arms rig poses the grenade and both hands. */
   private updateGrenadeView(dt: number, s: VmState): void {
     const kind = this.grenadeMode;
     if (!kind) return;
@@ -1075,9 +735,6 @@ export class ViewModel {
     const crouchDrop = s.crouching ? 0.012 : 0;
 
     if (this.fpArms) {
-      if (this.fpArms.root.parent !== this.grenadeRoot) {
-        this.grenadeRoot.add(this.fpArms.root);
-      }
       this.grenadeRoot.position.set(
         bobX + (this.swayX + this.swayAccX),
         bobY + (this.swayY + this.swayAccY) - drawDrop - crouchDrop - this.landDip,
@@ -1096,8 +753,6 @@ export class ViewModel {
         this.grenadePrimeT,
         this.grenadeThrowing,
         this.grenadeThrowT,
-        this.grenadeCockAtRelease,
-        dt,
       );
       if (this.grenadeThrowing && this.grenadeThrowT >= 0.28) {
         this.grenadeHiddenAfterThrow = true;
@@ -1129,13 +784,13 @@ export class ViewModel {
     this.grenadeRigs.forEach((rig) => disposeFallbackGrenade(rig));
     this.grenadeRigs.clear();
     this.grenadeRoot.clear();
-    this.authoredRigs.forEach((rig) => {
+    this.builds.forEach(({ rig }) => {
       this.scene.remove(rig.group);
       rig.dispose();
     });
-    this.authoredRigs.clear();
+    this.builds.clear();
+    this.current = null;
     this.geometries.forEach((g) => g.dispose());
-    Object.values(this.mats).forEach((m) => m.dispose());
     this.flashMat.dispose();
   }
 }

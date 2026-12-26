@@ -2,7 +2,7 @@
  * Weapon finishes (7 tactical & designer skins).
  *
  * Resolves cleanly against both material systems:
- *   - `proc`  -> procedural weapons (MP5 / Deagle / AWP until authored GLBs ship)
+ *   - `proc`  -> representative colours for UI swatches and placeholder meshes
  *   - `zones` -> 3-channel RGB recoloring palettes applied via Astra's luminance-
  *                preserving `Zones` mask on authored PBR rifles (AK-47, M4A1,
  *                and future AWM), preserving 100% of baked wood grain, brushed

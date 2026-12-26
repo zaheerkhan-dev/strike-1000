@@ -8,9 +8,8 @@
  * engine reads `x(i)` / `z(i)` instead of the static map table, so a
  * knocked-away rifle can still be picked up.
  *
- * Rendering stays at one instanced draw call per rifle family: the procedural
- * placeholder box mesh covers weapons without an authored LOD2 asset, and
- * `hydrateAuthored()` swaps AK-47 / M4A1 pads onto their real LOD2 geometry.
+ * Rendering stays at one instanced draw call per weapon: a placeholder box mesh
+ * covers pads until `hydrateAuthored()` swaps them onto the real LOD2 geometry.
  */
 import * as THREE from '../three';
 import { CEILING_Y } from '../constants';

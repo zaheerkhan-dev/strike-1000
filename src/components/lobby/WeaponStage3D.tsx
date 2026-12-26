@@ -1,10 +1,8 @@
 /**
  * Interactive 3D WebGL Weapon Showcase Turntable for the Armory screen.
  *
- * Renders authored `LOD0` PBR models (AK-47 & M4A1) via `loadWeaponViewModel()`
- * with live 7-skin Zone recoloring, Red-Dot Optic toggle, and M4A1 Suppressor
- * preview — and cleanly falls back to live-skinned 3D procedural geometry for
- * MP5 / Deagle / AWP until authored GLBs ship.
+ * Renders the `LOD0` PBR model of any weapon via `loadWeaponViewModel()` with live
+ * 7-skin Zone recoloring, Red-Dot Optic toggle, and M4A1 Suppressor preview.
  *
  * Strictly disposes ONLY its local WebGLRenderer, studio PMREM, and showcase rig
  * on unmount, keeping shared weapon asset caches hot for instant match entry.
@@ -12,19 +10,14 @@
 import { useEffect, useRef, useState } from 'react';
 import * as THREE from '../../game/three';
 import type { SkinId, WeaponId } from '../../game/types';
-import { getBotWeapon } from '../../game/renderer/bot-weapons';
 import { buildArenaEnvMap } from '../../game/renderer/env-map';
-import { SKINS } from '../../game/renderer/skins';
 import {
-  hasAuthoredWeapon,
   loadWeaponViewModel,
   type WeaponViewModelRig,
 } from '../../game/renderer/weapon-models';
 
-const SHOWCASE_BOUNDS = new THREE.Box3(
-  new THREE.Vector3(-0.08, -0.14, -0.44),
-  new THREE.Vector3(0.08, 0.14, 0.44),
-);
+/** On-stage length: sidearms and SMGs stay visibly smaller than rifles. */
+const STAGE_LENGTH: Readonly<Record<WeaponId, number>> = { 1: 0.8, 2: 0.8, 3: 0.66, 4: 0.46, 5: 0.92 };
 
 export function WeaponStage3D({
   weaponId,
@@ -54,8 +47,6 @@ export function WeaponStage3D({
   const stageRef = useRef<{
     holder: THREE.Group;
     authoredRig: WeaponViewModelRig | null;
-    procMesh: THREE.Mesh | null;
-    procMat: THREE.MeshStandardMaterial | null;
     yaw: number;
     pitch: number;
     dist: number;
@@ -147,8 +138,6 @@ export function WeaponStage3D({
     const st = {
       holder,
       authoredRig: null as WeaponViewModelRig | null,
-      procMesh: null as THREE.Mesh | null,
-      procMat: null as THREE.MeshStandardMaterial | null,
       yaw: HERO_YAW,
       pitch: HERO_PITCH,
       dist: HERO_DIST,
@@ -317,7 +306,6 @@ export function WeaponStage3D({
       dom.removeEventListener('webglcontextlost', onContextLost);
       dom.removeEventListener('webglcontextrestored', onContextRestored);
       st.authoredRig?.dispose();
-      st.procMat?.dispose();
       discGeo.dispose();
       discMat.dispose();
       ringGeo.dispose();
@@ -356,72 +344,40 @@ export function WeaponStage3D({
     st.holder.clear();
     st.authoredRig?.dispose();
     st.authoredRig = null;
-    st.procMat?.dispose();
-    st.procMat = null;
-    st.procMesh = null;
 
-    if (hasAuthoredWeapon(weaponId)) {
-      void loadWeaponViewModel(weaponId, SHOWCASE_BOUNDS)
-        .then((rig) => {
-          if (!active || !stageRef.current || stageRef.current.loadSeq !== seq) {
-            rig.dispose();
-            return;
-          }
-          // Orient weapon side profile cleanly (+X right) and frame strictly on Body + Magazine
-          // so hidden suppressors never shrink or shift M4A1 framing.
-          const wrap = new THREE.Group();
-          rig.group.rotation.y = Math.PI / 2;
-          wrap.add(rig.group);
-          wrap.updateMatrixWorld(true);
+    void loadWeaponViewModel(weaponId)
+      .then((rig) => {
+        if (!active || !stageRef.current || stageRef.current.loadSeq !== seq) {
+          rig.dispose();
+          return;
+        }
+        // Orient weapon side profile cleanly (+X right) and frame strictly on Body + Magazine
+        // so hidden suppressors never shrink or shift M4A1 framing.
+        const wrap = new THREE.Group();
+        rig.group.rotation.y = Math.PI / 2;
+        wrap.add(rig.group);
+        wrap.updateMatrixWorld(true);
 
-          const box = new THREE.Box3().setFromObject(rig.body);
-          if (rig.magazine) box.union(new THREE.Box3().setFromObject(rig.magazine));
-          const center = box.getCenter(new THREE.Vector3());
-          const size = box.getSize(new THREE.Vector3());
-          const normScale = 0.8 / Math.max(0.2, size.x);
-          rig.group.position.sub(center);
-          wrap.scale.setScalar(normScale);
+        const box = new THREE.Box3().setFromObject(rig.body);
+        if (rig.magazine) box.union(new THREE.Box3().setFromObject(rig.magazine));
+        const center = box.getCenter(new THREE.Vector3());
+        const size = box.getSize(new THREE.Vector3());
+        const normScale = STAGE_LENGTH[weaponId] / Math.max(0.2, size.x);
+        rig.group.position.sub(center);
+        wrap.scale.setScalar(normScale);
 
-          const latest = propsRef.current;
-          rig.applySkin(latest.skinId);
-          rig.setOpticVisible(latest.opticVisible);
-          if (weaponId === 2) rig.setSilenced(latest.silenced);
+        const latest = propsRef.current;
+        rig.applySkin(latest.skinId);
+        rig.setOpticVisible(latest.opticVisible);
+        if (weaponId === 2) rig.setSilenced(latest.silenced);
 
-          st.authoredRig = rig;
-          st.holder.add(wrap);
-          setLoading(false);
-        })
-        .catch(() => {
-          if (active && stageRef.current?.loadSeq === seq) setLoading(false);
-        });
-    } else {
-      // Crisp 3D procedural preview for MP5 / Deagle / AWP until authored GLBs ship
-      const spec = getBotWeapon(weaponId);
-      const skin = SKINS[propsRef.current.skinId] ?? SKINS.factory;
-      const mat = new THREE.MeshStandardMaterial({
-        color: skin.proc.metal,
-        roughness: 0.42,
-        metalness: 0.65,
+        st.authoredRig = rig;
+        st.holder.add(wrap);
+        setLoading(false);
+      })
+      .catch(() => {
+        if (active && stageRef.current?.loadSeq === seq) setLoading(false);
       });
-      const mesh = new THREE.Mesh(spec.geo, mat);
-      const wrap = new THREE.Group();
-      mesh.rotation.y = Math.PI / 2;
-      wrap.add(mesh);
-      wrap.updateMatrixWorld(true);
-
-      const box = new THREE.Box3().setFromObject(wrap);
-      const center = box.getCenter(new THREE.Vector3());
-      const size = box.getSize(new THREE.Vector3());
-      const targetLen = weaponId === 4 ? 0.46 : weaponId === 3 ? 0.64 : 0.92;
-      const s = targetLen / Math.max(0.15, size.x);
-      mesh.position.sub(center);
-      wrap.scale.setScalar(s);
-
-      st.procMesh = mesh;
-      st.procMat = mat;
-      st.holder.add(wrap);
-      setLoading(false);
-    }
 
     return () => {
       active = false;
@@ -436,10 +392,6 @@ export function WeaponStage3D({
       st.authoredRig.applySkin(skinId);
       st.authoredRig.setOpticVisible(opticVisible);
       if (weaponId === 2) st.authoredRig.setSilenced(silenced);
-    } else if (st.procMat) {
-      const skin = SKINS[skinId] ?? SKINS.factory;
-      st.procMat.color.setHex(skin.proc.metal);
-      st.procMat.needsUpdate = true;
     }
   }, [skinId, opticVisible, silenced, weaponId]);
 

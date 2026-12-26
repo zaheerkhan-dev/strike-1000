@@ -10,11 +10,10 @@
  * Re-exports `SettingsPanel` so in-match `PauseMenu` keeps working with zero regressions.
  */
 import { useEffect, useState } from 'react';
-import * as THREE from '../game/three';
 import type { MatchSettings } from '../game/types';
 import { DEFAULT_CT_LOADOUT } from '../game/renderer/character-catalog';
 import { preloadLoadoutAssets } from '../game/renderer/character-assets';
-import { hasAuthoredWeapon, loadWeaponViewModel } from '../game/renderer/weapon-models';
+import { loadWeaponViewModel } from '../game/renderer/weapon-models';
 import { ArmoryScreen } from './lobby/ArmoryScreen';
 import { LobbyTopBar, type LobbyScreenId } from './lobby/LobbyTopBar';
 import { MatchSetupDrawer } from './lobby/MatchSetupDrawer';
@@ -51,15 +50,9 @@ export function Lobby({
     const warm = (): void => {
       if (cancelled) return;
       void preloadLoadoutAssets(DEFAULT_CT_LOADOUT).catch(() => undefined);
-      if (hasAuthoredWeapon(settings.startWeapon)) {
-        const bounds = new THREE.Box3(
-          new THREE.Vector3(-0.08, -0.14, -0.44),
-          new THREE.Vector3(0.08, 0.14, 0.44),
-        );
-        void loadWeaponViewModel(settings.startWeapon, bounds)
-          .then((rig) => rig.dispose())
-          .catch(() => undefined);
-      }
+      void loadWeaponViewModel(settings.startWeapon)
+        .then((rig) => rig.dispose())
+        .catch(() => undefined);
     };
     const w = window as unknown as {
       requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;

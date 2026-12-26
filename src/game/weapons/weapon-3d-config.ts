@@ -1,20 +1,14 @@
 /**
- * STRIKE 1000 — Single Declarative 3D Weapon Contract (`WEAPON_3D_CONFIGS`).
+ * STRIKE 1000 � Single Declarative 3D Weapon Contract (`WEAPON_3D_CONFIGS`).
  *
- * Consolidates EVERY per-weapon 3D transform, hand grip profile, reload magazine
- * handoff matrix, recoil spring profile, ADS FOV, sprint-tuck cant, crouch roll,
- * and draw wrist-roll into ONE config table.
- *
- * Adding future authored weapons (AWM, MP5, Desert Eagle, etc.) requires adding
- * or updating ONE entry here + registering its GLB paths in `weapon-models.ts` —
- * zero scattered magic offsets across 5 renderer files!
+ * Every per-weapon 3D transform, magazine motion, recoil spring profile, ADS FOV, sprint
+ * cant, crouch roll and draw roll in one table. A new weapon needs one entry here, its GLB
+ * paths in `weapon-models.ts`, and a solved grip from `scripts/handrig/grips.py`; hand
+ * offsets are never written by hand.
  */
 import type { WeaponId } from '../types';
 
 export type Vec3Tuple = readonly [number, number, number];
-export type GripProfileId = 'm4' | 'ak' | 'side' | 'none';
-/** Dedicated 1st-person left-hand morph style covering every firearm class permanently. */
-export type FpGripStyle = 'rail' | 'slim' | 'pistol';
 
 /** Exact 3rd-person WeaponSocket mount & barrel muzzle offset (metres). */
 export interface SocketWeaponFit {
@@ -23,12 +17,16 @@ export interface SocketWeaponFit {
   readonly muzzleSocket: Vec3Tuple;
 }
 
-/** 1st-person fallback WeaponSocket mount for procedural weapons awaiting GLBs. */
-export interface ProcSocketFit {
-  readonly scale: number;
-  readonly pos: Vec3Tuple;
-  /** Optional Euler [x, y, z] (rad) aligning WeaponSocket into weapon biomechanics (e.g. -28 deg isosceles pistol). */
-  readonly rot?: Vec3Tuple;
+/** How the magazine leaves the weapon (WeaponSocket space). */
+export interface MagazineMotion {
+  /** Unit direction the magazine is drawn along. */
+  readonly axis: Vec3Tuple;
+  /** Distance (m) drawn along `axis` before the hand leaves for the pouch. */
+  readonly travel: number;
+  /** Rotation (rad about +X) that unlatches it, e.g. rocking an AK magazine forward. */
+  readonly rock: number;
+  /** Point the rock pivots around. */
+  readonly pivot: Vec3Tuple;
 }
 
 /**
@@ -60,21 +58,14 @@ export interface SprintPoseSpec {
 
 export interface Weapon3DConfig {
   readonly id: WeaponId;
-  readonly gripProfile: GripProfileId;
-  /** First-person 0-gap left-hand morph style (`rail`=M4/AWP, `slim`=AK/MP5, `pistol`=Deagle). */
-  readonly fpGripStyle: FpGripStyle;
-  /** Dedicated CS2 first-person idle clip (`FP_Idle_Rifle`, `FP_Idle_SMG`, `FP_Idle_Pistol`). */
-  readonly fpIdleClip: 'FP_Idle_Rifle' | 'FP_Idle_SMG' | 'FP_Idle_Pistol';
-  /** True when weapon uses pistol upper-body clips (`Idle_Pistol` / `Reload_Pistol`). */
+  /** True when the weapon uses the pistol body clips (`Idle_Pistol` / `Reload_Pistol`). */
   readonly isPistol: boolean;
-  /** True when weapon activates the AK-47 handguard arm override tracks. */
-  readonly useAkArmOverride: boolean;
-  /** First-person hip resting camera-space base position (metres). */
+  /** First-person hip position of the WeaponSocket origin (top of the pistol grip), camera space (m). */
   readonly hipBasePos: Vec3Tuple;
   /** First-person hip resting convergence rotation [pitch, yaw, roll] (rad), blended to 0 in ADS. */
   readonly hipBaseRot: Vec3Tuple;
-  /** Exact ADS camera-space Z eye-relief target (metres), invariant to hipBasePos.z tuning. */
-  readonly adsTargetZ: {
+  /** Distance (m) from the eye to the active sight in ADS. */
+  readonly adsEyeRelief: {
     readonly optic: number;
     readonly iron: number;
   };
@@ -82,14 +73,11 @@ export interface Weapon3DConfig {
   readonly adsFov: {
     readonly optic: number;
     readonly iron: number;
-    readonly proc: number;
   };
   /** 3rd-person WeaponSocket mount & muzzle tip. */
   readonly socketFit: SocketWeaponFit;
-  /** 1st-person procedural fallback socket mount (ignored once authored GLB is registered). */
-  readonly procSocketFit: ProcSocketFit;
-  /** Exact LeftHand -> WeaponSocket column-major 4x4 matrix during `Reload_Rifle` mag detach. */
-  readonly reloadMagHandToSocket?: readonly number[];
+  /** Magazine removal path used by both first- and third-person reloads. */
+  readonly reload: MagazineMotion;
   /** Analytical Hooke's Law spring-damper recoil profile. */
   readonly recoil: VmRecoilProfile;
   /** Tactical sprint low-ready cant. */
@@ -101,31 +89,23 @@ export interface Weapon3DConfig {
 }
 
 export const VM_FOV_HIP = 63;
+/** One view scale for every weapon, so hands keep their size when switching. */
+export const VM_SCALE = 1.12;
 
 export const WEAPON_3D_CONFIGS: Readonly<Record<WeaponId, Weapon3DConfig>> = {
   1: {
     id: 1,
-    gripProfile: 'ak',
-    fpGripStyle: 'slim',
-    fpIdleClip: 'FP_Idle_Rifle',
     isPistol: false,
-    useAkArmOverride: true,
-    hipBasePos: [0.21, -0.168, -0.385],
+    hipBasePos: [0.16, -0.145, -0.31],
     hipBaseRot: [0.015, 0.082, -0.025],
-    adsTargetZ: { optic: -0.455, iron: -0.495 },
-    adsFov: { optic: 44, iron: 46, proc: 48 },
+    adsEyeRelief: { optic: 0.4, iron: 0.6 },
+    adsFov: { optic: 44, iron: 46 },
     socketFit: {
       scale: 0.855,
       pos: [0, -0.151335, -0.176129],
       muzzleSocket: [0, 0.0514, -0.6031],
     },
-    procSocketFit: { scale: 1.2, pos: [0, -0.072, 0.055] },
-    reloadMagHandToSocket: [
-      0.6772329002105829, -0.07286967658718234, -0.7321510615843929, 0.0,
-      0.42871367069953725, 0.8477912260240855, 0.31217691389710134, 0.0,
-      0.5979632866247238, -0.5252997583070252, 0.6053924151806349, 0.0,
-      0.14382725666308555, 0.03629848673618456, 0.0734267673321599, 1.0,
-    ],
+    reload: { axis: [0, -0.985, -0.174], travel: 0.13, rock: -0.42, pivot: [0, -0.005, -0.12] },
     recoil: {
       hipZVel: 1.65,
       hipZMax: 0.048,
@@ -149,27 +129,17 @@ export const WEAPON_3D_CONFIGS: Readonly<Record<WeaponId, Weapon3DConfig>> = {
 
   2: {
     id: 2,
-    gripProfile: 'm4',
-    fpGripStyle: 'rail',
-    fpIdleClip: 'FP_Idle_Rifle',
     isPistol: false,
-    useAkArmOverride: false,
-    hipBasePos: [0.21, -0.165, -0.38],
+    hipBasePos: [0.16, -0.145, -0.31],
     hipBaseRot: [0.015, 0.082, -0.025],
-    adsTargetZ: { optic: -0.455, iron: -0.495 },
-    adsFov: { optic: 44, iron: 46, proc: 48 },
+    adsEyeRelief: { optic: 0.36, iron: 0.36 },
+    adsFov: { optic: 44, iron: 46 },
     socketFit: {
       scale: 0.85,
       pos: [0, -0.1224, -0.153],
       muzzleSocket: [0, 0.0642, -0.5769],
     },
-    procSocketFit: { scale: 1.2, pos: [0, -0.071, 0.052] },
-    reloadMagHandToSocket: [
-      0.6772329002105828, -0.07286967658718209, -0.7321510615843929, 0.0,
-      0.6073745617812709, 0.6170000604367635, 0.5004067429771774, 0.0,
-      0.41527297684381226, -0.7835819832167351, 0.4621119923909499, 0.0,
-      0.10583641830877788, 0.0075255515029666814, 0.041149324710863334, 1.0,
-    ],
+    reload: { axis: [0, -0.995, -0.1], travel: 0.15, rock: 0, pivot: [0, 0, 0] },
     recoil: {
       hipZVel: 1.38,
       hipZMax: 0.042,
@@ -193,21 +163,17 @@ export const WEAPON_3D_CONFIGS: Readonly<Record<WeaponId, Weapon3DConfig>> = {
 
   3: {
     id: 3,
-    gripProfile: 'm4',
-    fpGripStyle: 'slim',
-    fpIdleClip: 'FP_Idle_SMG',
     isPistol: false,
-    useAkArmOverride: false,
-    hipBasePos: [0.19, -0.162, -0.36],
+    hipBasePos: [0.155, -0.14, -0.33],
     hipBaseRot: [0.014, 0.072, -0.022],
-    adsTargetZ: { optic: -0.36, iron: -0.38 },
-    adsFov: { optic: 46, iron: 47, proc: 48 },
+    adsEyeRelief: { optic: 0.36, iron: 0.36 },
+    adsFov: { optic: 46, iron: 47 },
     socketFit: {
       scale: 1.0,
-      pos: [0, -0.018, 0.004],
-      muzzleSocket: [0, 0.052, -0.4],
+      pos: [0, 0, 0],
+      muzzleSocket: [0, 0.052, -0.4045],
     },
-    procSocketFit: { scale: 1.0, pos: [0, 0, 0] },
+    reload: { axis: [0, -0.995, -0.1], travel: 0.15, rock: -0.12, pivot: [0, 0.006, -0.1168] },
     recoil: {
       hipZVel: 0.98,
       hipZMax: 0.032,
@@ -231,25 +197,17 @@ export const WEAPON_3D_CONFIGS: Readonly<Record<WeaponId, Weapon3DConfig>> = {
 
   4: {
     id: 4,
-    gripProfile: 'side',
-    fpGripStyle: 'pistol',
-    fpIdleClip: 'FP_Idle_Pistol',
     isPistol: true,
-    useAkArmOverride: false,
-    hipBasePos: [0.148, -0.118, -0.37],
+    hipBasePos: [0.12, -0.125, -0.4],
     hipBaseRot: [0.012, 0.055, -0.015],
-    adsTargetZ: { optic: -0.38, iron: -0.38 },
-    adsFov: { optic: 48, iron: 48, proc: 48 },
+    adsEyeRelief: { optic: 0.5, iron: 0.5 },
+    adsFov: { optic: 48, iron: 48 },
     socketFit: {
       scale: 1.0,
-      pos: [0, -0.033, -0.008],
-      muzzleSocket: [0, 0.046, -0.215],
+      pos: [0, 0, 0],
+      muzzleSocket: [0, 0.046, -0.212],
     },
-    procSocketFit: {
-      scale: 1.0,
-      pos: [-0.008, 0, -0.02],
-      rot: [0, (-28 * Math.PI) / 180, 0],
-    },
+    reload: { axis: [0, -0.963, 0.27], travel: 0.13, rock: 0, pivot: [0, 0, 0] },
     recoil: {
       hipZVel: 2.25,
       hipZMax: 0.062,
@@ -273,21 +231,17 @@ export const WEAPON_3D_CONFIGS: Readonly<Record<WeaponId, Weapon3DConfig>> = {
 
   5: {
     id: 5,
-    gripProfile: 'm4',
-    fpGripStyle: 'rail',
-    fpIdleClip: 'FP_Idle_Rifle',
     isPistol: false,
-    useAkArmOverride: false,
-    hipBasePos: [0.215, -0.185, -0.42],
+    hipBasePos: [0.165, -0.165, -0.31],
     hipBaseRot: [0.015, 0.075, -0.022],
-    adsTargetZ: { optic: -0.46, iron: -0.48 },
-    adsFov: { optic: 44, iron: 46, proc: 48 },
+    adsEyeRelief: { optic: 0.4, iron: 0.4 },
+    adsFov: { optic: 44, iron: 46 },
     socketFit: {
       scale: 1.0,
-      pos: [0, -0.022, 0.0],
-      muzzleSocket: [0, 0.088, -0.84],
+      pos: [0, 0, 0],
+      muzzleSocket: [0, 0.092, -0.848],
     },
-    procSocketFit: { scale: 1.0, pos: [0, 0, 0] },
+    reload: { axis: [0, -1, 0], travel: 0.12, rock: 0, pivot: [0, 0, 0] },
     recoil: {
       hipZVel: 2.85,
       hipZMax: 0.078,

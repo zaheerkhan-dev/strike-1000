@@ -2,7 +2,7 @@
  * Interactive 3D WebGL Operator Pedestal for the PUBG-style `OPERATOR` Wardrobe.
  *
  * Mounts our real modular 8-part Counter-Terrorist (`ModularOperatorRig`) on a
- * single shared 19-bone skeleton and toggles all 7 outfit slots + sub-groups
+ * single shared skeleton and toggles all 7 outfit slots + sub-groups
  * (`Headset`, `Microphone`, `Slot_KneePads`, `Slot_Holster`, `Slot_Belt`) live.
  *
  * Strictly disposes ONLY its local WebGLRenderer, studio PMREM, and rig instance

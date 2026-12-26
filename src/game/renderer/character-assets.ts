@@ -2,7 +2,7 @@
  * STRIKE 1000 — Lazy Modular Character Asset Loader & Shared GPU Resource Cache.
  *
  * Fetches binary `.glb` models directly from `public/models/characters/` via
- * `fetch()` + `GLTFLoader.parse()`, validates exact 19-bone `OperatorRig` joint
+ * `fetch()` + `GLTFLoader.parse()`, validates exact `OperatorRig` joint
  * alignment, preserves Astra's authored PBR roughness/metalness/specular
  * materials, applies a safe r171-guarded `OperatorSkin` wrap-diffuse hook on
  * `BaseOperator`, and shares every `BufferGeometry`, `Material`, and `Texture`
@@ -46,24 +46,17 @@ export interface OperatorAnimationPack {
   readonly clips: ReadonlyMap<string, THREE.AnimationClip>;
   /** Lower-body (hips + legs, 7 bone tracks) split clips shared immutably across all bots. */
   readonly lowerClips: ReadonlyMap<string, THREE.AnimationClip>;
-  /** Upper-body (spine + head + arms, 12 bone tracks) M4 / default profile shared immutably. */
+  /** Upper-body (spine + head + arms, 12 bone tracks) split clips shared immutably. */
   readonly upperClips: ReadonlyMap<string, THREE.AnimationClip>;
-  /** Upper-body (12 bone tracks) with AK-47 arm overrides pre-decoded once and shared immutably. */
-  readonly upperClipsAk: ReadonlyMap<string, THREE.AnimationClip>;
   readonly socketPos: THREE.Vector3;
   readonly socketQuat: THREE.Quaternion;
   readonly socketScale: THREE.Vector3;
 }
 
 const UPPER_TRACK_RE = /^(Spine2?|Head|Neck|(Left|Right)(Shoulder|Arm|ForeArm|Hand))\./;
-const AK_ARM_BONES = [
-  'LeftArm',
-  'LeftForeArm',
-  'LeftHand',
-  'RightArm',
-  'RightForeArm',
-  'RightHand',
-] as const;
+
+/** Core body, forearm twists, then five three-joint fingers per hand (see scripts/handrig/export.py). */
+export const OPERATOR_JOINT_COUNT = 51;
 
 /* ----------------------------------------------------- shared caches */
 
@@ -270,7 +263,7 @@ export function setCharacterAnisotropy(aniso: number): void {
   });
 }
 
-/** Load & cache the 19-bone BaseOperator V9 template once. */
+/** Load & cache the BaseOperator template once. */
 export function loadBaseOperatorTemplate(): Promise<BaseOperatorTemplate> {
   if (baseCached) return Promise.resolve(baseCached);
   if (!basePromise) {
@@ -286,8 +279,8 @@ export function loadBaseOperatorTemplate(): Promise<BaseOperatorTemplate> {
         scene.updateMatrixWorld(true);
 
         const skel = findFirstSkeleton(scene);
-        if (!skel || skel.bones.length !== 19) {
-          throw new Error(`Expected 19-bone OperatorRig on BaseOperator, got ${skel?.bones.length ?? 0}`);
+        if (!skel || skel.bones.length !== OPERATOR_JOINT_COUNT) {
+          throw new Error(`Expected ${OPERATOR_JOINT_COUNT}-bone OperatorRig on BaseOperator, got ${skel?.bones.length ?? 0}`);
         }
 
         const hips = skel.bones.find((b) => b.name === 'Hips');
@@ -311,7 +304,7 @@ export function loadBaseOperatorTemplate(): Promise<BaseOperatorTemplate> {
   return basePromise;
 }
 
-/** Load & cache a single detachable outfit slot template, validated against BaseOperator's 19-bone bind pose. */
+/** Load & cache a single detachable outfit slot template, validated against BaseOperator's bind pose. */
 export function loadOutfitItemTemplate(itemId: string): Promise<SlotAssetTemplate> {
   const hit = slotCached.get(itemId);
   if (hit) return Promise.resolve(hit);
@@ -424,42 +417,7 @@ function splitClipLayer(clip: THREE.AnimationClip, upper: boolean): THREE.Animat
   );
 }
 
-/** Decode Astra's Int16-packed `akSupport` quaternion tracks once into a cloned upper clip. */
-function buildAkUpperClip(
-  upperClip: THREE.AnimationClip,
-  akB64: string,
-): THREE.AnimationClip {
-  const clone = upperClip.clone();
-  clone.name = `${upperClip.name}_ak`;
-  const bin = atob(akB64);
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-  const data = new Int16Array(bytes.buffer);
-
-  for (let bi = 0; bi < AK_ARM_BONES.length; bi++) {
-    const trackName = `${AK_ARM_BONES[bi]}.quaternion`;
-    const tr = clone.tracks.find((t) => t.name === trackName);
-    if (!tr) continue;
-    const len = tr.values.length;
-    const out = new Float32Array(len);
-    const baseOff = bi * len;
-    for (let j = 0; j < len; j += 4) {
-      const x = data[baseOff + j];
-      const y = data[baseOff + j + 1];
-      const z = data[baseOff + j + 2];
-      const w = data[baseOff + j + 3];
-      const inv = 1 / (Math.hypot(x, y, z, w) || 1);
-      out[j] = x * inv;
-      out[j + 1] = y * inv;
-      out[j + 2] = z * inv;
-      out[j + 3] = w * inv;
-    }
-    tr.values = out;
-  }
-  return clone;
-}
-
-/** Load & cache the 20-clip V9 `operator_animations.glb` once, pre-splitting lower/upper/AK layers. */
+/** Load & cache the 20-clip V9 `operator_animations.glb` once, pre-splitting lower/upper layers. */
 export function loadOperatorAnimations(): Promise<OperatorAnimationPack> {
   if (animCached) return Promise.resolve(animCached);
   if (!animPromise) {
@@ -474,30 +432,23 @@ export function loadOperatorAnimations(): Promise<OperatorAnimationPack> {
         if (!socketNode) {
           throw new Error('operator_animations.glb missing WeaponSocket node');
         }
-        const akMap = (gltf.scene.userData?.akSupport ?? {}) as Record<string, string>;
 
         const clips = new Map<string, THREE.AnimationClip>();
         const lowerClips = new Map<string, THREE.AnimationClip>();
         const upperClips = new Map<string, THREE.AnimationClip>();
-        const upperClipsAk = new Map<string, THREE.AnimationClip>();
 
         for (const clip of gltf.animations) {
           clips.set(clip.name, clip);
           const lower = splitClipLayer(clip, false);
           if (lower.tracks.length > 0) lowerClips.set(clip.name, lower);
           const upper = splitClipLayer(clip, true);
-          if (upper.tracks.length > 0) {
-            upperClips.set(clip.name, upper);
-            const akB64 = akMap[clip.name];
-            upperClipsAk.set(clip.name, akB64 ? buildAkUpperClip(upper, akB64) : upper);
-          }
+          if (upper.tracks.length > 0) upperClips.set(clip.name, upper);
         }
 
         const pack: OperatorAnimationPack = {
           clips,
           lowerClips,
           upperClips,
-          upperClipsAk,
           socketPos: socketNode.position.clone(),
           socketQuat: socketNode.quaternion.clone(),
           socketScale: socketNode.scale.clone(),

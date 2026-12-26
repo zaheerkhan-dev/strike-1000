@@ -10,19 +10,16 @@
  *   - Spawn-Floor Pickups (single merged `LOD2` geometry for 1-draw-call
  *     `InstancedMesh` rendering per rifle type!).
  *
- * Adding future authored models (AWM, MP5, Deagle) requires only registering
- * one declarative `WeaponAssetDef` entry in `WEAPON_REGISTRY`.
+ * Adding a weapon requires only one declarative `WeaponAssetDef` entry in `WEAPON_REGISTRY`.
  */
 import * as THREE from '../three';
 import type { SkinId, WeaponId } from '../types';
-import { SOCKET_WEAPON_FITS } from './hand-grips';
+import { VM_SCALE, WEAPON_3D_CONFIGS } from '../weapons/weapon-3d-config';
 import { SKINS } from './skins';
 
 const GLTF_LOADER_URL = 'https://esm.sh/three@0.171.0/examples/jsm/loaders/GLTFLoader.js';
 
 type Vec3Tuple = readonly [number, number, number];
-
-export type MagReloadStyle = 'rock-ak' | 'drop-stanag';
 
 interface SuppressorSpec {
   /** Center of barrel bore in baked normalized weapon space (-Z forward, +Y up). */
@@ -49,18 +46,15 @@ interface WeaponAssetDef {
   defaultOpticVisible: boolean;
   /** Real-world display length (m) when lying on the arena floor as a pickup. */
   worldLength: number;
-  /** Baked normalized space coordinates (-Z muzzle, +Y up, +X right receiver). */
+  /** GLB space coordinates (-Z muzzle, +Y up, +X right receiver). */
   muzzleLocal: Vec3Tuple;
   ironSightLocal: Vec3Tuple;
-  opticReticleLocal: Vec3Tuple;
-  gripLocal: Vec3Tuple;
-  supportLocal: Vec3Tuple;
-  magGrabLocal: Vec3Tuple;
-  reloadStyle: MagReloadStyle;
+  /** Red-dot centre; only for models with an `Optic` node. */
+  opticReticleLocal?: Vec3Tuple;
   suppressor?: SuppressorSpec;
 }
 
-const WEAPON_REGISTRY: Partial<Record<WeaponId, WeaponAssetDef>> = {
+const WEAPON_REGISTRY: Record<WeaponId, WeaponAssetDef> = {
   1: {
     id: 1,
     lod0GlbUrl: '/models/weapons/ak47-lod0.glb',
@@ -75,11 +69,7 @@ const WEAPON_REGISTRY: Partial<Record<WeaponId, WeaponAssetDef>> = {
     muzzleLocal: [0, 0.2371, -0.4994],
     ironSightLocal: [0, 0.292, -0.055],
     opticReticleLocal: [0, 0.3278, 0.0954],
-    gripLocal: [-0.012, 0.128, 0.195],
-    supportLocal: [-0.006, 0.168, -0.138],
-    magGrabLocal: [-0.014, 0.088, -0.018],
-    reloadStyle: 'rock-ak',
-  },
+          },
   2: {
     id: 2,
     lod0GlbUrl: '/models/weapons/m4a1-lod0.glb',
@@ -94,11 +84,7 @@ const WEAPON_REGISTRY: Partial<Record<WeaponId, WeaponAssetDef>> = {
     muzzleLocal: [0, 0.2195, -0.4987],
     ironSightLocal: [0, 0.286, -0.02],
     opticReticleLocal: [0, 0.3024, 0.0537],
-    gripLocal: [-0.012, 0.105, 0.174],
-    supportLocal: [-0.006, 0.172, -0.152],
-    magGrabLocal: [-0.014, 0.068, 0.015],
-    reloadStyle: 'drop-stanag',
-    suppressor: {
+            suppressor: {
       boreY: 0.2195,
       rearZ: -0.466,
       frontZ: -0.662,
@@ -106,6 +92,48 @@ const WEAPON_REGISTRY: Partial<Record<WeaponId, WeaponAssetDef>> = {
       collarRadius: 0.0222,
       suppressedTip: [0, 0.2195, -0.672],
     },
+  },
+  3: {
+    id: 3,
+    lod0GlbUrl: '/models/weapons/mp5-lod0.glb',
+    lod2GlbUrl: '/models/weapons/mp5-lod2.glb',
+    albedoUrl: '/textures/weapons/mp5-albedo.webp',
+    normalUrl: '/textures/weapons/mp5-normal.webp',
+    ormUrl: '/textures/weapons/mp5-orm.webp',
+    zonesUrl: '/textures/weapons/mp5-zones.webp',
+    zoneRefLuma: [69, 43, 145],
+    defaultOpticVisible: false,
+    worldLength: 0.684,
+    muzzleLocal: [0, 0.052, -0.4045],
+    ironSightLocal: [0, 0.0985, 0.014],
+  },
+  4: {
+    id: 4,
+    lod0GlbUrl: '/models/weapons/deagle-lod0.glb',
+    lod2GlbUrl: '/models/weapons/deagle-lod2.glb',
+    albedoUrl: '/textures/weapons/deagle-albedo.webp',
+    normalUrl: '/textures/weapons/deagle-normal.webp',
+    ormUrl: '/textures/weapons/deagle-orm.webp',
+    zonesUrl: '/textures/weapons/deagle-zones.webp',
+    zoneRefLuma: [98, 60, 133],
+    defaultOpticVisible: false,
+    worldLength: 0.27,
+    muzzleLocal: [0, 0.046, -0.212],
+    ironSightLocal: [0, 0.0755, 0.03],
+  },
+  5: {
+    id: 5,
+    lod0GlbUrl: '/models/weapons/awp-lod0.glb',
+    lod2GlbUrl: '/models/weapons/awp-lod2.glb',
+    albedoUrl: '/textures/weapons/awp-albedo.webp',
+    normalUrl: '/textures/weapons/awp-normal.webp',
+    ormUrl: '/textures/weapons/awp-orm.webp',
+    zonesUrl: '/textures/weapons/awp-zones.webp',
+    zoneRefLuma: [62, 72, 129],
+    defaultOpticVisible: false,
+    worldLength: 1.17,
+    muzzleLocal: [0, 0.092, -0.848],
+    ironSightLocal: [0, 0.158, 0.101],
   },
 };
 
@@ -121,16 +149,11 @@ export interface WeaponViewModelRig {
   suppressor: THREE.Group | null;
   unsuppressedTip: THREE.Vector3;
   suppressedTip: THREE.Vector3;
-  grip: THREE.Vector3;
-  support: THREE.Vector3;
-  magGrab: THREE.Vector3;
   ironSightLocal: THREE.Vector3;
   opticSightLocal: THREE.Vector3;
-  /** Exact uniform scale & offset of normalized LOD0 geometry inside `group` (for 0.000 mm FP WeaponSocket alignment). */
-  innerScale: number;
-  innerPos: THREE.Vector3;
+  /** Rear end of the weapon in `group` space (stock or slide). */
+  rearZ: number;
   opticVisible: boolean;
-  reloadStyle: MagReloadStyle;
   applySkin: (skinId: SkinId) => void;
   setOpticVisible: (visible: boolean) => void;
   setSilenced: (silenced: boolean) => THREE.Vector3;
@@ -196,10 +219,6 @@ const worldOpticState = new Map<WeaponId, boolean>([
 ]);
 
 /* ----------------------------------------------------------- helpers */
-
-export function hasAuthoredWeapon(id: WeaponId): boolean {
-  return id in WEAPON_REGISTRY;
-}
 
 async function getLoader() {
   if (!gltfLoaderPromise) {
@@ -301,7 +320,6 @@ function getParsedLod0(id: WeaponId): Promise<ParsedGlbParts> {
   let p = parsedLod0Cache.get(id);
   if (!p) {
     const def = WEAPON_REGISTRY[id];
-    if (!def) return Promise.reject(new Error(`No authored weapon ${id}`));
     const gen = weaponAssetGen;
     p = parseGeometryGlb(def.lod0GlbUrl)
       .then((parts) => {
@@ -326,7 +344,6 @@ function getParsedLod2(id: WeaponId): Promise<ParsedGlbParts> {
   let p = parsedLod2Cache.get(id);
   if (!p) {
     const def = WEAPON_REGISTRY[id];
-    if (!def) return Promise.reject(new Error(`No authored weapon ${id}`));
     const gen = weaponAssetGen;
     p = parseGeometryGlb(def.lod2GlbUrl)
       .then((parts) => {
@@ -374,7 +391,6 @@ function getSharedResources(id: WeaponId): Promise<SharedWeaponResources> {
   let p = resourceCache.get(id);
   if (!p) {
     const def = WEAPON_REGISTRY[id];
-    if (!def) return Promise.reject(new Error(`No authored weapon ${id}`));
     const gen = weaponAssetGen;
     p = (async () => {
       try {
@@ -748,16 +764,12 @@ function buildHollowOpticGeo(
 }
 
 /**
- * Build a 1st-person Hero `LOD0` weapon rig fitted to `targetBounds` (the local
- * bounds of the procedural rifle it replaces). Scales strictly to `Body` length
- * so optional optics and suppressors never distort rifle scale or hand anchors.
+ * Build a first-person `LOD0` rig. `group` is WeaponSocket space (origin at the top of the
+ * pistol grip) times `VM_SCALE`; the same socket fit places the weapon in a bot's hands.
  */
-export async function loadWeaponViewModel(
-  id: WeaponId,
-  targetBounds: THREE.Box3,
-): Promise<WeaponViewModelRig> {
+export async function loadWeaponViewModel(id: WeaponId): Promise<WeaponViewModelRig> {
   const def = WEAPON_REGISTRY[id];
-  if (!def) throw new Error(`Weapon ${id} is not in WEAPON_REGISTRY`);
+  const fit = WEAPON_3D_CONFIGS[id].socketFit;
 
   const [parts, res] = await Promise.all([getParsedLod0(id), getSharedResources(id)]);
   const vmMat = createWeaponPbrMaterial(res.albedoTex, res.normalTex, res.ormTex, false);
@@ -785,14 +797,15 @@ export async function loadWeaponViewModel(
   let hollowOpticGeo: THREE.BufferGeometry | null = null;
   let opticLensGeo: THREE.BufferGeometry | null = null;
   let opticLensMat: THREE.MeshBasicMaterial | null = null;
-  if (parts.opticGeo) {
+  const dot = def.opticReticleLocal;
+  if (parts.opticGeo && dot) {
     optic = new THREE.Group();
     optic.name = 'Optic';
     if (!parts.hollowOpticGeo) {
       parts.hollowOpticGeo = buildHollowOpticGeo(
         parts.opticGeo,
-        def.opticReticleLocal[0],
-        def.opticReticleLocal[1],
+        dot[0],
+        dot[1],
       );
     }
     hollowOpticGeo = parts.hollowOpticGeo;
@@ -810,9 +823,9 @@ export async function loadWeaponViewModel(
     });
     const lensDisc = new THREE.Mesh(opticLensGeo, opticLensMat);
     lensDisc.position.set(
-      def.opticReticleLocal[0],
-      def.opticReticleLocal[1],
-      def.opticReticleLocal[2] - 0.002,
+      dot[0],
+      dot[1],
+      dot[2] - 0.002,
     );
     lensDisc.renderOrder = 2;
     optic.add(lensDisc);
@@ -829,9 +842,9 @@ export async function loadWeaponViewModel(
     });
     opticReticle = new THREE.Sprite(reticleMat);
     opticReticle.position.set(
-      def.opticReticleLocal[0],
-      def.opticReticleLocal[1],
-      def.opticReticleLocal[2],
+      dot[0],
+      dot[1],
+      dot[2],
     );
     opticReticle.scale.setScalar(0.0135);
     opticReticle.renderOrder = 3;
@@ -847,23 +860,11 @@ export async function loadWeaponViewModel(
     inner.add(suppressorObj.group);
   }
 
-  /* Fit strictly to Body Z length (never influenced by hidden optic or suppressor!) */
-  if (!parts.bodyGeo.boundingBox) parts.bodyGeo.computeBoundingBox();
-  const bodyBox = parts.bodyGeo.boundingBox!.clone();
-  if (parts.magGeo) {
-    if (!parts.magGeo.boundingBox) parts.magGeo.computeBoundingBox();
-    const magBox = parts.magGeo.boundingBox!.clone().translate(parts.magPivot);
-    bodyBox.union(magBox);
-  }
-  const bodySize = bodyBox.getSize(new THREE.Vector3());
-  const targetSize = targetBounds.getSize(new THREE.Vector3());
-  const scale = targetSize.z / Math.max(1e-4, bodySize.z);
-  inner.scale.setScalar(scale);
-
-  const scaledCenter = bodyBox.getCenter(new THREE.Vector3()).multiplyScalar(scale);
-  const targetCenter = targetBounds.getCenter(new THREE.Vector3());
-  inner.position.copy(targetCenter).sub(scaledCenter);
+  inner.scale.setScalar(fit.scale * VM_SCALE);
+  inner.position.set(fit.pos[0], fit.pos[1], fit.pos[2]).multiplyScalar(VM_SCALE);
   inner.updateMatrix();
+  if (!parts.bodyGeo.boundingBox) parts.bodyGeo.computeBoundingBox();
+  const rearZ = parts.bodyGeo.boundingBox!.max.z * inner.scale.z + inner.position.z;
 
   const toGroup = (pt: Vec3Tuple): THREE.Vector3 =>
     new THREE.Vector3(pt[0], pt[1], pt[2]).applyMatrix4(inner.matrix);
@@ -872,11 +873,8 @@ export async function loadWeaponViewModel(
   const suppressedTip = def.suppressor
     ? toGroup(def.suppressor.suppressedTip)
     : unsuppressedTip.clone();
-  const grip = toGroup(def.gripLocal);
-  const support = toGroup(def.supportLocal);
-  const magGrab = toGroup(def.magGrabLocal);
   const ironSightLocal = toGroup(def.ironSightLocal);
-  const opticSightLocal = toGroup(def.opticReticleLocal);
+  const opticSightLocal = def.opticReticleLocal ? toGroup(def.opticReticleLocal) : ironSightLocal.clone();
 
   const group = new THREE.Group();
   group.name = `vm_weapon_${id}`;
@@ -894,16 +892,11 @@ export async function loadWeaponViewModel(
     suppressor: suppressorObj ? suppressorObj.group : null,
     unsuppressedTip,
     suppressedTip,
-    grip,
-    support,
-    magGrab,
     ironSightLocal,
     opticSightLocal,
-    innerScale: scale,
-    innerPos: inner.position.clone(),
+    rearZ,
     opticVisible: def.defaultOpticVisible,
-    reloadStyle: def.reloadStyle,
-    applySkin(skinId: SkinId) {
+      applySkin(skinId: SkinId) {
       const nextTex = getOrSynthesizeSkinTexture(res, skinId);
       if (vmMat.map !== nextTex) {
         vmMat.map = nextTex;
@@ -911,8 +904,9 @@ export async function loadWeaponViewModel(
       }
     },
     setOpticVisible(visible: boolean) {
+      if (!optic) return;
       rig.opticVisible = visible;
-      if (optic) optic.visible = visible;
+      optic.visible = visible;
     },
     setSilenced(silenced: boolean): THREE.Vector3 {
       if (suppressorObj) suppressorObj.group.visible = silenced;
@@ -940,12 +934,11 @@ export function loadWeaponWorldLod(
   id: WeaponId,
   targetBounds: THREE.Box3,
 ): Promise<THREE.Group | null> {
-  if (!hasAuthoredWeapon(id)) return Promise.resolve(null);
   let p = worldLodCache.get(id);
   if (!p) {
     p = (async () => {
       try {
-        const def = WEAPON_REGISTRY[id]!;
+        const def = WEAPON_REGISTRY[id];
         const [parts, res] = await Promise.all([getParsedLod2(id), getSharedResources(id)]);
 
         const inner = new THREE.Group();
@@ -998,20 +991,19 @@ export function loadWeaponWorldLod(
 
 /**
  * Load cached 3rd-person `LOD2` template aligned to `0.002 mm` inside `OperatorRig`'s
- * `WeaponSocket` (`M4A1` & `AK-47`). Shares the exact same `res.worldMaterial` and
+ * `WeaponSocket`. Shares the exact same `res.worldMaterial` and
  * `ParsedGlbParts` GPU buffers as `loadWeaponWorldLod` (0 KB extra VRAM!).
  * Keeps `Body`, `Magazine`, and `Optic` as named child meshes for live reload mag swap
  * and optic visibility toggles.
  */
 export function loadWeaponSocketLod(id: WeaponId): Promise<THREE.Group | null> {
-  if (!hasAuthoredWeapon(id)) return Promise.resolve(null);
   let p = socketLodCache.get(id);
   if (!p) {
     const gen = weaponAssetGen;
     p = (async () => {
       try {
-        const def = WEAPON_REGISTRY[id]!;
-        const fit = SOCKET_WEAPON_FITS[id];
+        const def = WEAPON_REGISTRY[id];
+        const fit = WEAPON_3D_CONFIGS[id].socketFit;
         const [parts, res] = await Promise.all([getParsedLod2(id), getSharedResources(id)]);
         if (gen !== weaponAssetGen) return null;
 
@@ -1088,7 +1080,6 @@ export async function loadWeaponPickupGeometry(
   id: WeaponId,
 ): Promise<{ geometry: THREE.BufferGeometry; material: THREE.MeshStandardMaterial } | null> {
   const def = WEAPON_REGISTRY[id];
-  if (!def) return null;
   try {
     const [parts, res] = await Promise.all([getParsedLod2(id), getSharedResources(id)]);
     const chunks: { geo: THREE.BufferGeometry; offset: THREE.Vector3 }[] = [

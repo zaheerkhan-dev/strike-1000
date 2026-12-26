@@ -450,9 +450,8 @@ export function buildStaticScene(
   const pickups = new PickupSystem(PICKUPS, SOLIDS, textures.glow);
   group.add(pickups.group);
 
-  /* Async upgrade of AK-47 & M4A1 floor pads to real 3D LOD2 InstancedMeshes (1 DC each!) */
-  pickups.hydrateAuthored(1);
-  pickups.hydrateAuthored(2);
+  /* Async upgrade of the floor pads to real LOD2 InstancedMeshes (one draw call per weapon) */
+  for (const id of [1, 2, 3, 4, 5] as const) pickups.hydrateAuthored(id);
 
   /* ------------------------------------------------------------ update */
   let prevTime = 0;

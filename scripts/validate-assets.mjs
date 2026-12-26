@@ -1,5 +1,5 @@
 /**
- * STRIKE 1000 — Permanent Asset, Rig, Morph & Orunk-Budget Contract Validator.
+ * STRIKE 1000 — Permanent Asset, Rig, Grip & Orunk-Budget Contract Validator.
  *
  * Run via: `npm run verify:assets` (or `node scripts/validate-assets.mjs`)
  *
@@ -7,16 +7,16 @@
  *   1. Orunk Studio storage caps:
  *        - Tracked text/code files (non-public): <= 12 MiB total, <= 1.5 MiB/file
  *        - Binary public/** assets: <= 50 MiB total, <= 100 files, <= 5 MiB/file (Free cap), 0 `.gz`
- *   2. Modular 19-bone `OperatorRig` contract:
- *        - `base-operator.glb` has exact 19 joints, 6 `Body_*` parts, and 6 hand morph targets
- *        - Every character outfit slot GLB (`ct-*.glb`, future `t-*.glb`, etc.) matches
- *          `base-operator.glb`'s exact joint names and inverseBindMatrices (<= 0.001 m delta!)
- *        - Every glove GLB (`*gloves*.glb`) exposes all 6 hand morph targets
- *   3. Animation pack contract (`operator-animations.glb`):
- *        - `WeaponSocket` node + all 20 base clips + 4 baked grenade clips + `akSupport` extras
+ *   2. Articulated `OperatorRig` contract (51 joints, order fixed by scripts/handrig/export.py):
+ *        - `base-operator.glb` has all joints in order and 6 `Body_*` parts
+ *        - Every outfit slot GLB (`ct-*.glb`, future `t-*.glb`) uses a prefix of that joint list with
+ *          matching inverseBindMatrices (<= 0.001 m), and carries no hand morphs
+ *        - Every glove GLB is skinned to all 30 finger joints
+ *   3. Animation pack contract (`operator-animations.glb`): `WeaponSocket` + 20 body clips, no arm/FP clips
  *   4. Detachable grenade & authored weapon contracts:
  *        - Every grenade GLB exposes `BodyFuze`, `PullPinRing`, `SafetySpoon`
- *        - Every authored weapon GLB exposes `Body` and `Magazine`
+ *        - Every authored weapon GLB exposes `Body` and `Magazine`, in both LODs
+ *   5. Solved grips (`grip-data.ts`): every weapon and grenade has bare + gloved hands
  */
 import { execSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -26,19 +26,14 @@ import { fileURLToPath } from 'node:url';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MIB = 1024 * 1024;
 
-const REQUIRED_HAND_MORPHS = [
-  'R_TriggerGrip',
-  'L_HandguardGrip',
-  'L_MagGrip',
-  'R_FistGrip',
-  'R_GrenadeGrip',
-  'L_PinHookGrip',
-  'L_FP_HandguardGrip',
-  'L_FP_AkGrip',
-  'L_FP_PistolGrip',
-  'R_FP_TriggerGrip',
-  'R_FP_PistolTriggerGrip',
+const CORE_JOINTS = 19;
+const FINGERS = ['Thumb', 'Index', 'Middle', 'Ring', 'Pinky'];
+const HAND_JOINTS = [
+  'LeftForeArmTwist',
+  'RightForeArmTwist',
+  ...['Left', 'Right'].flatMap((side) => FINGERS.flatMap((f) => [1, 2, 3].map((k) => `${side}Hand${f}${k}`))),
 ];
+const JOINT_COUNT = CORE_JOINTS + HAND_JOINTS.length;
 
 const REQUIRED_BASE_PARTS = [
   'Body_Head',
@@ -70,22 +65,6 @@ const REQUIRED_BASE_CLIPS = [
   'Reload_Pistol',
   'Blinded_Loop',
   'Hit_Flinch',
-];
-
-const REQUIRED_GRENADE_CLIPS = [
-  'Grenade_Idle',
-  'Grenade_PullPin',
-  'Grenade_Throw_Over',
-  'Grenade_Throw_Under',
-];
-
-const REQUIRED_FP_CLIPS = [
-  'FP_Idle_Rifle',
-  'FP_Reload_Rifle',
-  'FP_Fire_Recoil',
-  'FP_Idle_SMG',
-  'FP_Idle_Pistol',
-  'FP_Reload_Pistol',
 ];
 
 const errors = [];
@@ -232,7 +211,7 @@ function checkOrunkLimits() {
 }
 
 /* =========================================================================
- * 2. Modular 19-Bone Character & Morph Contract
+ * 2. Articulated Character Rig Contract
  * ========================================================================= */
 function checkCharacterAssets() {
   const charDir = path.join(ROOT, 'public/models/characters');
@@ -244,26 +223,20 @@ function checkCharacterAssets() {
 
   const baseGlb = parseGlb(basePath);
   const baseSkel = getSkeletonIbmMap(baseGlb);
-  if (!baseSkel || baseSkel.names.length !== 19) {
-    fail(`base-operator.glb expected 19 bones, found ${baseSkel?.names.length ?? 0}`);
+  if (!baseSkel || baseSkel.names.length !== JOINT_COUNT) {
+    fail(`base-operator.glb expected ${JOINT_COUNT} bones, found ${baseSkel?.names.length ?? 0}`);
     return;
   }
+
+  HAND_JOINTS.forEach((name, i) => {
+    if (baseSkel.names[CORE_JOINTS + i] !== name) {
+      fail(`base-operator.glb joint ${CORE_JOINTS + i} must be "${name}", found "${baseSkel.names[CORE_JOINTS + i]}"`);
+    }
+  });
 
   const baseNodeNames = new Set(baseGlb.json.nodes.map((n) => n.name));
   for (const part of REQUIRED_BASE_PARTS) {
     if (!baseNodeNames.has(part)) fail(`base-operator.glb missing required node "${part}"`);
-  }
-
-  const handsNode = baseGlb.json.nodes.find((n) => n.name === 'Body_Hands');
-  if (handsNode?.mesh !== undefined) {
-    const names = baseGlb.json.meshes[handsNode.mesh]?.extras?.targetNames ?? [];
-    for (const req of REQUIRED_HAND_MORPHS) {
-      if (!names.includes(req)) {
-        fail(`base-operator.glb Body_Hands missing required morph "${req}" (has: [${names.join(', ')}])`);
-      }
-    }
-  } else {
-    fail('base-operator.glb missing Body_Hands mesh');
   }
 
   const files = fs.readdirSync(charDir).filter((f) => f.endsWith('.glb'));
@@ -277,6 +250,13 @@ function checkCharacterAssets() {
     if (!skel) {
       fail(`Character slot ${file} has no skin/skeleton`);
       continue;
+    }
+
+    skel.names.forEach((name, i) => {
+      if (name !== baseSkel.names[i]) fail(`${file} joint ${i} is "${name}", expected "${baseSkel.names[i]}"`);
+    });
+    if (glb.json.meshes.some((m) => m.extras?.targetNames?.some((t) => /grip/i.test(t)))) {
+      fail(`${file} still carries baked hand morphs; hands are posed by finger joints`);
     }
 
     let maxDelta = 0;
@@ -296,18 +276,12 @@ function checkCharacterAssets() {
       fail(`Character slot ${file} IBM drift exceeds 0.001 m (maxDelta=${maxDelta.toFixed(5)})`);
     }
 
-    if (file.toLowerCase().includes('glove')) {
-      const gloveMesh = glb.json.meshes.find((m) => m.extras?.targetNames);
-      const names = gloveMesh?.extras?.targetNames ?? [];
-      for (const req of REQUIRED_HAND_MORPHS) {
-        if (!names.includes(req)) {
-          fail(`${file} missing required hand morph "${req}" (has: [${names.join(', ')}])`);
-        }
-      }
+    if (file.toLowerCase().includes('glove') && skel.names.length !== JOINT_COUNT) {
+      fail(`${file} must be skinned to all ${JOINT_COUNT} joints, found ${skel.names.length}`);
     }
   }
 
-  console.log(`[Character Rig] BaseOperator 19 bones + ${REQUIRED_HAND_MORPHS.length} morphs OK | ${slotCount} modular outfit slots IBM-verified (<=0.001 m)`);
+  console.log(`[Character Rig] BaseOperator ${JOINT_COUNT} joints (30 finger, 2 twist) OK | ${slotCount} modular outfit slots IBM-verified (<=0.001 m)`);
 }
 
 /* =========================================================================
@@ -327,28 +301,10 @@ function checkAnimations() {
   for (const req of REQUIRED_BASE_CLIPS) {
     if (!clipNames.has(req)) fail(`operator-animations.glb missing base clip "${req}"`);
   }
-  for (const req of REQUIRED_GRENADE_CLIPS) {
-    if (!clipNames.has(req)) {
-      fail(`operator-animations.glb missing baked grenade clip "${req}"`);
-    }
+  for (const name of clipNames) {
+    if (/^(FP|Grenade)_/.test(name)) fail(`operator-animations.glb ships unused arm clip "${name}"`);
   }
-  for (const req of REQUIRED_FP_CLIPS) {
-    if (!clipNames.has(req)) {
-      fail(`operator-animations.glb missing dedicated CS2 FP clip "${req}"`);
-    }
-  }
-  const akSupport = glb.json.scenes?.[0]?.extras?.akSupport;
-  if (
-    !akSupport ||
-    !akSupport.Idle_Rifle ||
-    !akSupport.Reload_Rifle ||
-    !akSupport.FP_Idle_Rifle ||
-    !akSupport.FP_Reload_Rifle ||
-    !akSupport.FP_Fire_Recoil
-  ) {
-    fail('operator-animations.glb missing scene.extras.akSupport AK arm overrides (3P or FP)');
-  }
-  console.log(`[Animation Pack] ${clipNames.size} clips + WeaponSocket + akSupport verified`);
+  console.log(`[Animation Pack] ${clipNames.size} clips + WeaponSocket verified`);
 }
 
 /* =========================================================================
@@ -379,11 +335,49 @@ function checkGrenadesAndWeapons() {
       if (!names.has('body')) fail(`Weapon ${file} missing "Body" node`);
       if (!names.has('magazine')) fail(`Weapon ${file} missing detachable "Magazine" node`);
     }
+    for (const file of wFiles) {
+      const twin = file.includes('lod0') ? file.replace('lod0', 'lod2') : file.replace('lod2', 'lod0');
+      if (!wFiles.includes(twin)) fail(`Weapon ${file} has no ${twin}`);
+    }
     console.log(`[Authored Weapons] ${wFiles.length} dual-LOD weapon GLBs verified`);
   }
 }
 
+/* =========================================================================
+ * 5. Solved Grip Library Contract
+ * ========================================================================= */
+function checkGrips() {
+  const src = fs.readFileSync(path.join(ROOT, 'src/game/weapons/grip-data.ts'), 'utf8');
+  const read = (name) => {
+    const m = src.match(new RegExp(`export const ${name}[^=]*= (\\{[\\s\\S]*?\\});`));
+    if (!m) throw new Error(`grip-data.ts: ${name} not found`);
+    return JSON.parse(m[1]);
+  };
+  const lib = read('GRIP_LIBRARY');
+  const relaxed = read('RELAXED_HANDS');
+  const unit = (q) => Math.abs(Math.hypot(...q) - 1) < 5e-3;
+  const fingersOk = (f) => f?.length === 60 && [...Array(15).keys()].every((i) => unit(f.slice(i * 4, i * 4 + 4)));
+  const need = {
+    ...Object.fromEntries([1, 2, 3, 4, 5].map((id) => [id, ['right', 'support', 'mag']])),
+    ...Object.fromEntries(['he', 'flash', 'smoke'].map((id) => [id, ['right', 'pin']])),
+  };
+  let count = 0;
+  for (const [id, sockets] of Object.entries(need)) {
+    for (const socket of sockets) {
+      for (const kind of ['bare', 'gloved']) {
+        const g = lib[id]?.[socket]?.[kind];
+        if (!g) fail(`grip-data.ts: "${id}" has no ${kind} ${socket} grip`);
+        else if (g.p.length !== 3 || !unit(g.q) || !fingersOk(g.f)) fail(`grip-data.ts: "${id}" ${kind} ${socket} grip is malformed`);
+        else count++;
+      }
+    }
+  }
+  if (!fingersOk(relaxed.left) || !fingersOk(relaxed.right)) fail('grip-data.ts: RELAXED_HANDS malformed');
+  console.log(`[Grips] ${count} contact-solved hands verified (bare + gloved)`);
+}
+
 checkOrunkLimits();
+checkGrips();
 checkCharacterAssets();
 checkAnimations();
 checkGrenadesAndWeapons();

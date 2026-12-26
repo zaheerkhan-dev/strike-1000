@@ -1,36 +1,20 @@
 /**
- * STRIKE 1000 — AAA 2-Layer Real-Time V9 Operator Animation Controller.
+ * STRIKE 1000 � Two-layer operator animation controller.
  *
- * Drives `ModularOperatorRig`'s 19-bone `OperatorRig` from our 20-clip baked
- * `operator_animations.glb` (including the upright tactical crouch, per-weapon
- * AK-47 arm overrides, 4 ARAP/polished hand grip morph targets, V2 knee-pad
- * corrective morphs, and exact `WeaponSocket` attachment under `RightHand`):
- *
- *   - Layer 1 (Lower body, 7 tracks): Smooth crossfades (`0.14–0.18 s`) across
- *     standing, walking, strafing, running, and upright crouching loops, with
- *     stride-calibrated `timeScale` so boots stay planted with zero ground skate.
- *   - Layer 2 (Upper body, 12 tracks): Seamless independent upper-body overrides
- *     for `Reload_Rifle` / `Reload_Pistol` (phase-locked to game `reloadProgress`),
- *     `Blinded_Loop` (visor shield while moving or stationary), `Fire_Recoil`,
- *     and `Hit_Flinch` — layered cleanly over ANY lower-body locomotion!
- *   - Additive Aim-Pitch: Distributes vertical aim pitch (`Spine` 22%, `Spine2`
- *     48%, `Head` 30%) after `AnimationMixer` update so shouldered rifles, both
- *     hands, and cheek weld pitch together as one rigid unit (0.000 mm hand slip).
- *   - Detachable Reload Magazine: Syncs 3rd-person `Magazine` mesh on M4A1 and
- *     AK-47 cleanly to `LeftHand` during `Reload_Rifle` (`0.195..0.62`) with
- *     gravity drop (`0.268..0.34`) and pouch swap (`0.34..0.37`).
+ *   - Lower body: crossfaded locomotion loops, stride-calibrated so boots stay planted.
+ *   - Upper body: independent idle / locomotion / reload / blinded / recoil / flinch clips.
+ *   - Aim pitch: distributed over Spine, Spine2 and Head after the mixer.
+ *   - Hands: the clip places the weapon; both hands are then solved onto the weapon's own
+ *     grips (`hand-grips.ts`), so one clip set serves every weapon, gloved or bare.
+ *   - Reload: `reload-timeline.ts` moves the support hand and the magazine together.
  */
 import * as THREE from '../three';
 import type { WeaponId } from '../types';
+import { WEAPON_3D_CONFIGS } from '../weapons/weapon-3d-config';
 import type { OperatorAnimationPack } from './character-assets';
 import type { ModularOperatorRig } from './character-assembler';
-import {
-  RELOAD_MAG_HAND_TO_SOCKET,
-  computeGripWeights,
-  weaponToGripProfile,
-  type GripProfileId,
-  type GripWeightTuple,
-} from './hand-grips';
+import { resolveGrip, RELAXED_HANDS, type ResolvedGrip } from './hand-grips';
+import { createReloadSample, sampleReload } from './reload-timeline';
 
 /** Calibrated ground travel per full loop cycle (metres) from V9 README. */
 const CYCLE_DISPLACEMENT: Readonly<Record<string, number>> = {
@@ -70,7 +54,6 @@ interface ReloadMagHandle {
   readonly seatedMag: THREE.Object3D;
   readonly mobileMag: THREE.Object3D;
   readonly originMat: THREE.Matrix4;
-  readonly handToSocket: THREE.Matrix4;
 }
 
 /* Scratch math objects (zero allocations in hot animation loop) */
@@ -82,10 +65,21 @@ const qParentInChar = new THREE.Quaternion();
 const qParentInCharInv = new THREE.Quaternion();
 const qPitchDelta = new THREE.Quaternion();
 const qLocalAdd = new THREE.Quaternion();
-const mSockInv = new THREE.Matrix4();
-const mTmp = new THREE.Matrix4();
-const qSockInv = new THREE.Quaternion();
-const vGrav = new THREE.Vector3();
+const mRootInv = new THREE.Matrix4();
+const mWeapon = new THREE.Matrix4();
+const mWeaponInv = new THREE.Matrix4();
+const mTarget = new THREE.Matrix4();
+const mClip = new THREE.Matrix4();
+const vA = new THREE.Vector3();
+const vB = new THREE.Vector3();
+const vS = new THREE.Vector3();
+const qA = new THREE.Quaternion();
+const qB = new THREE.Quaternion();
+const vPouch = new THREE.Vector3();
+const POLE_L = new THREE.Vector3(-0.75, -1, 0.25);
+const POLE_R = new THREE.Vector3(0.85, -0.8, 0.35);
+/** Magazine pouch wrist position relative to the hips, character space (-Z forward). */
+const POUCH_FROM_HIPS = new THREE.Vector3(-0.21, 0.12, -0.13);
 
 export class OperatorAnimator {
   readonly weaponSocket: THREE.Group;
@@ -94,19 +88,17 @@ export class OperatorAnimator {
   private readonly pack: OperatorAnimationPack;
   private readonly mixer: THREE.AnimationMixer;
   private readonly rightHand: THREE.Bone;
-  private readonly leftHand: THREE.Bone | null;
+  private readonly leftHand: THREE.Bone;
+  private readonly hips: THREE.Bone | null;
   private readonly spineBone: THREE.Bone | null;
   private readonly spine2Bone: THREE.Bone | null;
   private readonly headBone: THREE.Bone | null;
 
   private readonly lowerActions = new Map<string, THREE.AnimationAction>();
-  private readonly upperActionsStd = new Map<string, THREE.AnimationAction>();
-  private readonly upperActionsAk = new Map<string, THREE.AnimationAction>();
+  private readonly upperActions = new Map<string, THREE.AnimationAction>();
 
   private activeLowerName = '';
   private activeLower: THREE.AnimationAction | null = null;
-  private activeUpperName = '';
-  private activeUpperKey = '';
   private activeUpper: THREE.AnimationAction | null = null;
 
   private oneShotName: 'Fire_Recoil' | 'Hit_Flinch' | null = null;
@@ -116,7 +108,11 @@ export class OperatorAnimator {
   private prevFiring = 0;
   private prevHitFlinch = 0;
   private suspended = false;
-  private readonly gripScratch: GripWeightTuple = [0, 0, 0, 0];
+  /** Clip-authored weapon socket under the right hand, before the grip is applied. */
+  private readonly clipSocket = new THREE.Matrix4();
+  private readonly reload = createReloadSample();
+  /** 1 = support hand on the weapon, 0 = following the clip (blinded). */
+  private support = 1;
 
   private readonly reloadMags = new Map<WeaponId, ReloadMagHandle>();
 
@@ -129,16 +125,17 @@ export class OperatorAnimator {
       throw new Error('[OperatorAnimator] Missing RightHand bone on OperatorRig');
     }
     this.rightHand = rightHand;
-    this.leftHand = operator.getBone('LeftHand');
+    this.leftHand = operator.handL.hand;
+    this.hips = operator.getBone('Hips');
     this.spineBone = operator.getBone('Spine');
     this.spine2Bone = operator.getBone('Spine2');
     this.headBone = operator.getBone('Head');
 
     this.weaponSocket = new THREE.Group();
     this.weaponSocket.name = 'WeaponSocket';
-    this.weaponSocket.position.copy(pack.socketPos);
-    this.weaponSocket.quaternion.copy(pack.socketQuat);
-    this.weaponSocket.scale.copy(pack.socketScale);
+    this.weaponSocket.matrixAutoUpdate = false;
+    this.clipSocket.compose(pack.socketPos, pack.socketQuat, pack.socketScale);
+    this.weaponSocket.matrix.copy(this.clipSocket);
     this.rightHand.add(this.weaponSocket);
 
     this.mixer = new THREE.AnimationMixer(operator.root);
@@ -154,32 +151,23 @@ export class OperatorAnimator {
       const isOnce = name === 'Fire_Recoil' || name === 'Hit_Flinch';
       act.setLoop(isOnce ? THREE.LoopOnce : THREE.LoopRepeat, isOnce ? 1 : Infinity);
       act.clampWhenFinished = isOnce;
-      this.upperActionsStd.set(name, act);
+      this.upperActions.set(name, act);
     });
-    pack.upperClipsAk.forEach((clip, name) => {
-      const act = this.mixer.clipAction(clip);
-      const isOnce = name === 'Fire_Recoil' || name === 'Hit_Flinch';
-      act.setLoop(isOnce ? THREE.LoopOnce : THREE.LoopRepeat, isOnce ? 1 : Infinity);
-      act.clampWhenFinished = isOnce;
-      this.upperActionsAk.set(name, act);
-    });
-
     // Initialize immediately at Idle_Rifle so first frame never flashes A-pose
     this.switchLower('Idle_Rifle', 0, 1);
-    this.switchUpper('Idle_Rifle', false, 0, 1, false);
+    this.switchUpper('Idle_Rifle', 0, 1, false);
     this.mixer.update(0);
+    this.operator.handL.saveClipPose();
+    this.operator.handR.saveClipPose();
     this.operator.root.updateMatrixWorld(true);
     this.operator.updateKneeCorrectives();
-    this.operator.setGripWeights(1, 1, 0, 0);
+    this.solveHands(2, -1, 1);
   }
 
   /**
-   * Register a cloned socket-aligned M4A1 or AK-47 weapon so its `Magazine` mesh
-   * detaches and rides `LeftHand` cleanly during `Reload_Rifle`.
+   * Register a socket-mounted weapon so its `Magazine` can leave with the support hand.
    */
   registerSocketWeapon(weaponId: WeaponId, weaponClone: THREE.Object3D): void {
-    const h2s = RELOAD_MAG_HAND_TO_SOCKET[weaponId];
-    if (!h2s) return;
     const seatedMag = weaponClone.getObjectByName('Magazine') as THREE.Mesh | undefined;
     if (!seatedMag || !seatedMag.isMesh) return;
 
@@ -209,7 +197,6 @@ export class OperatorAnimator {
       seatedMag,
       mobileMag,
       originMat,
-      handToSocket: new THREE.Matrix4().fromArray(h2s),
     });
   }
 
@@ -221,7 +208,7 @@ export class OperatorAnimator {
     });
   }
 
-  /** Stop mixer & relax hand morphs so Verlet ragdoll owns all 19 bones cleanly. */
+  /** Stop the mixer and relax the hands so the ragdoll owns the skeleton. */
   suspendForRagdoll(): void {
     if (this.suspended) return;
     this.suspended = true;
@@ -229,11 +216,9 @@ export class OperatorAnimator {
     this.activeLower = null;
     this.activeLowerName = '';
     this.activeUpper = null;
-    this.activeUpperName = '';
-    this.activeUpperKey = '';
     this.oneShotName = null;
     this.resetReloadMagazines();
-    this.operator.resetGripWeights();
+    this.operator.releaseHands();
   }
 
   /** Reset cleanly on respawn. */
@@ -243,19 +228,19 @@ export class OperatorAnimator {
     this.activeLower = null;
     this.activeLowerName = '';
     this.activeUpper = null;
-    this.activeUpperName = '';
-    this.activeUpperKey = '';
     this.oneShotName = null;
     this.oneShotTime = 0;
     this.prevFiring = 0;
     this.prevHitFlinch = 0;
     this.resetReloadMagazines();
     this.switchLower('Idle_Rifle', 0, 1);
-    this.switchUpper('Idle_Rifle', false, 0, 1, false);
+    this.switchUpper('Idle_Rifle', 0, 1, false);
     this.mixer.update(0);
+    this.operator.handL.saveClipPose();
+    this.operator.handR.saveClipPose();
     this.operator.root.updateMatrixWorld(true);
     this.operator.updateKneeCorrectives();
-    this.operator.setGripWeights(1, 1, 0, 0);
+    this.solveHands(2, -1, 1);
   }
 
   /** Advance 2-layer V9 clips, aim pitch, knee morphs, grip morphs & reload magazine. */
@@ -266,9 +251,7 @@ export class OperatorAnimator {
     const dt = Math.max(0, Math.min(0.08, p.dt));
     // Snap immediately instead of stalling mid-crossfade when invoked with dt === 0 (e.g. spawn/static frame)
     const fadeScale = dt > 1e-4 ? 1 : 0;
-    const isAk = p.weapon === 1;
-    const isPistol = p.weapon === 4;
-    const profile: GripProfileId = weaponToGripProfile(p.weapon);
+    const isPistol = WEAPON_3D_CONFIGS[p.weapon].isPistol;
 
     // 1. Decompose world velocity into character-local forward & lateral components (-Z forward, +X right)
     const fx = -Math.sin(p.yaw);
@@ -327,7 +310,7 @@ export class OperatorAnimator {
         this.oneShotName = 'Hit_Flinch';
         this.oneShotTime = 0;
         this.oneShotDur = flinchClip.duration;
-        this.switchUpper('Hit_Flinch', isAk, 0.035 * fadeScale, 1, true);
+        this.switchUpper('Hit_Flinch', 0.035 * fadeScale, 1, true);
       }
     } else if (p.firing > 0.55 && p.firing > this.prevFiring + 0.15 && !p.reloading && !blinded) {
       if (this.oneShotName !== 'Hit_Flinch') {
@@ -336,7 +319,7 @@ export class OperatorAnimator {
           this.oneShotName = 'Fire_Recoil';
           this.oneShotTime = 0;
           this.oneShotDur = recoilClip.duration;
-          this.switchUpper('Fire_Recoil', isAk, 0.025 * fadeScale, 1, true);
+          this.switchUpper('Fire_Recoil', 0.025 * fadeScale, 1, true);
         }
       }
     }
@@ -353,7 +336,7 @@ export class OperatorAnimator {
       upperClipName = isPistol ? 'Reload_Pistol' : 'Reload_Rifle';
       upperNormT = Math.max(0, Math.min(0.999, p.reloadProgress));
       manualReloadTime = true;
-      this.switchUpper(upperClipName, isAk && !isPistol, 0.1 * fadeScale, 0, false);
+      this.switchUpper(upperClipName, 0.1 * fadeScale, 0, false);
       if (this.activeUpper) {
         this.activeUpper.timeScale = 0;
         this.activeUpper.time = upperNormT * this.activeUpper.getClip().duration;
@@ -361,24 +344,28 @@ export class OperatorAnimator {
     } else if (blinded) {
       this.oneShotName = null;
       upperClipName = 'Blinded_Loop';
-      this.switchUpper('Blinded_Loop', false, 0.14 * fadeScale, 1, false);
+      this.switchUpper('Blinded_Loop', 0.14 * fadeScale, 1, false);
     } else if (this.oneShotName) {
       this.oneShotTime += dt;
       if (this.oneShotTime >= this.oneShotDur) {
         this.oneShotName = null;
         upperClipName = locoClip;
-        this.switchUpper(upperClipName, isAk && !isPistol, 0.1 * fadeScale, locoScale, false);
+        this.switchUpper(upperClipName, 0.1 * fadeScale, locoScale, false);
       } else {
         upperClipName = this.oneShotName;
         upperNormT = Math.min(1, this.oneShotTime / Math.max(0.01, this.oneShotDur));
       }
     } else {
       upperClipName = locoClip;
-      this.switchUpper(upperClipName, isAk && !isPistol, 0.14 * fadeScale, locoScale, false);
+      this.switchUpper(upperClipName, 0.14 * fadeScale, locoScale, false);
     }
 
     // 5. Step AnimationMixer once (zero alloc!)
+    this.operator.handL.restoreClipPose();
+    this.operator.handR.restoreClipPose();
     this.mixer.update(dt);
+    this.operator.handL.saveClipPose();
+    this.operator.handR.saveClipPose();
 
     // Keep phase-matched locomotion upper synced to lower when running the same loop
     if (!manualReloadTime && this.activeUpper) {
@@ -392,21 +379,72 @@ export class OperatorAnimator {
       this.applyAdditivePitch(pitch);
     }
 
-    // 7. Refresh world matrices once, then drive V2 knee correctives, 4 grip morphs & reload magazine!
+    // 7. Refresh world matrices once, then knees, hands and magazine
     this.operator.root.updateMatrixWorld(true);
-    if (!p.farDetail) {
-      this.operator.updateKneeCorrectives();
+    if (!p.farDetail) this.operator.updateKneeCorrectives();
+    const supportGoal = upperClipName === 'Blinded_Loop' ? 0 : 1;
+    this.support += (supportGoal - this.support) * (dt > 1e-4 ? 1 - Math.exp(-14 * dt) : 1);
+    this.solveHands(p.weapon, p.reloading ? upperNormT : -1, this.support);
+  }
+
+  /**
+   * Put both hands on the weapon where the clip carries it. The right hand's grip also
+   * defines the socket, so the weapon stays welded to the palm even at full arm stretch.
+   */
+  private solveHands(weapon: WeaponId, reloadU: number, support: number): void {
+    const { root, handL, handR, gloved } = this.operator;
+    mRootInv.copy(root.matrixWorld).invert();
+    mClip.multiplyMatrices(mRootInv, this.leftHand.matrixWorld);
+    mWeapon.multiplyMatrices(mRootInv, this.rightHand.matrixWorld).multiply(this.clipSocket);
+
+    const right = resolveGrip(weapon, 'right', gloved);
+    handR.solve(mTarget.multiplyMatrices(mWeapon, right.hand), POLE_R, 'clamp');
+    handR.poseFingers(right.fingers);
+    this.weaponSocket.matrix.copy(right.object);
+    this.weaponSocket.updateMatrixWorld(true);
+    mWeapon.multiplyMatrices(mRootInv, this.weaponSocket.matrixWorld);
+
+    const fore = resolveGrip(weapon, 'support', gloved);
+    if (reloadU >= 0) {
+      this.reloadHand(weapon, reloadU, fore, resolveGrip(weapon, 'mag', gloved));
+      return;
     }
+    this.resetReloadMagazines();
+    mTarget.multiplyMatrices(mWeapon, fore.hand);
+    if (support < 0.999) {
+      mTarget.decompose(vA, qA, vS);
+      mClip.decompose(vB, qB, vS);
+      vS.set(1, 1, 1);
+      mTarget.compose(vA.lerp(vB, 1 - support), qA.slerp(qB, 1 - support), vS);
+    }
+    handL.solve(mTarget, POLE_L, 'clamp');
+    handL.poseFingers(fore.fingers, RELAXED_HANDS.left, 1 - support);
+  }
 
-    computeGripWeights(upperClipName, upperNormT, profile, this.gripScratch);
-    this.operator.setGripWeights(
-      this.gripScratch[0],
-      this.gripScratch[1],
-      this.gripScratch[2],
-      this.gripScratch[3],
-    );
+  private reloadHand(weapon: WeaponId, u: number, fore: ResolvedGrip, mag: ResolvedGrip): void {
+    const { handL } = this.operator;
+    if (this.hips) {
+      vPouch.setFromMatrixPosition(this.hips.matrixWorld).applyMatrix4(mRootInv).add(POUCH_FROM_HIPS);
+    }
+    mWeaponInv.copy(mWeapon).invert();
+    sampleReload(weapon, u, fore, mag, vPouch.applyMatrix4(mWeaponInv), this.reload);
+    handL.solve(mTarget.multiplyMatrices(mWeapon, this.reload.hand), POLE_L, 'clamp');
+    handL.poseFingers(fore.fingers, mag.fingers, this.reload.hold);
 
-    this.updateReloadMagazine(p.weapon, upperClipName === 'Reload_Rifle' && p.reloading, upperNormT);
+    this.reloadMags.forEach((h, id) => {
+      const out = id === weapon && this.reload.detached;
+      h.seatedMag.visible = !out;
+      h.mobileMag.visible = out && this.reload.magazineVisible;
+      if (!h.mobileMag.visible) return;
+      // Read the hand back rather than its goal: at full stretch the magazine stays in the palm.
+      h.mobileMag.matrix
+        .copy(mWeaponInv)
+        .multiply(mRootInv)
+        .multiply(this.leftHand.matrixWorld)
+        .multiply(mag.object)
+        .multiply(h.originMat);
+      h.mobileMag.matrixWorldNeedsUpdate = true;
+    });
   }
 
   private switchLower(name: string, fadeSec: number, timeScale: number): void {
@@ -441,16 +479,13 @@ export class OperatorAnimator {
 
   private switchUpper(
     name: string,
-    useAk: boolean,
     fadeSec: number,
     timeScale: number,
     forceRestart: boolean,
   ): void {
-    const map = useAk ? this.upperActionsAk : this.upperActionsStd;
-    const next = map.get(name) ?? this.upperActionsStd.get(name);
+    const next = this.upperActions.get(name);
     if (!next) return;
-    const key = `${name}:${useAk ? 'ak' : 'std'}`;
-    if (!forceRestart && this.activeUpper === next && this.activeUpperKey === key) {
+    if (!forceRestart && this.activeUpper === next) {
       next.timeScale = timeScale;
       return;
     }
@@ -480,8 +515,6 @@ export class OperatorAnimator {
       prev.crossFadeTo(next, fadeSec, false);
     }
     this.activeUpper = next;
-    this.activeUpperName = name;
-    this.activeUpperKey = key;
   }
 
   /**
@@ -510,35 +543,8 @@ export class OperatorAnimator {
     applyTo(this.headBone, pitch * 0.30);
   }
 
-  private updateReloadMagazine(weaponId: WeaponId, reloadingRifle: boolean, u: number): void {
-    this.reloadMags.forEach((h, id) => {
-      const isActiveWeapon = reloadingRifle && id === weaponId && this.leftHand !== null;
-      const detached = isActiveWeapon && u > 0.195 && u < 0.62;
-      h.seatedMag.visible = !detached;
-      const showMobile = detached && (u < 0.34 || u >= 0.37);
-      h.mobileMag.visible = showMobile;
-      if (!showMobile || !this.leftHand) return;
-
-      mSockInv.copy(this.weaponSocket.matrixWorld).invert();
-      h.mobileMag.matrix
-        .copy(mSockInv)
-        .multiply(this.leftHand.matrixWorld)
-        .multiply(h.handToSocket);
-
-      if (u > 0.268 && u < 0.34) {
-        const dtDrop = (u - 0.268) * 2.2;
-        this.weaponSocket.getWorldQuaternion(qSockInv).invert();
-        vGrav.set(0, -(0.95 * dtDrop + 4.905 * dtDrop * dtDrop), 0).applyQuaternion(qSockInv);
-        mTmp.makeTranslation(vGrav.x, vGrav.y, vGrav.z);
-        h.mobileMag.matrix.premultiply(mTmp);
-      }
-      h.mobileMag.matrix.multiply(h.originMat);
-      h.mobileMag.matrixWorldNeedsUpdate = true;
-    });
-  }
-
   dispose(): void {
-    this.operator.resetGripWeights();
+    this.operator.releaseHands();
     this.mixer.stopAllAction();
     this.mixer.uncacheRoot(this.operator.root);
     this.reloadMags.forEach((h) => {

@@ -1,7 +1,7 @@
 /**
  * STRIKE 1000 — Declarative Modular Character & Outfit Slot Catalog.
  *
- * Pure data-driven registry for the 19-bone `OperatorRig` base body and all
+ * Pure data-driven registry for the `OperatorRig` base body and all
  * 7 detachable PUBG-style outfit slots. Adding Terrorist outfits or future
  * customizable skins requires ONLY registering new `OutfitItemDef` entries here
  * and placing binary `.glb` files under `public/models/characters/` — zero

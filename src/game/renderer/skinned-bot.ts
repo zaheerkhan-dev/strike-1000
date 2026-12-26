@@ -2,20 +2,20 @@
  * AAA Modular SkinnedMesh character rig + bind-pose-agnostic bone solver for Strike 1000.
  *
  * Loads modular PUBG-style character outfits (`BaseOperator` + 7 detachable slots
- * bound to ONE shared 19-bone `OperatorRig` skeleton via `ModularOperatorRig`) and
+ * bound to ONE shared `OperatorRig` skeleton via `ModularOperatorRig`) and
  * drives the real `THREE.Bone` hierarchy from:
  *   - Living combat pose (directional locomotion, cover-matched kneel crouch,
  *     bladed torso aim, gaze stabilisation, hit flinch, reload, clavicle follow,
  *     twist-free orthonormal 2-bone arm IK, gloved wrist alignment, and live
  *     V2 knee-pad corrective morphs).
- *   - Death ragdoll (drives all 19 bones + knee morphs directly from our
+ *   - Death ragdoll (drives the core bones + knee morphs directly from our
  *     15-particle zero-dancing Verlet `Ragdoll` with twist-free bend planes and
  *     exact anatomical floor clearance).
  */
 import * as THREE from '../three';
 import type { Team, WeaponId } from '../types';
 import { getBotWeapon } from './bot-weapons';
-import { hasAuthoredWeapon, loadWeaponWorldLod } from './weapon-models';
+import { loadWeaponWorldLod } from './weapon-models';
 import {
   getDefaultTeamLoadout,
   type CharacterLoadout,
@@ -48,10 +48,6 @@ import {
   RG_SHOULDER_R,
 } from './ragdoll';
 
-const GLTF_LOADER_URL = 'https://esm.sh/three@0.171.0/examples/jsm/loaders/GLTFLoader.js';
-
-export const WEAPON_GLB_URLS: Partial<Record<WeaponId, string>> = {};
-
 /* ----------------------------------------------------------- asset cache */
 
 export interface CachedCharacter {
@@ -66,40 +62,6 @@ const charPromises = new Map<Team, Promise<CachedCharacter | null>>();
 const weaponGlbCache = new Map<WeaponId, THREE.Group>();
 const weaponGlbPromises = new Map<WeaponId, Promise<THREE.Group | null>>();
 let botAssetGen = 0;
-
-let gltfLoaderPromise: Promise<{ loadAsync: (url: string) => Promise<{ scene: THREE.Group }> }> | null = null;
-
-async function getLoader(): Promise<{ loadAsync: (url: string) => Promise<{ scene: THREE.Group }> }> {
-  if (!gltfLoaderPromise) {
-    gltfLoaderPromise = import(GLTF_LOADER_URL)
-      .then((mod) => new mod.GLTFLoader())
-      .catch((err) => {
-        gltfLoaderPromise = null;
-        throw err;
-      });
-  }
-  return gltfLoaderPromise;
-}
-
-/** Tune imported legacy weapon GLB materials when falling back to external URLs. */
-function polishWeaponMaterials(root: THREE.Object3D): void {
-  root.traverse((o) => {
-    const m = o as THREE.Mesh;
-    if (!m.isMesh) return;
-    m.frustumCulled = false;
-    const mats = Array.isArray(m.material) ? m.material : [m.material];
-    for (const mat of mats) {
-      const std = mat as THREE.MeshStandardMaterial;
-      if (!std || !std.isMeshStandardMaterial) continue;
-      if (std.map) {
-        std.map.colorSpace = THREE.SRGBColorSpace;
-        std.map.anisotropy = 4;
-      }
-      std.envMapIntensity = 0.85;
-      std.needsUpdate = true;
-    }
-  });
-}
 
 /** Preload modular team character assets once per match; returns null cleanly if a team has no modular kit yet. */
 export function loadSkinnedCharacter(team: Team): Promise<CachedCharacter | null> {
@@ -146,10 +108,6 @@ export function loadWorldWeaponGlb(id: WeaponId): Promise<THREE.Group | null> {
   const existing = weaponGlbCache.get(id);
   if (existing) return Promise.resolve(existing);
 
-  const authored = hasAuthoredWeapon(id);
-  const url = WEAPON_GLB_URLS[id];
-  if (!authored && !url) return Promise.resolve(null);
-
   let p = weaponGlbPromises.get(id);
   if (!p) {
     const gen = botAssetGen;
@@ -159,50 +117,10 @@ export function loadWorldWeaponGlb(id: WeaponId): Promise<THREE.Group | null> {
         targetSpec.geo.computeBoundingBox();
         const targetBox = targetSpec.geo.boundingBox!;
 
-        if (authored) {
-          const worldLod = await loadWeaponWorldLod(id, targetBox);
-          if (gen !== botAssetGen) return null;
-          if (worldLod) weaponGlbCache.set(id, worldLod);
-          return worldLod;
-        }
-
-        const loader = await getLoader();
-        const gltf = await loader.loadAsync(url!);
+        const worldLod = await loadWeaponWorldLod(id, targetBox);
         if (gen !== botAssetGen) return null;
-        const root = gltf.scene;
-        polishWeaponMaterials(root);
-        root.updateMatrixWorld(true);
-
-        const rawBox = new THREE.Box3().setFromObject(root);
-        const rawSize = rawBox.getSize(new THREE.Vector3());
-        const holder = new THREE.Group();
-        if (rawSize.x >= rawSize.z && rawSize.x >= rawSize.y) {
-          root.rotation.y = Math.PI / 2;
-        }
-        holder.add(root);
-        holder.updateMatrixWorld(true);
-
-        const targetSize = targetBox.getSize(new THREE.Vector3());
-        const curBox = new THREE.Box3().setFromObject(holder);
-        const curSize = curBox.getSize(new THREE.Vector3());
-        const s = targetSize.z / Math.max(1e-4, curSize.z);
-        holder.scale.setScalar(s);
-        holder.updateMatrixWorld(true);
-
-        const fitBox = new THREE.Box3().setFromObject(holder);
-        const fitCenter = fitBox.getCenter(new THREE.Vector3());
-        const tgtCenter = targetBox.getCenter(new THREE.Vector3());
-        holder.position.set(
-          tgtCenter.x - fitCenter.x,
-          tgtCenter.y - fitCenter.y,
-          tgtCenter.z - fitCenter.z,
-        );
-
-        const wrap = new THREE.Group();
-        wrap.add(holder);
-        if (gen !== botAssetGen) return null;
-        weaponGlbCache.set(id, wrap);
-        return wrap;
+        if (worldLod) weaponGlbCache.set(id, worldLod);
+        return worldLod;
       } catch {
         if (gen === botAssetGen) weaponGlbPromises.delete(id);
         return null;
@@ -472,7 +390,7 @@ export class SkinnedBotRig {
     this.animator?.suspendForRagdoll();
   }
 
-  /** Register a socket-mounted M4A1/AK-47 clone so its magazine detaches smoothly during reload. */
+  /** Register a socket-mounted weapon clone so its magazine detaches smoothly during reload. */
   registerSocketWeapon(weaponId: WeaponId, weaponClone: THREE.Object3D): void {
     this.animator?.registerSocketWeapon(weaponId, weaponClone);
   }
@@ -495,7 +413,7 @@ export class SkinnedBotRig {
       r.bone.quaternion.copy(r.bindLocalQuat);
     }
     this.operator.resetKneeCorrectives();
-    this.operator.resetGripWeights();
+    this.operator.releaseHands();
   }
 
   /** Lowest skinned body Y in world space (<= 0), using 13 anatomical bone clearance spheres. */
@@ -808,7 +726,7 @@ export class SkinnedBotRig {
   }
 
   /**
-   * Drive all 19 bones + V2 knee morphs of the SkinnedMesh directly from our
+   * Drive the core bones + V2 knee morphs of the SkinnedMesh directly from our
    * solved 15-particle Verlet `Ragdoll` (seamless realistic corpses, zero twists!).
    */
   applyFromRagdoll(rag: Ragdoll, groupX: number, groupZ: number): void {

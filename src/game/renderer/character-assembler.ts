@@ -2,8 +2,8 @@
  * STRIKE 1000 — Runtime Modular Character & Outfit Assembler (`ModularOperatorRig`).
  *
  * Binds `BaseOperator` + up to 7 independently detachable PUBG-style outfit slots
- * onto **ONE single shared 19-bone `THREE.Skeleton` per bot**:
- *   - Discards duplicate slot armatures (19 bones updated per bot, NOT 152!)
+ * onto **ONE single shared `THREE.Skeleton` per bot**:
+ *   - Discards duplicate slot armatures (one bone set updated per bot)
  *   - Shares all GPU geometries, materials & textures across bots while keeping
  *     per-bot `morphTargetInfluences` and sub-group visibility 100% independent
  *   - Automates all cross-slot fit rules (`Body_*` base culling, `Goggle_Band`
@@ -26,7 +26,7 @@ import {
   type LoadedLoadoutBundle,
   type SlotAssetTemplate,
 } from './character-assets';
-import { FP_GRIP_KEYS, FP_RIGHT_GRIP_KEYS, GRENADE_GRIP_KEYS, GRIP_KEYS } from './hand-grips';
+import { HandRig } from './hand-rig';
 
 interface EquippedSlotRuntime {
   readonly def: OutfitItemDef;
@@ -44,21 +44,6 @@ interface KneeDriverTarget {
   readonly volumeIndex: number;
 }
 
-interface GripMorphTarget {
-  readonly mesh: THREE.SkinnedMesh;
-  readonly i0: number;
-  readonly i1: number;
-  readonly i2: number;
-  readonly i3: number;
-  readonly iGrenR: number;
-  readonly iPinL: number;
-  readonly iFpRail: number;
-  readonly iFpAk: number;
-  readonly iFpPistol: number;
-  readonly iFpTrigR: number;
-  readonly iFpPistR: number;
-}
-
 const SQRT2_MINUS_1 = Math.SQRT2 - 1;
 const tmpM4A = new THREE.Matrix4();
 const tmpM4B = new THREE.Matrix4();
@@ -67,7 +52,7 @@ const tmpScale = new THREE.Vector3();
 
 /**
  * Clone the BaseOperator hierarchy cleanly so all 6 `Body_*` meshes share ONE
- * single 19-bone `THREE.Skeleton` instance per operator.
+ * single `THREE.Skeleton` instance per operator.
  */
 function instantiateBaseOperator(tpl: BaseOperatorTemplate): {
   root: THREE.Group;
@@ -85,7 +70,7 @@ function instantiateBaseOperator(tpl: BaseOperatorTemplate): {
   };
   mapNodes(tpl.scene, clone);
 
-  // Locate the single cloned 19-bone array matching `tpl.jointNames`
+  // Locate the cloned bone array matching `tpl.jointNames`
   const boneByName = new Map<string, THREE.Bone>();
   clone.traverse((o) => {
     const b = o as THREE.Bone;
@@ -123,6 +108,8 @@ export class ModularOperatorRig {
   readonly root: THREE.Group;
   readonly skeleton: THREE.Skeleton;
   readonly hipsHeight: number;
+  readonly handL: HandRig;
+  readonly handR: HandRig;
 
   private readonly bodyParts: Map<BaseBodyPart, THREE.Object3D>;
   private readonly equipped = new Map<OutfitSlotId, EquippedSlotRuntime>();
@@ -130,8 +117,6 @@ export class ModularOperatorRig {
   private readonly kneeRestQuats = new Map<'Left' | 'Right', { bone: THREE.Bone; restQ: THREE.Quaternion }>();
   private readonly boneByName = new Map<string, THREE.Bone>();
   private kneeDrivers: KneeDriverTarget[] = [];
-  private gripTargets: GripMorphTarget[] = [];
-  private lastGripWeights: [number, number, number, number, number, number] = [0, 0, 0, 0, 0, 0];
   private farDetail = false;
   private disposed = false;
 
@@ -145,7 +130,11 @@ export class ModularOperatorRig {
       const b = this.skeleton.bones[i];
       this.boneByName.set(b.name, b);
     }
-    this.rebuildGripTargets();
+    this.root.updateMatrixWorld(true);
+    const bone = (name: string): THREE.Bone | undefined => this.boneByName.get(name);
+    this.handL = new HandRig('Left', this.root, bone);
+    this.handR = new HandRig('Right', this.root, bone);
+    this.releaseHands();
 
     // Recover exact rest local knee rotations from inverse bind matrices (Astra V2 equipPants formula)
     for (const side of ['Left', 'Right'] as const) {
@@ -231,7 +220,6 @@ export class ModularOperatorRig {
 
     this.equipped.set(def.slot, { def, groupNodes, meshes, extraSkeletons });
     this.rebuildKneeDrivers();
-    this.rebuildGripTargets();
     this.syncCouplings();
   }
 
@@ -251,7 +239,6 @@ export class ModularOperatorRig {
     this.equipped.delete(slot);
     if (resync) {
       this.rebuildKneeDrivers();
-      this.rebuildGripTargets();
       this.syncCouplings();
     }
   }
@@ -382,69 +369,15 @@ export class ModularOperatorRig {
     return this.boneByName.get(name) ?? null;
   }
 
-  private rebuildGripTargets(): void {
-    this.gripTargets = [];
-    this.root.traverse((obj) => {
-      const sm = obj as THREE.SkinnedMesh;
-      if (!sm.isSkinnedMesh || !sm.morphTargetDictionary || !sm.morphTargetInfluences) return;
-      const d = sm.morphTargetDictionary;
-      const i0 = d[GRIP_KEYS[0]];
-      const i1 = d[GRIP_KEYS[1]];
-      const i2 = d[GRIP_KEYS[2]];
-      const i3 = d[GRIP_KEYS[3]];
-      const iGrenR = d[GRENADE_GRIP_KEYS[0]] ?? -1;
-      const iPinL = d[GRENADE_GRIP_KEYS[1]] ?? -1;
-      const iFpRail = d[FP_GRIP_KEYS[0]] ?? -1;
-      const iFpAk = d[FP_GRIP_KEYS[1]] ?? -1;
-      const iFpPistol = d[FP_GRIP_KEYS[2]] ?? -1;
-      const iFpTrigR = d[FP_RIGHT_GRIP_KEYS[0]] ?? -1;
-      const iFpPistR = d[FP_RIGHT_GRIP_KEYS[1]] ?? -1;
-      if (i0 === undefined || i1 === undefined || i2 === undefined || i3 === undefined) return;
-      this.gripTargets.push({ mesh: sm, i0, i1, i2, i3, iGrenR, iPinL, iFpRail, iFpAk, iFpPistol, iFpTrigR, iFpPistR });
-      // Sync newly attached gloves/hands immediately to current grip state
-      sm.morphTargetInfluences[i0] = this.lastGripWeights[0];
-      sm.morphTargetInfluences[i1] = this.lastGripWeights[1];
-      sm.morphTargetInfluences[i2] = this.lastGripWeights[2];
-      sm.morphTargetInfluences[i3] = this.lastGripWeights[3];
-      if (iGrenR >= 0) sm.morphTargetInfluences[iGrenR] = this.lastGripWeights[4];
-      if (iPinL >= 0) sm.morphTargetInfluences[iPinL] = this.lastGripWeights[5];
-      if (iFpRail >= 0) sm.morphTargetInfluences[iFpRail] = 0;
-      if (iFpAk >= 0) sm.morphTargetInfluences[iFpAk] = 0;
-      if (iFpPistol >= 0) sm.morphTargetInfluences[iFpPistol] = 0;
-      if (iFpTrigR >= 0) sm.morphTargetInfluences[iFpTrigR] = 0;
-      if (iFpPistR >= 0) sm.morphTargetInfluences[iFpPistR] = 0;
-    });
+  /** Gloves add thickness, so they have their own solved grips. */
+  get gloved(): boolean {
+    return this.equipped.has('gloves');
   }
 
-  /** Apply all 6 V9 hand grip morph targets onto both `Body_Hands` and `Slot_Gloves`. */
-  setGripWeights(w0: number, w1: number, w2: number, w3: number, wGrenR = 0, wPinL = 0): void {
-    this.lastGripWeights[0] = w0;
-    this.lastGripWeights[1] = w1;
-    this.lastGripWeights[2] = w2;
-    this.lastGripWeights[3] = w3;
-    this.lastGripWeights[4] = wGrenR;
-    this.lastGripWeights[5] = wPinL;
-    for (let i = 0; i < this.gripTargets.length; i++) {
-      const t = this.gripTargets[i];
-      const inf = t.mesh.morphTargetInfluences;
-      if (!inf) continue;
-      inf[t.i0] = w0;
-      inf[t.i1] = w1;
-      inf[t.i2] = w2;
-      inf[t.i3] = w3;
-      if (t.iGrenR >= 0) inf[t.iGrenR] = wGrenR;
-      if (t.iPinL >= 0) inf[t.iPinL] = wPinL;
-      if (t.iFpRail >= 0) inf[t.iFpRail] = 0;
-      if (t.iFpAk >= 0) inf[t.iFpAk] = 0;
-      if (t.iFpPistol >= 0) inf[t.iFpPistol] = 0;
-      if (t.iFpTrigR >= 0) inf[t.iFpTrigR] = 0;
-      if (t.iFpPistR >= 0) inf[t.iFpPistR] = 0;
-    }
-  }
-
-  /** Relax all 6 hand grip morph targets back to neutral open Basis (0). */
-  resetGripWeights(): void {
-    this.setGripWeights(0, 0, 0, 0, 0, 0);
+  /** Relaxed fingers, neutral wrists and forearm twist. */
+  releaseHands(): void {
+    this.handL.release();
+    this.handR.release();
   }
 
   /** Reset corrective knee morphs to neutral bind pose (0). */
@@ -467,7 +400,6 @@ export class ModularOperatorRig {
     });
     this.equipped.clear();
     this.kneeDrivers = [];
-    this.gripTargets = [];
     this.skeleton.dispose();
     this.root.removeFromParent();
   }

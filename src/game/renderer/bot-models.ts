@@ -27,7 +27,7 @@ import {
   registerWorldWeaponClone,
   unregisterWorldWeaponClone,
 } from './weapon-models';
-import { SOCKET_WEAPON_FITS } from './hand-grips';
+import { WEAPON_3D_CONFIGS } from '../weapons/weapon-3d-config';
 import type { AnimatedPoseInput } from './operator-animator';
 import {
   Ragdoll,
@@ -1791,8 +1791,9 @@ export class BotModel {
       this.flash.position.copy(this.weaponSpec.muzzle);
       return;
     }
-    const fit = SOCKET_WEAPON_FITS[this.weaponId];
-    this.gunProcMesh.position.set(fit.pos[0], fit.pos[1], fit.pos[2]);
+    const fit = WEAPON_3D_CONFIGS[this.weaponId].socketFit;
+    // Placeholder origin is the grip centre; the socket origin is the top of the grip.
+    this.gunProcMesh.position.set(0, -0.035, 0);
     this.flash.position.set(fit.muzzleSocket[0], fit.muzzleSocket[1], fit.muzzleSocket[2]);
   }
 
@@ -1897,7 +1898,7 @@ export class BotModel {
     }
     this.gun.updateWorldMatrix(true, false);
     if (this.socketWeaponMode) {
-      const mz = SOCKET_WEAPON_FITS[this.weaponId].muzzleSocket;
+      const mz = WEAPON_3D_CONFIGS[this.weaponId].socketFit.muzzleSocket;
       tmpV1.set(mz[0], mz[1], mz[2]).applyMatrix4(this.gun.matrixWorld);
     } else {
       tmpV1.copy(this.weaponSpec.muzzle).applyMatrix4(this.gun.matrixWorld);
@@ -2747,7 +2748,7 @@ export class BotModel {
     const gx = this.group.position.x;
     const gz = this.group.position.z;
 
-    // For skinned CT corpses, drive the 19-bone rig directly from the ragdoll
+    // For skinned CT corpses, drive the rig directly from the ragdoll
     // (skipping all 14 hidden procedural nodes — weapon rides RightHand's WeaponSocket until detach!).
     if (this.skinned && (this.socketWeaponMode || !this.gunAttached)) {
       this.skinned.applyFromRagdoll(R, gx, gz);
