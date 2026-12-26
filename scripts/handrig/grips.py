@@ -71,25 +71,28 @@ LIB = {
 }
 
 
-def cradle(radius, tips, around, thumb, h=0.):
-    """Upright grenade seated in the palm. Grenade space: +X lever, -X ring, +Z toward the player.
+def cradle(radius, tips, around, thumb, h=-.012, f=(-.34, .34, -.88), n=(-.86, .32, .40), rise=.24, palm_z=.004, thumb_rest=(4, -10, -16, 12, 10)):
+    """Upright grenade cradled deep inside a supinated palm. Grenade space: +X lever, -X ring, +Z toward player.
 
-    The palm presses the lever on +X from slightly behind, the hand stays level, and the four
-    fingers go round the far side stacked at heights `tips` and land near the ring side, each
-    `around` degrees past -X toward the player (negative: still on the far side). The thumb pad crosses the near side at `thumb`.
+    The forearm enters along a clean diagonal from lower-right-near (+X, -Y, +Z), the palm sits on the
+    +X spoon side tilted upward (~22-28 deg supination) so the heel of the palm and pinky cradle the bottom
+    while clamping the safety spoon without clipping, the four fingers wrap below the collar onto the
+    visible -X/+Z front-left contour, and the thumb sweeps horizontally across the upper shoulder.
     """
     def tip(y, deg):
-        r, a = radius(y) + .006, np.radians(deg)
+        r, a = radius(y) + .005, np.radians(deg)
         return np.array([-r * np.cos(a), y, r * np.sin(a)])
-    return dict(palm=(radius(0) + .009, h, -.008), f=(-.36, .06, -.93), n=(-.93, 0, .36), rise=0., lone=(), loose=.2, knit=2.,
-                target={'Thumb': (np.array(thumb), .8), **{d: (tip(y, a), .45) for d, y, a in zip(DIGITS[1:], tips, around)}},
-                rest=dict(Thumb=(10, 0, -12, 14, 14), Index=(38, 0, 5, 44, 26), Middle=(40, 0, 1, 48, 28), Ring=(44, 0, -2, 50, 30), Pinky=(48, 0, -6, 50, 30)),
-                contact={**WRAP, ('palm', 'heel'): .8, ('Thumb', 2): 1.4})
+    return dict(palm=(radius(0) + .012, h, palm_z), f=f, n=n, rise=rise, lone=(), loose=.16, knit=2.,
+                target={'Thumb': (np.array(thumb), 1.0), **{d: (tip(y, a), .50) for d, y, a in zip(DIGITS[1:], tips, around)}},
+                rest=dict(Thumb=thumb_rest, Index=(44, 0, 4, 52, 30), Middle=(46, 0, 1, 56, 32), Ring=(48, 0, -2, 56, 32), Pinky=(52, 0, -6, 54, 32)),
+                contact={**WRAP, ('palm', 'heel'): 1.1, ('palm', 'ulnar'): 1.1, ('Thumb', 1): .9, ('Thumb', 2): 1.5})
 
 
-LIB['m67']['right'] = cradle(lambda y: max(.0328 ** 2 - y * y, .016 ** 2) ** .5, (.027, .009, -.009, -.027), (-15, -10, -25, -55), (.006, .012, .031), -.002)
-LIB['m84']['right'] = cradle(lambda y: .0205, (.022, .004, -.014, -.031), (10, 15, 0, -30), (.000, .012, .025), -.006)
-LIB['m18']['right'] = cradle(lambda y: .0320, (.027, .008, -.011, -.029), (-35, -25, -40, -65), (-.006, .020, .037), -.002)
+LIB['m67']['right'] = cradle(lambda y: max(.0328 ** 2 - y * y, .016 ** 2) ** .5, (.016, .001, -.014, -.028), (12, 18, 14, 4), (-.007, .024, .029),
+                             h=-.015, f=(-.34, .42, -.84), n=(-.80, .44, .40), rise=.28, palm_z=.010, thumb_rest=(2, -14, -18, 10, 8))
+LIB['m84']['right'] = cradle(lambda y: .0205, (.014, -.002, -.018, -.034), (12, 18, 10, -6), (-.005, .016, .022), h=-.014)
+LIB['m18']['right'] = cradle(lambda y: .0335, (.006, -.010, -.026, -.042), (-24, -18, -24, -34), (.014, .010, .035),
+                             h=-.022, f=(-.36, .28, -.89), n=(-.86, .28, .42), rise=.20, palm_z=.036)
 NODES = {'hold': ('BodyFuze', 'SafetySpoon', 'PullPinRing')}
 
 
@@ -113,17 +116,17 @@ def run(job):
     e, T = LIB[name], object_tris(name)
     if over is not None:
         T = np.concatenate([T, over[hs[kind].F]])
-    return solve(hs[kind], Field(T if g == 'right' else T * MIRROR, *field_box(e[g])), e[g], starts)
+    return solve(hs[kind], Field(T if g == 'right' else T * MIRROR, *field_box(e[g]), solid_walls='hold' in e), e[g], starts)
 
 
 # pull ring, grenade space: centre of the wire loop, and the way a finger goes in (loop normal, toward the fuze)
 RINGS = {'m67': ((-.0201, .0441, 0), (.90, -.44, 0)), 'm84': ((-.0241, .0568, 0), (.84, -.54, 0)), 'm18': ((-.0253, .0667, 0), (.83, -.56, 0))}
-FIST = dict(Middle=[[62, 0, 0], 84, 46], Ring=[[66, 0, 0], 86, 46], Pinky=[[68, 0, -4], 82, 44])
-# index reaches over and down into the loop; the other fingers hang half closed
-HOOK = dict(f=(.80, .58, .02), n=(.50, -.76, .30), depth=.006,
-            pose=dict(Thumb=[[6, 0, 2], 16, 18], Index=[[16, 0, 2], 36, 18], Middle=[[40, 0, 0], 54, 28], Ring=[[48, 0, -1], 58, 30], Pinky=[[52, 0, -5], 56, 30]))
-# loop seated in the bent index, thumb clamped on it, the rest a fist
-PINCH = dict(f=(.78, .60, .02), n=(.54, -.74, .32), depth=.011, pose=dict(FIST, Thumb=[[22, 0, -14], 34, 34], Index=[[38, 0, 2], 58, 28]))
+FIST = dict(Middle=[[52, 0, 0], 68, 36], Ring=[[58, 0, 0], 72, 38], Pinky=[[62, 0, -4], 70, 36])
+# straight-wrist diagonal reach from bottom-left: index reaches smoothly into the loop (zero swan-neck!)
+HOOK = dict(f=(.74, .24, -.63), n=(.62, -.52, .58), depth=.006,
+            pose=dict(Thumb=[[8, 0, -6], 18, 16], Index=[[14, 0, 2], 32, 16], Middle=[[38, 0, 0], 50, 26], Ring=[[46, 0, -1], 54, 28], Pinky=[[50, 0, -5], 54, 28]))
+# neutral thumb-on-top pinch displaying the ring and horizontal cotter pin cleanly in profile
+PINCH = dict(f=(.68, .22, -.70), n=(.72, -.26, .64), depth=.010, pose=dict(FIST, Thumb=[[16, 0, -18], 24, 22], Index=[[28, 0, 2], 46, 22]))
 
 
 def facing(h, f, n):
@@ -156,13 +159,13 @@ def ringed(h, name, spec):
 
 
 RELAXED = dict(Thumb=[[4, 0, -4], 16, 16], Index=[[18, 0, 3], 28, 16], Middle=[[24, 0, 0], 34, 20], Ring=[[28, 0, -1], 38, 22], Pinky=[[32, 0, -5], 38, 22])
-# balancing: fingers fanned and softly bent, thumb dropped open below them
-OPEN_PALM = dict(Thumb=[[-8, 0, -30], 12, 14], Index=[[4, 0, 6], 20, 12], Middle=[[16, 0, 1], 28, 16], Ring=[[24, 0, -4], 34, 18], Pinky=[[28, 0, -11], 34, 18])
-# just let go: the same hand reaching after the grenade
-REACHING = dict(Thumb=[[-8, 0, -24], 6, 8], Index=[[-4, 0, 7], 10, 6], Middle=[[8, 0, 1], 18, 10], Ring=[[16, 0, -4], 24, 12], Pinky=[[20, 0, -11], 26, 14])
+# balancing guide hand: athletic forward-up-right guard hand with splayed thumb (zero low palm-down claw)
+OPEN_PALM = dict(Thumb=[[4, 16, -28], 10, 8], Index=[[6, 0, 6], 14, 8], Middle=[[12, 0, 1], 18, 10], Ring=[[18, 0, -3], 22, 12], Pinky=[[22, 0, -8], 24, 12])
+# just let go: natural open-palm throwing follow-through reaching up-left toward the launched grenade
+REACHING = dict(Thumb=[[4, 16, -28], 8, 6], Index=[[2, 0, 6], 8, 4], Middle=[[10, 0, 1], 14, 8], Ring=[[16, 0, -3], 18, 10], Pinky=[[20, 0, -8], 20, 10])
 # empty hands in camera space (metres at arm scale 1): palm centre, finger direction, palm normal, fingers
-FREE = {'GUIDE_HAND': (True, (-.150, -.128, -.330), (.62, .52, -.58), (.60, -.76, .02), OPEN_PALM),         # left, balancing the throw
-        'RELEASE_HAND': (False, (.092, -.050, -.380), (-.50, .55, -.67), (-.62, -.74, .02), REACHING)}     # right, just let go
+FREE = {'GUIDE_HAND': (True, (-.145, -.116, -.315), (.44, .60, -.67), (.58, -.68, -.20), OPEN_PALM),          # left, athletic balance guide
+        'RELEASE_HAND': (False, (.105, -.112, -.320), (-.48, .58, -.66), (-.58, -.68, -.20), REACHING)}       # right, natural open release
 
 
 def free_hand(h, bind, spec):

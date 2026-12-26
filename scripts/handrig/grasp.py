@@ -29,7 +29,7 @@ LIMIT = {
 class Field:
     """Trilinear signed distance (m) sampled in a box; outside is positive."""
 
-    def __init__(self, tris, lo, hi):
+    def __init__(self, tris, lo, hi, solid_walls=False):
         self.lo = np.array(lo, float)
         n = np.ceil((np.array(hi) - lo) / VOX).astype(int) + 1
         T = tris[(tris.min(1) < np.array(hi) + .02).all(1) & (tris.max(1) > self.lo - .02).all(1)]
@@ -48,7 +48,11 @@ class Field:
         out = np.isin(lab, np.setdiff1d(np.unique(edge), [0]))
         deep, wall = ~out & (lab > 0), lab == 0          # wall cells take the side they sit on
         near = distance_transform_edt(~deep) < distance_transform_edt(~out) if deep.any() else np.zeros(n, bool)
-        self.d = np.where(deep | (wall & near), -d, d)
+        if solid_walls:
+            # Treat thin sheet geometry (e.g. grenade SafetySpoon) as solid so palms never pass through it.
+            self.d = np.where(deep, -d, np.where(wall, -(VOX * .87 - d), d))
+        else:
+            self.d = np.where(deep | (wall & near), -d, d)
         self.n = n
 
     @staticmethod

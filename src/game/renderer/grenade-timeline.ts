@@ -25,13 +25,20 @@ interface Key {
 const HOOKED_T = 0.34;
 const PULLED_T = 0.6;
 
-const HOLD: Key = { t: 0, p: [0.115, -0.08, -0.36], r: [0.08, 0.24, -0.04] };
-const HOOK: Key = { t: HOOKED_T, p: [0.095, -0.105, -0.36], r: [0.06, 0.18, 0] };
-const PULLED: Key = { t: PULLED_T, p: [0.115, -0.105, -0.36], r: [0.08, 0.2, -0.04] };
+const HOLD: Key = { t: 0, p: [0.145, -0.118, -0.34], r: [0.16, 0.3, 0.18] };
+const HOOK: Key = { t: HOOKED_T, p: [0.1, -0.125, -0.36], r: [0.08, 0.2, 0.08] };
+const PULLED: Key = { t: PULLED_T, p: [0.125, -0.125, -0.36], r: [0.08, 0.22, 0.1] };
+
+/** Taller cylindrical bodies sit slightly higher in frame so their base rim never clips the bottom edge. */
+const KIND_Y_OFFSET: Readonly<Record<GrenadeKind, number>> = {
+  he: 0,
+  flash: 0.008,
+  smoke: 0.016,
+};
 
 const PRIME: Readonly<Record<'over' | 'under', readonly Key[]>> = {
-  over: [HOLD, HOOK, PULLED, { t: 1, p: [0.125, -0.02, -0.35], r: [0.2, 0.26, -0.34] }],
-  under: [HOLD, HOOK, PULLED, { t: 1, p: [0.135, -0.13, -0.34], r: [-0.12, 0.26, -0.3] }],
+  over: [HOLD, HOOK, PULLED, { t: 1, p: [0.135, -0.088, -0.33], r: [0.16, 0.22, 0.3] }],
+  under: [HOLD, HOOK, PULLED, { t: 1, p: [0.145, -0.152, -0.34], r: [-0.08, 0.26, 0.08] }],
 };
 
 const THROW: Readonly<Record<'over' | 'under', readonly Key[]>> = {
@@ -148,6 +155,7 @@ export function sampleGrenade(
   p += (1 - p) * smoothstep(0, LET_GO, th);
 
   sampleKeys(PRIME[mode], p, out.held);
+  out.held.elements[13] += KIND_Y_OFFSET[kind];
   if (throwing) {
     sampleKeys(THROW[mode], th, mA);
     blend(out.held, mA, smoothstep(0, LET_GO * 0.75, th), SCALE);
@@ -174,8 +182,8 @@ export function sampleGrenade(
     mA.elements[13] -= 0.45 * smoothstep(0.45, 1, th);
     blend(out.rightHand, mA, smoothstep(LET_GO, LET_GO + 0.1, th), SCALE);
   }
-  qA.setFromEuler(eA.set(0.8 * fly, 0, -2.6 * fly));
-  out.spoon.compose(pA.set(-0.3 * fly, -0.13 * fly - 0.08 * fly * fly, 0.2 * fly), qA, ONE);
+  qA.setFromEuler(eA.set(0.7 * fly, 0.4 * fly, -2.2 * fly));
+  out.spoon.compose(pA.set(0.025 * fly, -0.075 * fly - 0.07 * fly * fly, 0.015 * fly), qA, ONE);
 
   // Free hand on the ring, in grenade space: hook it, then draw it out while closing on it.
   const pull = smoothstep(HOOKED_T + 0.03, PULLED_T, p);
@@ -186,8 +194,12 @@ export function sampleGrenade(
   blend(mB, resolveGrip(kind, 'pull', gloved).hand, out.pinch, ONE);
   mB.elements[12] -= PULL_TRAVEL * pull;
   // Past the pull the right hand moves on; the ring hand's path stays where the pull ended.
-  if (p > PULLED_T) sampleKeys(PRIME[mode], PULLED_T, mA);
-  else mA.copy(out.held);
+  if (p > PULLED_T) {
+    sampleKeys(PRIME[mode], PULLED_T, mA);
+    mA.elements[13] += KIND_Y_OFFSET[kind];
+  } else {
+    mA.copy(out.held);
+  }
   out.leftHand.multiplyMatrices(mA, mB);
 
   // Ring: along with the hand, then falling clear of the opening fingers.
