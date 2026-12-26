@@ -18,7 +18,7 @@ import {
 import { DEFAULT_CT_LOADOUT, type CharacterLoadout } from './character-catalog';
 import { sampleGrenade, createGrenadeSample } from './grenade-timeline';
 import type { GrenadeParts } from './grenade-models';
-import { RELAXED_HANDS, resolveGrip } from './hand-grips';
+import { GUIDE, RELEASE, resolveGrip } from './hand-grips';
 import { HandRig } from './hand-rig';
 import { createReloadSample, sampleReload } from './reload-timeline';
 import type { WeaponViewModelRig } from './weapon-models';
@@ -111,6 +111,16 @@ const vMag = new THREE.Vector3();
 const vScale = new THREE.Vector3();
 const vFit = new THREE.Vector3();
 const vShift = new THREE.Vector3();
+
+/** Grenades are held out to the sides: both forearms come in from the lower corners. */
+const GRENADE_POLE_L = new THREE.Vector3(-0.6, -1, 0.1);
+const GRENADE_POLE_R = new THREE.Vector3(1, -0.6, 0.2);
+
+/** Move a detachable part by `offset` (parent space) from its rest position. */
+function seatPart(part: THREE.Object3D, rest: THREE.Vector3, offset: THREE.Matrix4): void {
+  offset.decompose(vShift, part.quaternion, vScale);
+  part.position.copy(rest).applyQuaternion(part.quaternion).add(vShift);
+}
 
 export class FirstPersonArmsRig {
   /** Parent must share the held object's parent space: the scene for weapons, `grenadeRoot` for grenades. */
@@ -398,7 +408,7 @@ export class FirstPersonArmsRig {
 
   /**
    * Hold, prime and throw. The grenade follows an authored camera-space path; the right palm
-   * stays wrapped around it until release and the left index stays hooked in the ring.
+   * stays closed on it until release while the left hand draws the pin, then balances the throw.
    */
   applyGrenadePose(
     kind: GrenadeKind,
@@ -414,32 +424,22 @@ export class FirstPersonArmsRig {
     this.placeShoulders(0, 0, 0);
 
     const { root, pullPinRing, safetySpoon } = parts;
-    s.held.decompose(root.position, root.quaternion, root.scale);
-    root.scale.setScalar(VM_SCALE);
-    root.position.add(s.flight);
+    s.body.decompose(root.position, root.quaternion, root.scale);
     root.visible = s.visible;
 
     const right = resolveGrip(kind, 'right', this.gloved);
-    mObject.copy(s.held).scale(vScale.setScalar(VM_SCALE)).premultiply(mRootInv);
-    this.handR.solve(mTarget.multiplyMatrices(mObject, right.hand), POLE_R, 'extend');
-    this.handR.poseFingers(right.fingers, RELAXED_HANDS.right, s.open);
+    this.handR.solve(mTarget.multiplyMatrices(mRootInv, s.rightHand), GRENADE_POLE_R, 'extend');
+    this.handR.poseFingers(right.fingers, RELEASE.fingers, s.open);
 
-    // The left hand is posed in grenade space, so ring and fingertip share one transform.
-    const pin = resolveGrip(kind, 'pin', this.gloved);
-    this.handL.solve(mTarget.multiplyMatrices(mObject, s.leftHand), POLE_L, 'extend');
-    this.handL.poseFingers(pin.fingers);
+    const hook = resolveGrip(kind, 'pin', this.gloved);
+    const pinch = resolveGrip(kind, 'pull', this.gloved);
+    this.handL.solve(mTarget.multiplyMatrices(mRootInv, s.leftHand), GRENADE_POLE_L, 'extend');
+    if (s.guide > 0) this.handL.poseFingers(pinch.fingers, GUIDE.fingers, s.guide);
+    else this.handL.poseFingers(hook.fingers, pinch.fingers, s.pinch);
 
     pullPinRing.visible = s.ringVisible;
-    pullPinRing.position.copy(parts.pinRestPos);
-    pullPinRing.quaternion.identity();
-    if (s.ringPulled) {
-      s.ring.decompose(vMag, pullPinRing.quaternion, vScale);
-      pullPinRing.position.applyQuaternion(pullPinRing.quaternion).add(vMag);
-    }
-    safetySpoon.position.copy(parts.spoonRestPos);
-    safetySpoon.position.x += s.spoon * 0.044;
-    safetySpoon.position.y += s.spoon * 0.032;
-    safetySpoon.rotation.set(0, 0, -s.spoon * 1.25);
+    seatPart(pullPinRing, parts.pinRestPos, s.ring);
+    seatPart(safetySpoon, parts.spoonRestPos, s.spoon);
   }
 
   dispose(): void {

@@ -6,7 +6,7 @@
  */
 import * as THREE from '../three';
 import type { GrenadeKind, WeaponId } from '../types';
-import { GRIP_LIBRARY, RELAXED_HANDS } from '../weapons/grip-data';
+import { GRIP_LIBRARY, GUIDE_HAND, RELAXED_HANDS, RELEASE_HAND } from '../weapons/grip-data';
 import type { GripPair, HandGrip, ObjectGrips } from '../weapons/grip-types';
 
 export type GripSocket = keyof ObjectGrips;
@@ -46,5 +46,9 @@ export function resolveGrip(held: WeaponId | GrenadeKind, socket: GripSocket, gl
   if (!pair) throw new Error(`[hand-grips] No "${socket}" grip solved for "${held}"`);
   return gloved ? pair.gloved : pair.bare;
 }
+
+/** Open free hands in camera space at arm scale 1: balancing a throw (left), just let go (right). */
+export const GUIDE = resolve(GUIDE_HAND);
+export const RELEASE = resolve(RELEASE_HAND);
 
 export { RELAXED_HANDS };

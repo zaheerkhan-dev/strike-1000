@@ -1,79 +1,104 @@
 /**
- * First-person grenade choreography: hold, hook the ring, pull, cock, throw.
+ * First-person grenade choreography: cradle, hook the ring, pull, cock with the free hand
+ * balancing, throw.
  *
- * Keys place the grenade in camera space; both hands follow from its solved grips.
- * `primeT` and `throwT` are the engine's own 0..1 clocks, so gameplay timing is untouched.
+ * Keys place the grenade in camera space; the right palm follows from its solved grip. The free
+ * hand works on the ring in grenade space, then swings out to a camera-space guide pose while
+ * the ring drops away. `primeT` and `throwT` run 0..1 over `GRENADE_PIN_TIME` and `GRENADE_THROW_TIME`.
  */
 import * as THREE from '../three';
+import { GRENADE_LAUNCH_TIME, GRENADE_THROW_TIME } from '../constants';
 import type { GrenadeKind } from '../types';
-import { resolveGrip } from './hand-grips';
+import { VM_SCALE } from '../weapons/weapon-3d-config';
+import { GUIDE, RELEASE, resolveGrip } from './hand-grips';
 import { smoothstep } from './reload-timeline';
 
 interface Key {
   readonly t: number;
+  /** Grenade origin (about mid-body), camera space (m). */
   readonly p: readonly [number, number, number];
   /** Euler YXZ, radians. */
   readonly r: readonly [number, number, number];
 }
 
-/** Low, right of centre, ring turned toward the player and the free hand. */
-const HOLD: Key = { t: 0, p: [0.11, -0.105, -0.34], r: [0.12, 0.5, -0.1] };
-const HOOK: Key = { t: 0.34, p: [0.07, -0.085, -0.33], r: [0.1, 0.42, -0.06] };
-const PULLED: Key = { t: 0.66, p: [0.09, -0.08, -0.32], r: [0.12, 0.45, -0.12] };
+/** Prime phases (share of `GRENADE_PIN_TIME`). */
+const HOOKED_T = 0.34;
+const PULLED_T = 0.6;
+
+const HOLD: Key = { t: 0, p: [0.115, -0.08, -0.36], r: [0.08, 0.24, -0.04] };
+const HOOK: Key = { t: HOOKED_T, p: [0.095, -0.105, -0.36], r: [0.06, 0.18, 0] };
+const PULLED: Key = { t: PULLED_T, p: [0.115, -0.105, -0.36], r: [0.08, 0.2, -0.04] };
 
 const PRIME: Readonly<Record<'over' | 'under', readonly Key[]>> = {
-  over: [HOLD, HOOK, PULLED, { t: 1, p: [0.165, -0.01, -0.29], r: [0.55, 0.75, -0.2] }],
-  under: [HOLD, HOOK, PULLED, { t: 1, p: [0.15, -0.2, -0.29], r: [0.05, 0.7, -0.45] }],
+  over: [HOLD, HOOK, PULLED, { t: 1, p: [0.125, -0.02, -0.35], r: [0.2, 0.26, -0.34] }],
+  under: [HOLD, HOOK, PULLED, { t: 1, p: [0.135, -0.13, -0.34], r: [-0.12, 0.26, -0.3] }],
 };
 
 const THROW: Readonly<Record<'over' | 'under', readonly Key[]>> = {
   over: [
     { ...PRIME.over[3], t: 0 },
-    { t: 0.14, p: [0.1, 0.0, -0.5], r: [0.12, 0.8, -0.1] },
-    { t: 0.34, p: [0.0, -0.22, -0.5], r: [-0.3, 0.9, 0.05] },
-    { t: 1, p: [0.02, -0.62, -0.32], r: [-0.4, 0.9, 0.1] },
+    { t: 0.08, p: [0.1, 0.01, -0.44], r: [-0.05, 0.3, -0.15] },
+    { t: 0.21, p: [0.1, -0.06, -0.44], r: [-0.4, 0.2, 0.1] },
+    { t: 1, p: [0.06, -0.45, -0.36], r: [-0.7, 0.2, 0.2] },
   ],
   under: [
     { ...PRIME.under[3], t: 0 },
-    { t: 0.14, p: [0.1, -0.15, -0.48], r: [0.35, 0.7, -0.45] },
-    { t: 0.34, p: [0.06, -0.03, -0.54], r: [0.85, 0.7, -0.35] },
-    { t: 1, p: [0.12, -0.62, -0.3], r: [0.3, 0.7, -0.2] },
+    { t: 0.08, p: [0.12, -0.12, -0.44], r: [0.15, 0.4, -0.35] },
+    { t: 0.35, p: [0.1, -0.03, -0.48], r: [0.5, 0.4, -0.3] },
+    { t: 1, p: [0.14, -0.45, -0.36], r: [0.2, 0.4, -0.2] },
   ],
 };
 
-/** The free hand waits, and leaves with the ring, below the frame (camera space). */
-const LEFT_AWAY = new THREE.Vector3(-0.3, -0.52, -0.24);
-const PULL_TRAVEL = 0.055;
+/** The pin comes straight out along its own axis (grenade -X). */
+const PULL_TRAVEL = 0.11;
+/** Share of the throw at which the palm lets go, and the span the flight is keyed over. */
+const LET_GO = 0.08;
+const FLIGHT = 0.2;
+/** The engine's projectile, with its own lever, takes over from the one leaving the hand. */
+const HANDOVER = GRENADE_LAUNCH_TIME / GRENADE_THROW_TIME;
+
+/** Free (left) Hand bone in camera space while it waits below the frame. */
+const LEFT_AWAY = new THREE.Vector3(-0.34, -0.46, -0.24);
+const ARM_SCALE = new THREE.Matrix4().makeScale(VM_SCALE, VM_SCALE, VM_SCALE);
+const GUIDE_POSE = new THREE.Matrix4().multiplyMatrices(ARM_SCALE, GUIDE.hand);
+const RELEASE_POSE = new THREE.Matrix4().multiplyMatrices(ARM_SCALE, RELEASE.hand);
 
 export interface GrenadeSample {
-  /** Grenade transform in camera space, unscaled. */
+  /** Where the palm holds the grenade, camera space, `VM_SCALE` applied. */
   readonly held: THREE.Matrix4;
-  /** Offset once released, camera space. */
-  readonly flight: THREE.Vector3;
-  /** Left Hand bone in grenade space. */
+  /** Right Hand bone, camera space, `VM_SCALE` applied. */
+  readonly rightHand: THREE.Matrix4;
+  /** The grenade itself: `held` until release, then its own flight. */
+  readonly body: THREE.Matrix4;
+  /** Left Hand bone, camera space, `VM_SCALE` applied. */
   readonly leftHand: THREE.Matrix4;
-  /** Ring displacement in grenade space while it hangs on the finger. */
+  /** Pull ring relative to its seat, grenade space. */
   readonly ring: THREE.Matrix4;
-  ringPulled: boolean;
+  /** Safety lever relative to its seat, grenade space. */
+  readonly spoon: THREE.Matrix4;
   ringVisible: boolean;
   visible: boolean;
-  /** 0 = palm closed on the grenade, 1 = open. */
+  /** Free hand's fingers: 0 = hooked in the ring, 1 = pinching it. */
+  pinch: number;
+  /** Free hand's fingers: 1 = open guide hand. */
+  guide: number;
+  /** Throwing hand: 0 = closed on the grenade, 1 = open. */
   open: number;
-  /** Safety lever pop, 0..1. */
-  spoon: number;
 }
 
 export function createGrenadeSample(): GrenadeSample {
   return {
     held: new THREE.Matrix4(),
-    flight: new THREE.Vector3(),
+    rightHand: new THREE.Matrix4(),
+    body: new THREE.Matrix4(),
     leftHand: new THREE.Matrix4(),
     ring: new THREE.Matrix4(),
-    ringPulled: false,
+    spoon: new THREE.Matrix4(),
     ringVisible: true,
     visible: true,
+    pinch: 0,
+    guide: 0,
     open: 0,
-    spoon: 0,
   };
 }
 
@@ -83,7 +108,9 @@ const qA = new THREE.Quaternion();
 const qB = new THREE.Quaternion();
 const sA = new THREE.Vector3();
 const eA = new THREE.Euler();
-const mInv = new THREE.Matrix4();
+const mA = new THREE.Matrix4();
+const mB = new THREE.Matrix4();
+const SCALE = new THREE.Vector3(VM_SCALE, VM_SCALE, VM_SCALE);
 const ONE = new THREE.Vector3(1, 1, 1);
 
 function sampleKeys(keys: readonly Key[], t: number, out: THREE.Matrix4): void {
@@ -95,7 +122,15 @@ function sampleKeys(keys: readonly Key[], t: number, out: THREE.Matrix4): void {
   qA.setFromEuler(eA.set(a.r[0], a.r[1], a.r[2], 'YXZ'));
   qB.setFromEuler(eA.set(b.r[0], b.r[1], b.r[2], 'YXZ'));
   pA.set(a.p[0], a.p[1], a.p[2]).lerp(pB.set(b.p[0], b.p[1], b.p[2]), k);
-  out.compose(pA, qA.slerp(qB, k), ONE);
+  out.compose(pA, qA.slerp(qB, k), SCALE);
+}
+
+/** `out = lerp(out, b, k)` for rigid transforms sharing `scale`. */
+function blend(out: THREE.Matrix4, b: THREE.Matrix4, k: number, scale: THREE.Vector3): void {
+  if (k <= 0) return;
+  out.decompose(pA, qA, sA);
+  b.decompose(pB, qB, sA);
+  out.compose(pA.lerp(pB, k), qA.slerp(qB, k), scale);
 }
 
 export function sampleGrenade(
@@ -107,30 +142,75 @@ export function sampleGrenade(
   gloved: boolean,
   out: GrenadeSample,
 ): void {
-  const p = Math.max(0, Math.min(1, primeT));
   const th = throwing ? Math.max(0, Math.min(1, throwT)) : 0;
-  sampleKeys(throwing ? THROW[mode] : PRIME[mode], throwing ? th : p, out.held);
+  // A quick tap throws before the prime has finished: the rest of it plays during the wind-up.
+  let p = Math.max(0, Math.min(1, primeT));
+  p += (1 - p) * smoothstep(0, LET_GO, th);
 
-  // Release: the lever pops, the palm opens and the grenade leaves ahead of the hand.
-  const launch = smoothstep(0.12, 0.28, th);
-  out.flight.set(-0.03 * launch, (mode === 'under' ? 0.1 : 0.05) * launch, -0.34 * launch);
-  out.open = smoothstep(0.1, 0.24, th);
-  out.spoon = smoothstep(0.13, 0.27, th);
-  out.visible = th < 0.28;
+  sampleKeys(PRIME[mode], p, out.held);
+  if (throwing) {
+    sampleKeys(THROW[mode], th, mA);
+    blend(out.held, mA, smoothstep(0, LET_GO * 0.75, th), SCALE);
+  }
 
-  // Free hand: up to the ring, straight out along the pin, then away with the ring on it.
-  const pin = resolveGrip(kind, 'pin', gloved);
-  const reach = smoothstep(0.04, 0.3, p);
-  const pull = smoothstep(0.37, 0.56, p);
-  const stow = throwing ? 1 : smoothstep(0.56, 0.84, p);
-  pin.hand.decompose(pA, qA, sA);
-  pA.x -= PULL_TRAVEL * pull;
-  const away = Math.max(1 - reach, stow);
-  if (away > 0) pA.lerp(pB.copy(LEFT_AWAY).applyMatrix4(mInv.copy(out.held).invert()), away);
-  out.leftHand.compose(pA, qA, ONE);
+  // Release: the palm opens, the grenade leaves ahead of the hand and sheds its lever.
+  const fly = Math.max(0, Math.min(1, (th - LET_GO) / FLIGHT));
+  out.body.copy(out.held);
+  if (fly > 0) {
+    sampleKeys(THROW[mode], LET_GO, out.body);
+    out.body.decompose(pA, qA, sA);
+    pA.x -= 0.13 * fly;
+    pA.y += (mode === 'under' ? 0.14 : 0.1) * fly;
+    pA.z -= 0.45 * fly;
+    qA.multiply(qB.setFromEuler(eA.set(-0.7 * fly, 0, 0.6 * fly)));
+    out.body.compose(pA, qA, SCALE);
+  }
+  out.visible = th < HANDOVER;
+  out.open = smoothstep(LET_GO * 0.7, LET_GO + 0.09, th);
+  // The right hand carries it, then (overhand) rolls palm-down through the follow-through.
+  out.rightHand.multiplyMatrices(out.held, resolveGrip(kind, 'right', gloved).hand);
+  if (mode === 'over' && th > 0) {
+    mA.copy(RELEASE_POSE);
+    mA.elements[13] -= 0.45 * smoothstep(0.45, 1, th);
+    blend(out.rightHand, mA, smoothstep(LET_GO, LET_GO + 0.1, th), SCALE);
+  }
+  qA.setFromEuler(eA.set(0.8 * fly, 0, -2.6 * fly));
+  out.spoon.compose(pA.set(-0.3 * fly, -0.13 * fly - 0.08 * fly * fly, 0.2 * fly), qA, ONE);
 
-  out.ringPulled = pull > 0;
-  out.ringVisible = away < 0.98 || !out.ringPulled;
-  if (out.ringPulled) out.ring.multiplyMatrices(out.leftHand, pin.object);
-  else out.ring.identity();
+  // Free hand on the ring, in grenade space: hook it, then draw it out while closing on it.
+  const pull = smoothstep(HOOKED_T + 0.03, PULLED_T, p);
+  const reach = smoothstep(0, HOOKED_T - 0.04, p);
+  const guide = smoothstep(PULLED_T + 0.02, 0.97, p);
+  out.pinch = smoothstep(HOOKED_T, HOOKED_T + 0.12, p);
+  mB.copy(resolveGrip(kind, 'pin', gloved).hand);
+  blend(mB, resolveGrip(kind, 'pull', gloved).hand, out.pinch, ONE);
+  mB.elements[12] -= PULL_TRAVEL * pull;
+  // Past the pull the right hand moves on; the ring hand's path stays where the pull ended.
+  if (p > PULLED_T) sampleKeys(PRIME[mode], PULLED_T, mA);
+  else mA.copy(out.held);
+  out.leftHand.multiplyMatrices(mA, mB);
+
+  // Ring: along with the hand, then falling clear of the opening fingers.
+  const fall = Math.max(0, (p - PULLED_T - 0.04) / (1 - PULLED_T - 0.04));
+  out.ringVisible = fall < 0.98;
+  out.ring.makeTranslation(-PULL_TRAVEL * pull, 0, 0);
+  if (p > PULLED_T && out.ringVisible) {
+    mB.multiplyMatrices(mA, out.ring);
+    mB.elements[12] -= 0.05 * fall;
+    mB.elements[13] -= 0.05 * fall + 0.3 * fall * fall;
+    out.ring.copy(mA.copy(out.held).invert()).multiply(mB);
+  }
+
+  out.leftHand.decompose(pA, qA, sA);
+  if (reach < 1) pA.lerp(LEFT_AWAY, 1 - reach);
+  if (guide > 0) {
+    GUIDE_POSE.decompose(pB, qB, sA);
+    pA.lerp(pB, guide);
+    qA.slerp(qB, guide);
+  }
+  // The guide hand drops back as the shoulders turn into the throw.
+  const back = smoothstep(0, 0.45, th);
+  if (back > 0) pA.lerp(LEFT_AWAY, back);
+  out.guide = guide;
+  out.leftHand.compose(pA, qA, SCALE);
 }

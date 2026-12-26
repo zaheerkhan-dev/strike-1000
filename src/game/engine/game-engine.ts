@@ -16,10 +16,12 @@ import {
   FLASH_FULL_DURATION,
   FLASH_MAX_RANGE,
   GRENADE_MAX_COUNT,
+  GRENADE_LAUNCH_TIME,
   GRENADE_PIN_TIME,
   GRENADE_START_COUNT,
   GRENADE_THROW_SPEED_OVER,
   GRENADE_THROW_SPEED_UNDER,
+  GRENADE_THROW_TIME,
   H_STAND,
   HE_BLAST_RADIUS,
   HE_BRAZIER_BLAST_RADIUS,
@@ -2653,11 +2655,11 @@ export class GameEngine {
     }
     if (this.grenadeThrowing) {
       this.grenadeThrowT += dt;
-      if (!this.grenadeLaunched && this.grenadeThrowT >= 0.08) {
+      if (!this.grenadeLaunched && this.grenadeThrowT >= GRENADE_LAUNCH_TIME) {
         this.grenadeLaunched = true;
         if (this.combatLive && this.alive) this.launchHeldGrenade();
       }
-      if (this.grenadeThrowT >= 0.36) {
+      if (this.grenadeThrowT >= GRENADE_THROW_TIME) {
         this.grenadeThrowing = false;
         this.grenadeThrowT = 0;
         this.grenadeLaunched = false;
@@ -2967,7 +2969,7 @@ export class GameEngine {
         this.grenadePrimeMode,
         this.grenadePriming || this.grenadeThrowing ? this.grenadePrimeT : 0,
         this.grenadeThrowing,
-        this.grenadeThrowing ? Math.min(1, this.grenadeThrowT / 0.36) : 0,
+        this.grenadeThrowing ? Math.min(1, this.grenadeThrowT / GRENADE_THROW_TIME) : 0,
       );
     }
     const vm = this.vmStateScratch;

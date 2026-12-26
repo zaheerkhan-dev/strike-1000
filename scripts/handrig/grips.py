@@ -1,4 +1,4 @@
-"""Grip library: which surfaces each hand holds. python scripts/handrig/grips.py [object ...] [--right|--support|--mag]"""
+"""Grip library: which surfaces each hand holds. python scripts/handrig/grips.py [object ...] [--right|--support|--mag] [--write]"""
 import json
 import os
 import sys
@@ -6,7 +6,7 @@ import time
 from concurrent.futures import ProcessPoolExecutor
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")      # one solve per process, one thread per solve
 import numpy as np                                      # noqa: E402
-from grasp import Field, solve
+from grasp import STARTS, Field, solve
 from export import quat
 from joints import DIGITS, mirror, nrm
 from skin import pose_matrices, skin
@@ -71,15 +71,25 @@ LIB = {
 }
 
 
-def hold(r, h):
-    # grenade space: +X lever, -X ring. Fingers wrap the front, palm covers the lever.
-    return dict(palm=(r * .80, h, r * .45), f=(.30, 0, -1), n=(-1, 0, -.42), lone=(), loose=1.2,
-                rest=dict(Thumb=(6, 0, -10, 18, 20), Index=(34, 0, 4, 40, 22), Middle=(38, 0, 0, 44, 26), Ring=(42, 0, 0, 46, 26), Pinky=(46, 0, -5, 46, 28)), contact=WRAP)
+def cradle(radius, tips, around, thumb, h=0.):
+    """Upright grenade seated in the palm. Grenade space: +X lever, -X ring, +Z toward the player.
+
+    The palm presses the lever on +X from slightly behind, the hand stays level, and the four
+    fingers go round the far side stacked at heights `tips` and land near the ring side, each
+    `around` degrees past -X toward the player (negative: still on the far side). The thumb pad crosses the near side at `thumb`.
+    """
+    def tip(y, deg):
+        r, a = radius(y) + .006, np.radians(deg)
+        return np.array([-r * np.cos(a), y, r * np.sin(a)])
+    return dict(palm=(radius(0) + .009, h, -.008), f=(-.36, .06, -.93), n=(-.93, 0, .36), rise=0., lone=(), loose=.2, knit=2.,
+                target={'Thumb': (np.array(thumb), .8), **{d: (tip(y, a), .45) for d, y, a in zip(DIGITS[1:], tips, around)}},
+                rest=dict(Thumb=(10, 0, -12, 14, 14), Index=(38, 0, 5, 44, 26), Middle=(40, 0, 1, 48, 28), Ring=(44, 0, -2, 50, 30), Pinky=(48, 0, -6, 50, 30)),
+                contact={**WRAP, ('palm', 'heel'): .8, ('Thumb', 2): 1.4})
 
 
-LIB['m67']['right'] = hold(.034, -.002)
-LIB['m84']['right'] = hold(.024, -.004)
-LIB['m18']['right'] = hold(.036, -.004)
+LIB['m67']['right'] = cradle(lambda y: max(.0328 ** 2 - y * y, .016 ** 2) ** .5, (.027, .009, -.009, -.027), (-15, -10, -25, -55), (.006, .012, .031), -.002)
+LIB['m84']['right'] = cradle(lambda y: .0205, (.022, .004, -.014, -.031), (10, 15, 0, -30), (.000, .012, .025), -.006)
+LIB['m18']['right'] = cradle(lambda y: .0320, (.027, .008, -.011, -.029), (-35, -25, -40, -65), (-.006, .020, .037), -.002)
 NODES = {'hold': ('BodyFuze', 'SafetySpoon', 'PullPinRing')}
 
 
@@ -98,32 +108,70 @@ CACHE_FILE = ROOT / 'scripts/handrig/.cache/grips.pkl'
 
 
 def run(job):
-    name, kind, g, over = job
+    name, kind, g, over, starts = job
     hs = CACHE.setdefault('hands', None) or CACHE.update(hands=hands()[0]) or CACHE['hands']
     e, T = LIB[name], object_tris(name)
     if over is not None:
         T = np.concatenate([T, over[hs[kind].F]])
-    return solve(hs[kind], Field(T if g == 'right' else T * MIRROR, *field_box(e[g])), e[g])
+    return solve(hs[kind], Field(T if g == 'right' else T * MIRROR, *field_box(e[g])), e[g], starts)
 
 
-def hook(h, ring, inward=.004):
-    """Free hand (mirrored) with the index hooked into the pull ring at `ring`; the rest of the hand is a loose fist."""
-    pose = dict(Thumb=[[10, 0, 6], 24, 26], Index=[[26, 0, 2], 52, 26], Middle=[[66, 0, 0], 88, 48], Ring=[[70, 0, 0], 88, 48], Pinky=[[70, 0, -4], 84, 46])
-    n, f = nrm(np.array([-.88, 0, .47])), nrm(np.array([-.47, .16, -.88]))
-    f = nrm(f - n * (f @ n))
+# pull ring, grenade space: centre of the wire loop, and the way a finger goes in (loop normal, toward the fuze)
+RINGS = {'m67': ((-.0201, .0441, 0), (.90, -.44, 0)), 'm84': ((-.0241, .0568, 0), (.84, -.54, 0)), 'm18': ((-.0253, .0667, 0), (.83, -.56, 0))}
+FIST = dict(Middle=[[62, 0, 0], 84, 46], Ring=[[66, 0, 0], 86, 46], Pinky=[[68, 0, -4], 82, 44])
+# index reaches over and down into the loop; the other fingers hang half closed
+HOOK = dict(f=(.80, .58, .02), n=(.50, -.76, .30), depth=.006,
+            pose=dict(Thumb=[[6, 0, 2], 16, 18], Index=[[16, 0, 2], 36, 18], Middle=[[40, 0, 0], 54, 28], Ring=[[48, 0, -1], 58, 30], Pinky=[[52, 0, -5], 56, 30]))
+# loop seated in the bent index, thumb clamped on it, the rest a fist
+PINCH = dict(f=(.78, .60, .02), n=(.54, -.74, .32), depth=.011, pose=dict(FIST, Thumb=[[22, 0, -14], 34, 34], Index=[[38, 0, 2], 58, 28]))
+
+
+def facing(h, f, n):
+    """Rotation that points the right hand's fingers along `f` with the palm facing `n`."""
+    n = nrm(np.array(n, float))
+    f = nrm(np.array(f, float) - n * (np.array(f) @ n))
     a = np.cross(n, f)
     a = a if np.linalg.det(np.stack([f, a, n], 1)) * np.linalg.det(h.axes) > 0 else -a
-    R = np.stack([f, a, n], 1) @ np.linalg.inv(h.axes)
-    M = pose_matrices(h.fr, pose)
-    tip = skin(h.V, h.W, M)[h.patch['Index', 2]].mean(0)
+    return np.stack([f, a, n], 1) @ np.linalg.inv(h.axes)
+
+
+def ringed(h, name, spec):
+    """Free hand (solved mirrored) with the index fingertip through the pull ring, pad against the wire."""
+    c, axis = (np.array(v) * MIRROR for v in RINGS[name])
+    R = facing(h, np.array(spec['f']) * MIRROR, np.array(spec['n']) * MIRROR)
+    M = pose_matrices(h.fr, spec['pose'])
+    V = skin(h.V, h.W, M) @ R.T
+    seg = V[h.W[:, 6] > .8]                              # distal index phalanx
+    along = nrm(seg.mean(0) - R @ (M[6] @ h.fr['Index'][2])[:3, 3])
+    tip = seg.mean(0) + along * ((seg - seg.mean(0)) @ along).max()
+    pad = V[h.patch['Index', 2]].mean(0) - seg.mean(0)
+    pad = nrm(pad - along * (pad @ along))
+    rad = -((seg - seg.mean(0)) @ pad).min()
+    axis = nrm(axis)
+    # finger centre line crosses the loop plane `depth` behind the tip, pad side resting on the wire
+    rest = nrm(pad - axis * (pad @ axis))
     T = np.eye(4)
-    T[:3, :3], T[:3, 3] = R, np.array(ring) + n * inward - R @ tip
-    return dict(T=T, pose=pose, V=skin(h.V, h.W, T @ M))
+    T[:3, :3], T[:3, 3] = R, c + rest * max(0, .0145 - rad) - (tip - along * spec['depth'])
+    return dict(T=T, pose=spec['pose'], V=V + T[:3, 3], bend=float(np.degrees(np.arccos(np.clip(along @ axis, -1, 1)))), rad=float(rad))
 
 
-# ring centres, grenade space
-RINGS = {'m67': (-.0250, .0440, 0), 'm84': (-.0290, .0570, 0), 'm18': (-.0300, .0670, 0)}
 RELAXED = dict(Thumb=[[4, 0, -4], 16, 16], Index=[[18, 0, 3], 28, 16], Middle=[[24, 0, 0], 34, 20], Ring=[[28, 0, -1], 38, 22], Pinky=[[32, 0, -5], 38, 22])
+# balancing: fingers fanned and softly bent, thumb dropped open below them
+OPEN_PALM = dict(Thumb=[[-8, 0, -30], 12, 14], Index=[[4, 0, 6], 20, 12], Middle=[[16, 0, 1], 28, 16], Ring=[[24, 0, -4], 34, 18], Pinky=[[28, 0, -11], 34, 18])
+# just let go: the same hand reaching after the grenade
+REACHING = dict(Thumb=[[-8, 0, -24], 6, 8], Index=[[-4, 0, 7], 10, 6], Middle=[[8, 0, 1], 18, 10], Ring=[[16, 0, -4], 24, 12], Pinky=[[20, 0, -11], 26, 14])
+# empty hands in camera space (metres at arm scale 1): palm centre, finger direction, palm normal, fingers
+FREE = {'GUIDE_HAND': (True, (-.150, -.128, -.330), (.62, .52, -.58), (.60, -.76, .02), OPEN_PALM),         # left, balancing the throw
+        'RELEASE_HAND': (False, (.092, -.050, -.380), (-.50, .55, -.67), (-.62, -.74, .02), REACHING)}     # right, just let go
+
+
+def free_hand(h, bind, spec):
+    left, palm, f, n, pose = spec
+    m = MIRROR if left else np.ones(3)
+    T = np.eye(4)
+    T[:3, :3] = facing(h, np.array(f) * m, np.array(n) * m)
+    T[:3, 3] = np.array(palm) * m - T[:3, :3] @ h.palm
+    return pack(dict(T=T, pose=pose), bind, left)
 
 
 def pack(r, bind, left):
@@ -155,9 +203,11 @@ def write(done, bind):
         for g, r in o.items():
             e.setdefault(g, {})[k] = pack(r, bind, g != 'right')
         if n in RINGS:
-            e.setdefault('pin', {})[k] = pack(hook(hs[k], np.array(RINGS[n]) * MIRROR), bind, True)
-    rel = dict(T=np.eye(4), pose=RELAXED)
-    relaxed = dict(left=pack(rel, bind, True)['f'], right=pack(rel, bind, False)['f'])
+            for g, spec in (('pin', HOOK), ('pull', PINCH)):
+                r = ringed(hs[k], n, spec)
+                print(f"{n:7}{k:7}{g:8} fingertip {r['bend']:.0f} deg off the loop axis, radius {r['rad'] * 1000:.1f}mm")
+                e.setdefault(g, {})[k] = pack(r, bind, True)
+    both = lambda pose: {side: pack(dict(T=np.eye(4), pose=pose), bind, side == 'left')['f'] for side in ('left', 'right')}
     path = ROOT / 'src/game/weapons/grip-data.ts'
     path.write_text("""/**
  * GENERATED by scripts/handrig/grips.py - do not edit by hand.
@@ -166,24 +216,32 @@ def write(done, bind):
  * (WeaponSocket metres for firearms, GLB space for grenades): p = position,
  * q = quaternion xyzw, f = 15 local finger quaternions (thumb..pinky, 3 joints each).
  */
-import type { GripLibrary, RelaxedHands } from './grip-types';
+import type { FreeHands, GripLibrary, HandGrip } from './grip-types';
 
 export const GRIP_LIBRARY: GripLibrary = """ + json.dumps(lib, separators=(',', ':')).replace('},"', '},\n"') + """;
 
-export const RELAXED_HANDS: RelaxedHands = """ + json.dumps(relaxed, separators=(',', ':')) + """;
+export const RELAXED_HANDS: FreeHands = """ + json.dumps(both(RELAXED), separators=(',', ':')) + """;
+
+""" + "\n".join(f"/** Open hand, camera space at arm scale 1. */\nexport const {k}: HandGrip = {json.dumps(free_hand(hs['bare'], bind, v), separators=(',', ':'))};" for k, v in FREE.items()) + """
 """, encoding='utf-8')
     print('wrote', path, path.stat().st_size)
 
 
 def main():
+    if '--write' in sys.argv:                            # free-hand poses only: reuse every solved grasp
+        import pickle
+        return write(pickle.load(open(CACHE_FILE, 'rb')), hands()[1])
     names = [a for a in sys.argv[1:] if a in LIB] or list(LIB)
     only = [a[2:] for a in sys.argv[1:] if a[2:] in ('right', 'support', 'mag')]
     t0, done = time.time(), {}
-    with ProcessPoolExecutor(max_workers=max(2, (os.cpu_count() or 4) - 2)) as ex:
+    with ProcessPoolExecutor(max_workers=max(2, (os.cpu_count() or 4) * 3 // 4)) as ex:
         def go(gs):
             jobs = [(n, k, g) for n in names for k in ('bare', 'gloved') for g in gs(LIB[n])]
             over = [done[n, k]['right']['V'] if g in LIB[n].get('over_right', ()) else None for n, k, g in jobs]
-            for (n, k, g), r in zip(jobs, ex.map(run, [(*j, o) for j, o in zip(jobs, over)])):
+            split = [STARTS[i::4] for i in range(4)]         # share the starts out, keep the best finish
+            runs = [[ex.submit(run, (*j, o, s)) for s in split] for j, o in zip(jobs, over)]
+            for (n, k, g), rs in zip(jobs, runs):
+                r = min((q.result() for q in rs), key=lambda q: q['cost'])
                 done.setdefault((n, k), {})[g] = r
                 bad = {str(q).replace("'", ''): v for q, v in r['rep'].get('touch').items() if v > 4}
                 print(f'{n:7}{k:7}{g:8} cost {r["cost"]:.2f} sink {r["rep"]["sink"]:.1f}mm  open {bad}', {q: v for q, v in r['rep'].items() if q[0] == 'm'}, flush=True)

@@ -117,6 +117,10 @@ export const GRENADE_PICKUP_RESPAWN = 5.0;
 export const GRENADE_PICKUP_RADIUS = 1.25;
 
 export const GRENADE_PIN_TIME = 0.38;
+/** Whole throw, from letting go of the button to the gun coming back (s). */
+export const GRENADE_THROW_TIME = 0.36;
+/** When the simulated projectile replaces the grenade in the hand (s into the throw). */
+export const GRENADE_LAUNCH_TIME = 0.08;
 export const GRENADE_THROW_SPEED_OVER = 16.4;
 export const GRENADE_THROW_SPEED_UNDER = 7.9;
 export const GRENADE_GRAVITY = 15.8;

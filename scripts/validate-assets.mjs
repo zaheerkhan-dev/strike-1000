@@ -359,7 +359,7 @@ function checkGrips() {
   const fingersOk = (f) => f?.length === 60 && [...Array(15).keys()].every((i) => unit(f.slice(i * 4, i * 4 + 4)));
   const need = {
     ...Object.fromEntries([1, 2, 3, 4, 5].map((id) => [id, ['right', 'support', 'mag']])),
-    ...Object.fromEntries(['he', 'flash', 'smoke'].map((id) => [id, ['right', 'pin']])),
+    ...Object.fromEntries(['he', 'flash', 'smoke'].map((id) => [id, ['right', 'pin', 'pull']])),
   };
   let count = 0;
   for (const [id, sockets] of Object.entries(need)) {
@@ -373,6 +373,17 @@ function checkGrips() {
     }
   }
   if (!fingersOk(relaxed.left) || !fingersOk(relaxed.right)) fail('grip-data.ts: RELAXED_HANDS malformed');
+  for (const name of ['GUIDE_HAND', 'RELEASE_HAND']) {
+    const g = read(name);
+    if (g.p?.length !== 3 || !unit(g.q) || !fingersOk(g.f)) fail(`grip-data.ts: ${name} malformed`);
+  }
+  // A cradled grenade sits in the palm: wrist level with or below mid-body, beside and behind it.
+  for (const id of ['he', 'flash', 'smoke']) {
+    for (const kind of ['bare', 'gloved']) {
+      const p = lib[id]?.right?.[kind]?.p;
+      if (p && !(p[0] > 0.02 && p[1] < 0.02 && p[2] > 0.01)) fail(`grip-data.ts: "${id}" ${kind} hand is not cradling the body (wrist at ${p})`);
+    }
+  }
   console.log(`[Grips] ${count} contact-solved hands verified (bare + gloved)`);
 }
 

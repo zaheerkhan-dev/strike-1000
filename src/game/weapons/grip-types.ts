@@ -28,12 +28,15 @@ export interface ObjectGrips {
   readonly mag?: GripPair;
   /** Free hand with the index hooked in the pull ring. */
   readonly pin?: GripPair;
+  /** Free hand pinching the ring between thumb and index, as the pin comes out. */
+  readonly pull?: GripPair;
 }
 
 /** Keyed by `WeaponId` (1..5) or `GrenadeKind`. */
 export type GripLibrary = Readonly<Record<string, ObjectGrips>>;
 
-export interface RelaxedHands {
+/** 15 finger quaternions per side for a hand that holds nothing. */
+export interface FreeHands {
   readonly left: readonly number[];
   readonly right: readonly number[];
 }

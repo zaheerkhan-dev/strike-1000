@@ -164,9 +164,10 @@ STARTS = [(0, 0, 0, 0), (.30, 0, 0, .006), (-.30, 0, 0, .006), (0, .28, 0, .004)
           (0, 0, .30, .004), (0, 0, -.30, .004), (.2, .2, .15, .014), (-.2, -.2, -.15, .014), (0, 0, 0, .020)]
 
 
-def solve(hand, field, spec):
+def solve(hand, field, spec, starts=None):
     """spec: palm (3), f (finger dir), n (palm normal), rest {digit: 5 dof}, contact {key: weight},
-    target {digit: (point, weight)}, loose (wrist freedom), rise (least upward slope of the hand axis)"""
+    target {digit: (point, weight)}, loose (wrist freedom), rise (least upward slope of the hand axis),
+    knit (how strongly neighbouring fingers must match). `starts` limits the search to some of STARTS."""
     n = nrm(np.array(spec['n'], float))
     f = np.array(spec['f'], float)
     f = nrm(f - n * (f @ n))
@@ -213,7 +214,7 @@ def solve(hand, field, spec):
         fl = x[6:].reshape(5, 5)[1:, [0, 3, 4]]
         lone = spec.get('lone', ('Index',))
         pair = [i for i in range(3) if DIGITS[i + 1] not in lone and DIGITS[i + 2] not in lone]
-        r.append(((fl[pair][:] - fl[[i + 1 for i in pair]]) / 40 * .16).ravel())
+        r.append(((fl[pair][:] - fl[[i + 1 for i in pair]]) / 40 * .16 * spec.get('knit', 1.)).ravel())
         # DIP follows PIP
         r.append((x[6:].reshape(5, 5)[1:, 4] - .58 * x[6:].reshape(5, 5)[1:, 3]) / 26 * .16)
         return np.concatenate([np.ravel(q) for q in r])
@@ -235,7 +236,7 @@ def solve(hand, field, spec):
     # landmarks first with collision nearly off, then close and harden; scout every start, finish the best two
     first = ((.02, .1, 8),) if 'target' in spec else ()
     scout = []
-    for *tilt, back in STARTS:
+    for *tilt, back in starts or STARTS:
         y = x.copy()
         y[3:6], y[:3] = tilt, palm0 - n * back
         scout.append(descend(y, (*first, (.12, .5, 6), (.6, 1., 7), (1.8, 1., 7))))
