@@ -113,8 +113,8 @@ const vFit = new THREE.Vector3();
 const vShift = new THREE.Vector3();
 
 /** Grenades are held out to the sides: both forearms come in from the lower corners. */
-const GRENADE_POLE_L = new THREE.Vector3(-0.65, -1, 0.2);
-const GRENADE_POLE_R = new THREE.Vector3(0.68, -1, 0.24);
+const GRENADE_POLE_L = new THREE.Vector3(-0.24, -1, 0.12);
+const GRENADE_POLE_R = new THREE.Vector3(0.24, -1, 0.12);
 
 /** Move a detachable part by `offset` (parent space) from its rest position. */
 function seatPart(part: THREE.Object3D, rest: THREE.Vector3, offset: THREE.Matrix4): void {

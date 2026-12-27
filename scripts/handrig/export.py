@@ -230,24 +230,26 @@ def main():
         W[rows, h] = load * wf[:, 0]
         W[np.ix_(rows, range(FIRST[side], FIRST[side] + 15))] = load[:, None] * wf[:, 1:]
 
-    # --- body ---
-    for name in ('Body_Feet', 'Body_Forearms', 'Body_Hands', 'Body_Head', 'Body_Legs', 'Body_Torso'):
-        p = base.prim(name)
-        P, W = base.acc(p['attributes']['POSITION']), dense(base, p)
-        if name == 'Body_Hands':
-            for side in ('Left', 'Right'):
-                rows = np.where((P[:, 0] > 0) == (side == 'Right'))[0]
-                d, i = tree.query(P[rows] * ([1, 1, 1] if side == 'Right' else [-1, 1, 1]))
-                assert d.max() < 1e-4, d.max()
-                fingers(W, side, rows, Wh[i])
-        twist(W, P, bind)
-        store(base, p, W)
-    drop_morphs(base, 'Body_Hands')
-    up = {right: J.nrm(bind[f][:3, 3] - bind[h][:3, 3]) for right, f, h in ((True, R_FORE, R_HAND), (False, L_FORE, L_HAND))}
-    weld_cuff(base, 'Body_Forearms', 'Body_Hands')
-    cuff_skirt(base, 'Body_Hands', 'Body_Forearms', up)
-    extend_skin(base, bind, r['frames'], 51)
-    base.save(ROOT / CHARS / 'base-operator.glb')
+    gloves_only = '--gloves-only' in sys.argv
+    if not gloves_only:
+        # --- body ---
+        for name in ('Body_Feet', 'Body_Forearms', 'Body_Hands', 'Body_Head', 'Body_Legs', 'Body_Torso'):
+            p = base.prim(name)
+            P, W = base.acc(p['attributes']['POSITION']), dense(base, p)
+            if name == 'Body_Hands':
+                for side in ('Left', 'Right'):
+                    rows = np.where((P[:, 0] > 0) == (side == 'Right'))[0]
+                    d, i = tree.query(P[rows] * ([1, 1, 1] if side == 'Right' else [-1, 1, 1]))
+                    assert d.max() < 1e-4, d.max()
+                    fingers(W, side, rows, Wh[i])
+            twist(W, P, bind)
+            store(base, p, W)
+        drop_morphs(base, 'Body_Hands')
+        up = {right: J.nrm(bind[f][:3, 3] - bind[h][:3, 3]) for right, f, h in ((True, R_FORE, R_HAND), (False, L_FORE, L_HAND))}
+        weld_cuff(base, 'Body_Forearms', 'Body_Hands')
+        cuff_skirt(base, 'Body_Hands', 'Body_Forearms', up)
+        extend_skin(base, bind, r['frames'], 51)
+        base.save(ROOT / CHARS / 'base-operator.glb')
 
     # --- gloves: any glove whose shell is one welded surface goes through the same refit ---
     g = source('ct-gloves')
@@ -272,7 +274,27 @@ def main():
     g.put(at['TANGENT'], T)
     drop_morphs(g, 'Slot_Gloves')
     extend_skin(g, bind, r['frames'], 51)
+    # Upgrade 1st-person glove textures from blurry 512/256px to crisp 1024px WebP from Astra master when available,
+    # and raise glossy knuckle dome roughness (0.36 -> 0.64 matte tactical carbon) to eliminate plastic sheen.
+    astra_gloves = Path(r'C:\Users\user\Desktop\Strike1000_CT_Kit\slot6_gloves\ct_gloves.glb')
+    if astra_gloves.exists():
+        import io
+        from PIL import Image
+        ag = Glb(astra_gloves)
+        for idx, im in enumerate(ag.j.get('images', [])):
+            img = Image.open(io.BytesIO(ag.bv(im['bufferView']))).resize((1024, 1024), Image.LANCZOS)
+            if idx == 2:
+                arr = np.array(img, dtype=np.float32)
+                h_im, w_im = arr.shape[:2]
+                y0, y1, x0, x1 = int(0.83 * h_im), int(0.99 * h_im), int(0.68 * w_im), int(0.97 * w_im)
+                arr[y0:y1, x0:x1, 1] = np.clip(164.0 + (arr[y0:y1, x0:x1, 1] - 93.0) * 0.45, 162.0, 218.0)
+                img = Image.fromarray(arr.astype(np.uint8))
+            out_buf = io.BytesIO()
+            img.save(out_buf, format='WEBP', quality=92 if idx == 0 else 90, method=4)
+            g.put_image(idx, out_buf.getvalue(), 'image/webp')
     g.save(ROOT / CHARS / 'ct-gloves.glb')
+    if gloves_only:
+        return
 
     # --- sleeves ---
     g = source('ct-shirt')

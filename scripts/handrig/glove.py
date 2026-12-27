@@ -196,8 +196,15 @@ def refit(X, T, V, F, hand):
             R = Vt.T @ np.diag([1, 1, np.sign(np.linalg.det(Vt.T @ U.T))]) @ U.T
             out[k] = (X[k] - a.mean(0)) @ R.T + b.mean(0)
             n = nrm(N[nn].mean(0))
+            # Proportionally fit lateral footprint to the slimmer refitted hand and flatten excess dome
+            # protrusion along outward normal n (~5.5mm sleek tactical carbon knuckle guard instead of 13mm blister).
+            ctr = out[k].mean(0)
+            rel = out[k] - ctr
+            h_n = rel @ n
+            tan = rel - np.outer(h_n, n)
+            out[k] = ctr + tan * 0.94 + np.outer(h_n * 0.48, n)
             _, q = cKDTree(Y).query(out[k])
-            out[k] -= n * (np.percentile(((out[k] - Y[q]) * n).sum(1), 12) + .0006)
+            out[k] -= n * (np.percentile(((out[k] - Y[q]) * n).sum(1), 12) + .0010)
             parts.append((k, 0))
             continue
         inserts.append((k, nn))

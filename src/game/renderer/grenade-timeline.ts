@@ -25,28 +25,28 @@ interface Key {
 const HOOKED_T = 0.34;
 const PULLED_T = 0.6;
 
-const HOLD: Key = { t: 0, p: [0.145, -0.118, -0.34], r: [0.16, 0.3, 0.18] };
-const HOOK: Key = { t: HOOKED_T, p: [0.1, -0.125, -0.36], r: [0.08, 0.2, 0.08] };
-const PULLED: Key = { t: PULLED_T, p: [0.125, -0.125, -0.36], r: [0.08, 0.22, 0.1] };
+const HOLD: Key = { t: 0, p: [0.095, -0.104, -0.33], r: [0.1, 0.22, -0.1] };
+const HOOK: Key = { t: HOOKED_T, p: [0.095, -0.108, -0.34], r: [0.08, 0.14, -0.08] };
+const PULLED: Key = { t: PULLED_T, p: [0.118, -0.106, -0.34], r: [0.08, 0.16, -0.08] };
 
 /** Taller cylindrical bodies sit slightly higher in frame so their base rim never clips the bottom edge. */
 const KIND_Y_OFFSET: Readonly<Record<GrenadeKind, number>> = {
   he: 0,
   flash: 0.008,
-  smoke: 0.016,
+  smoke: 0.014,
 };
 
 const PRIME: Readonly<Record<'over' | 'under', readonly Key[]>> = {
-  over: [HOLD, HOOK, PULLED, { t: 1, p: [0.135, -0.088, -0.33], r: [0.16, 0.22, 0.3] }],
-  under: [HOLD, HOOK, PULLED, { t: 1, p: [0.145, -0.152, -0.34], r: [-0.08, 0.26, 0.08] }],
+  over: [HOLD, HOOK, PULLED, { t: 1, p: [0.098, -0.072, -0.32], r: [0.14, 0.16, -0.36] }],
+  under: [HOLD, HOOK, PULLED, { t: 1, p: [0.118, -0.145, -0.335], r: [-0.08, 0.22, -0.08] }],
 };
 
 const THROW: Readonly<Record<'over' | 'under', readonly Key[]>> = {
   over: [
     { ...PRIME.over[3], t: 0 },
-    { t: 0.08, p: [0.1, 0.01, -0.44], r: [-0.05, 0.3, -0.15] },
-    { t: 0.21, p: [0.1, -0.06, -0.44], r: [-0.4, 0.2, 0.1] },
-    { t: 1, p: [0.06, -0.45, -0.36], r: [-0.7, 0.2, 0.2] },
+    { t: 0.08, p: [0.04, -0.04, -0.41], r: [-0.05, 0.24, -0.18] },
+    { t: 0.21, p: [0.04, -0.08, -0.41], r: [-0.4, 0.2, 0.05] },
+    { t: 1, p: [0.04, -0.45, -0.36], r: [-0.7, 0.2, 0.2] },
   ],
   under: [
     { ...PRIME.under[3], t: 0 },
@@ -168,8 +168,8 @@ export function sampleGrenade(
     sampleKeys(THROW[mode], LET_GO, out.body);
     out.body.decompose(pA, qA, sA);
     pA.x -= 0.13 * fly;
-    pA.y += (mode === 'under' ? 0.14 : 0.1) * fly;
-    pA.z -= 0.45 * fly;
+    pA.y += (mode === 'under' ? 0.11 : 0.055) * fly;
+    pA.z -= 0.42 * fly;
     qA.multiply(qB.setFromEuler(eA.set(-0.7 * fly, 0, 0.6 * fly)));
     out.body.compose(pA, qA, SCALE);
   }

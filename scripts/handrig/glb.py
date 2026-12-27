@@ -17,6 +17,7 @@ class Glb:
         o = 20 + n
         self.b = b[o + 8:o + 8 + struct.unpack_from('<I', b, o)[0]] if o < len(b) else b''
         self.new = {}                                  # accessor index -> replacement array
+        self.new_img = {}                              # image index -> (bytes, mimeType)
 
     def bv(self, i):
         v = self.j['bufferViews'][i]
@@ -69,6 +70,11 @@ class Glb:
         a['type'] = KIND[self.new[i].shape[1]]
         return i
 
+    def put_image(self, i, data, mime='image/webp'):
+        """Replace embedded image i with new compressed bytes."""
+        self.new_img[i] = (bytes(data), mime)
+        self.j['images'][i]['mimeType'] = mime
+
     def save(self, path):
         """Write only what the scene references: dead accessors and views are dropped."""
         j = json.loads(json.dumps(self.j))
@@ -112,8 +118,12 @@ class Glb:
         for an in j.get('animations', []):
             for s in an['samplers']:
                 s['input'], s['output'] = acc(s['input']), acc(s['output'])
-        for im in j.get('images', []):
-            if 'bufferView' in im:
+        for idx, im in enumerate(j.get('images', [])):
+            if idx in self.new_img:
+                data, mime = self.new_img[idx]
+                im['mimeType'] = mime
+                im['bufferView'] = view(data)
+            elif 'bufferView' in im:
                 im['bufferView'] = view(self.bv(im['bufferView']))
         while len(blob) % 4:
             blob.append(0)
