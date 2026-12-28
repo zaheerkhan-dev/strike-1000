@@ -81,23 +81,27 @@ export function noiseTexture(): THREE.DataTexture {
 
 const fine = (profile: PerfProfile): boolean => profile.id === 'ultra' || profile.id === 'high';
 
-/** The two sheets this machine will use. Slower ones download half-size copies. */
-export const surfaceFiles = (profile: PerfProfile): [color: string, detail: string] => {
-  const base = `${import.meta.env.BASE_URL}textures/estate/surfaces-`;
-  const cut = fine(profile) ? '' : '-half';
-  return [`${base}color${cut}.webp`, `${base}detail${cut}.webp`];
-};
+const sheet = (name: string): string => `${import.meta.env.BASE_URL}textures/estate/surfaces-${name}.webp`;
+/** Half-size sheets, a third of the download: everybody starts with these. */
+export const FIRST_SHEETS = [sheet('color-half'), sheet('detail-half')] as const;
+/** Full-size ones, for faster machines, if they come before the match begins. */
+export const fineSheets = (profile: PerfProfile): string[] => (fine(profile) ? [sheet('color'), sheet('detail')] : []);
 
-/** A texture array that starts as flat colours, and a promise of it filled in from its sheet. */
+/**
+ * A texture array that starts as flat colours, a promise of it filled in from its
+ * first sheet, and one of the better sheet having been tried.
+ */
 function layerArray(
   jobs: Remote<ReturnType<typeof lightJobs>>,
   gone: () => boolean,
+  /** The match has begun: too late to swap anything this big without a hitch. */
+  begun: () => boolean,
   url: string,
-  size: number,
+  better: string | undefined,
   anisotropy: number,
   srgb: boolean,
   flat: (i: number) => number,
-): [THREE.DataArrayTexture, Promise<void>] {
+): [THREE.DataArrayTexture, Promise<void>, Promise<void>] {
   const count = LAYERS.length;
   const start = new Uint8Array(count * 4);
   for (let i = 0; i < count; i++) {
@@ -112,24 +116,30 @@ function layerArray(
   t.generateMipmaps = true;
   t.anisotropy = anisotropy;
   t.needsUpdate = true;
-  const load = async (): Promise<void> => {
-    const file = await getFile(url);
+  const load = async (from: string, size: number, late: () => boolean): Promise<void> => {
+    const file = await getFile(from);
+    if (late()) return;
     // A browser that cannot draw over there can still do it here.
     const data = await jobs.layers(file, count, size).catch(() => lightJobs().layers(file, count, size));
-    if (gone()) return;
+    if (late()) return;
     // Its storage was sized for the stand-in, so let go of that first.
     t.dispose();
     t.image = { data, width: size, height: size, depth: count };
     t.needsUpdate = true;
   };
-  return [t, load().catch((err) => console.warn('[surfaces]', err))];
+  const warn = (err: unknown): void => console.warn('[surfaces]', err);
+  const first = load(url, 512, gone).catch(warn);
+  return [t, first, first.then(() => (better ? load(better, 1024, () => gone() || begun()) : undefined)).catch(warn)];
 }
 
 export interface Surfaces {
   material: THREE.MeshStandardMaterial;
   noise: THREE.DataTexture;
-  /** Resolves once the real pictures are in. */
+  /** Resolves once the real pictures are in, and `done` when no more will come. */
   ready: Promise<unknown>;
+  done: Promise<unknown>;
+  /** The match begins: keep the pictures we have. */
+  begin: () => void;
   /** Shared with grass and water, so all three agree on wind, time and fire. */
   uniforms: Record<string, THREE.IUniform>;
   setVolume: (v: LightVolume) => void;
@@ -369,11 +379,12 @@ if (aSurf > 14.5 && aSurf < 15.5) {
 export function buildSurfaces(jobs: Remote<ReturnType<typeof lightJobs>>, profile: PerfProfile, maxAnisotropy: number, pool: THREE.Vector4, blast: { x: number; z: number }): Surfaces {
   let disposed = false;
   const gone = (): boolean => disposed;
-  const size = fine(profile) ? 1024 : 512;
+  let begun = false;
+  const late = (): boolean => begun;
   const anisotropy = Math.min(maxAnisotropy, profile.id === 'turbo' ? 2 : profile.id === 'balanced' ? 4 : 8);
-  const [colorUrl, detailUrl] = surfaceFiles(profile);
-  const [color, colorIn] = layerArray(jobs, gone, colorUrl, size, anisotropy, true, (i) => LAYERS[i][1]);
-  const [detail, detailIn] = layerArray(jobs, gone, detailUrl, size, anisotropy, false, () => 0x8080c0);
+  const [fineColor, fineDetail] = fineSheets(profile);
+  const [color, colorIn, colorDone] = layerArray(jobs, gone, late, FIRST_SHEETS[0], fineColor, anisotropy, true, (i) => LAYERS[i][1]);
+  const [detail, detailIn, detailDone] = layerArray(jobs, gone, late, FIRST_SHEETS[1], fineDetail, anisotropy, false, () => 0x8080c0);
   const noise = noiseTexture();
   const uniforms: Record<string, THREE.IUniform> = {
     ...volumeUniforms(),
@@ -417,6 +428,10 @@ export function buildSurfaces(jobs: Remote<ReturnType<typeof lightJobs>>, profil
     noise,
     uniforms,
     ready: Promise.all([colorIn, detailIn]),
+    done: Promise.all([colorDone, detailDone]),
+    begin: () => {
+      begun = true;
+    },
     setVolume: (v) => bindVolume(uniforms, v),
     dispose: () => {
       disposed = true;

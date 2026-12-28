@@ -105,7 +105,7 @@ import { EffectsPool } from '../renderer/effects-pool';
 import { checkFiles } from '../renderer/files';
 import { disposeGrenadeTemplates } from '../renderer/grenade-models';
 import { loadWorldWeaponGlb } from '../renderer/skinned-bot';
-import { breathe, LoadClock, together, type Report } from './loading-steps';
+import { breathe, LoadClock, stillToCome, together, type Report } from './loading-steps';
 import { disposeSharedNoiseLut } from '../renderer/noise-lut';
 import {
   DynamicResolutionGovernor,
@@ -4511,7 +4511,7 @@ export class GameEngine {
       clock.time('cars', this.mansion?.prepare()),
     ];
     void clock.time('characters', Promise.all(people));
-    await together([...parts, ...people], (k) => report(k * 0.7, 'Setting up the party'), 15);
+    await together([...parts, ...people], (k) => report(k * 0.7, stillToCome('Setting up the party')));
     if (this.disposed) return;
     report(0.71, 'Lighting the party');
     await breathe();
@@ -4535,6 +4535,7 @@ export class GameEngine {
         return true;
       },
     );
+    this.staticScene.begin?.();
     clock.done();
     report(1, 'Ready');
   }
@@ -4606,7 +4607,7 @@ export class GameEngine {
       from = performance.now();
     }
     clock.note('textures', pictures);
-    await together([compiled], () => report(0.65), 10);
+    await together([compiled], () => report(0.65), 10, 10);
     if (this.disposed) return;
     const meshes = performance.now();
     await this.sendMeshes(shown, performance.now() + 2500, (k) => report(0.65 + 0.35 * k));

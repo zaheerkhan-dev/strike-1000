@@ -9,7 +9,7 @@ import { KIT_FILES } from '../renderer/kit-files';
 import { resolvePerfProfile } from '../renderer/perf-config';
 import { openKit } from '../renderer/scenery';
 import { loadSkinnedCharacter, loadWorldWeaponGlb } from '../renderer/skinned-bot';
-import { surfaceFiles } from '../renderer/surfaces';
+import { fineSheets, FIRST_SHEETS } from '../renderer/surfaces';
 import type { MatchSettings, WeaponId } from '../types';
 
 const idle = (): Promise<void> => new Promise((go) => {
@@ -29,24 +29,32 @@ export function loadEarly({ map, graphics, botCount }: MatchSettings): () => voi
   const jobs: (() => Promise<unknown>)[] = [];
   if (outdoor) {
     jobs.push(() => openKit('party'));
-    for (const url of surfaceFiles(resolvePerfProfile(graphics))) jobs.push(() => getFile(url));
+    for (const url of FIRST_SHEETS) jobs.push(() => getFile(url));
   }
   for (const [team, i] of looksFor(botCount)) jobs.push(() => loadSkinnedCharacter(team, i));
   for (const id of [1, 2, 3, 4, 5] as WeaponId[]) jobs.push(() => loadWorldWeaponGlb(id));
-  if (outdoor) for (const group of ['country', 'ruin'] as const) jobs.push(() => openKit(group));
-  jobs.push(checkFiles, () => dropFiles((url) => {
+  if (outdoor) {
+    for (const group of ['country', 'ruin'] as const) jobs.push(() => openKit(group));
+    for (const url of fineSheets(resolvePerfProfile(graphics))) jobs.push(() => getFile(url));
+  }
+  const tidy = [checkFiles, () => dropFiles((url) => {
     const name = url.split('/models/estate/')[1];
     return name !== undefined && !Object.values(KIT_FILES).some((list) => list.includes(name));
-  }));
+  })];
 
-  const run = async (): Promise<void> => {
-    // Let the lobby settle first.
-    await new Promise((go) => setTimeout(go, 1200));
-    for (const job of jobs) {
+  /** Works through a list; several of these may share one. */
+  const lane = async (list: (() => Promise<unknown>)[]): Promise<void> => {
+    for (let job = list.shift(); job; job = list.shift()) {
       await idle();
       if (stopped) return;
       await job().catch(() => undefined);
     }
+  };
+  const run = async (): Promise<void> => {
+    // Let the lobby settle first.
+    await new Promise((go) => setTimeout(go, 900));
+    await Promise.all([lane(jobs), lane(jobs), lane(jobs)]);
+    await lane(tidy);
   };
   // Someone counting their megabytes only downloads what they play.
   if (!saving) void run();

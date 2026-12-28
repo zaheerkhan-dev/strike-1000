@@ -5,6 +5,8 @@
  * the other thread, so it may use nothing from outside itself. Where a browser
  * refuses, the same jobs run right here, just less smoothly.
  */
+import { stir } from './files';
+
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Jobs = Record<string, (...args: any[]) => unknown>;
 
@@ -33,7 +35,11 @@ onmessage = async ({ data: [id, name, args] }) => {
   } catch (err) {
     postMessage([id, false, String(err)]);
   }
-};`;
+};
+postMessage([0, true]);`;
+
+/** A thread that has not said hello after this many milliseconds never will. */
+const HELLO = 5000;
 
 /** `make`'s jobs on a thread of their own, and `stop` to end it. */
 export function offThread<T extends Jobs>(make: () => T): { jobs: Remote<T>; stop: () => void } {
@@ -41,6 +47,7 @@ export function offThread<T extends Jobs>(make: () => T): { jobs: Remote<T>; sto
   let local: T | null = null;
   let worker: Worker | null = null;
   let next = 0;
+  let awake = false;
 
   const here = (w: Waiting): void => {
     local ??= make();
@@ -71,6 +78,8 @@ export function offThread<T extends Jobs>(make: () => T): { jobs: Remote<T>; sto
     worker = new Worker(url);
     setTimeout(() => URL.revokeObjectURL(url), 30000);
     worker.onmessage = ({ data: [id, ok, value] }: MessageEvent<[number, boolean, unknown]>) => {
+      awake = true;
+      stir();
       const w = waiting.get(id);
       waiting.delete(id);
       if (ok) w?.done(value);
@@ -80,6 +89,20 @@ export function offThread<T extends Jobs>(make: () => T): { jobs: Remote<T>; sto
       err.preventDefault();
       giveUp();
     };
+    // Some pages take a worker without a word and never run it. Its hello may be stuck
+    // behind work of ours, so look twice.
+    const look = (wait: number, last: boolean): void => {
+      setTimeout(() => {
+        if (awake || !worker) return;
+        if (!last) {
+          look(1500, true);
+          return;
+        }
+        console.warn('[off-thread] no answer, working here instead');
+        giveUp();
+      }, wait);
+    };
+    look(HELLO, false);
   } catch {
     worker = null;
   }

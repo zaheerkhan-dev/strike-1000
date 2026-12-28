@@ -119,6 +119,8 @@ export interface StaticScene {
   staged?: StagedScene;
   /** Resolves once everything the first picture needs is there. */
   ready?: () => Promise<void>;
+  /** The match begins: from now on anything new is put up bit by bit. */
+  begin?: () => void;
   walls: Pick<DestructibleWallSystem, 'onCellBroken'>;
   update: (
     time: number,

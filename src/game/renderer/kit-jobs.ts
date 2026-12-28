@@ -105,6 +105,7 @@ export const kitJobs = () => {
     /** Join models from these files, and loose meshes, into one. */
     chunk: async (from: readonly string[], placed: Placed[], loose: LooseMesh[]): Promise<ChunkData> => {
       const kits = await Promise.all(from.map((f) => files.get(f)));
+      if (kits.includes(undefined)) throw new Error('the models were never unpacked');
       const parts: [Placed, Model][] = [];
       for (const p of placed) {
         const m = kits.map((k) => k?.get(p.name)).find((v) => v);

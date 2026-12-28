@@ -26,11 +26,83 @@ function disk(): Promise<Cache | null> {
   return store;
 }
 
+/**
+ * Waits before asking again for a file that did not come, in milliseconds. A host
+ * that counts requests does so by the minute, so together they outlast one.
+ */
+const AGAIN = [700, 2500, 8000, 20000, 32000];
+
+/** Bytes that have come in, and bytes that were announced. */
+let got = 0;
+let due = 0;
+let moved = 0;
+
+/** Something came in or was finished: whoever is waiting should wait on. */
+export const stir = (): void => {
+  moved = performance.now();
+};
+/** When something last came in or was finished. */
+export const lastStir = (): number => moved;
+/** Bytes so far, and bytes known to be still on their way. */
+export const downloads = (): { got: number; left: number } => ({ got, left: Math.max(0, due - got) });
+
+class NoSuchFile extends Error {}
+
 async function fetchGood(url: string, how?: RequestInit): Promise<Response> {
   const res = await fetch(url, how);
   // A host that answers everything with the home page has not got the file.
-  if (!res.ok || res.headers.get('content-type')?.includes('text/html')) throw new Error(`${url}: ${res.status}`);
+  if (res.status === 404 || res.headers.get('content-type')?.includes('text/html')) throw new NoSuchFile(`${url}: ${res.status}`);
+  if (!res.ok) throw new Error(`${url}: ${res.status}`);
   return res;
+}
+
+/** A file's bytes, counted as they come. */
+async function readAll(res: Response): Promise<ArrayBuffer> {
+  stir();
+  if (!res.body) return res.arrayBuffer();
+  const said = Number(res.headers.get('content-length')) || 0;
+  due += said;
+  let size = 0;
+  try {
+    const parts: Uint8Array[] = [];
+    const reader = res.body.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      parts.push(value);
+      size += value.length;
+      got += value.length;
+      stir();
+    }
+    due += size - said;
+    const all = new Uint8Array(size);
+    let at = 0;
+    for (const p of parts) {
+      all.set(p, at);
+      at += p.length;
+    }
+    return all.buffer;
+  } catch (err) {
+    due -= said;
+    got -= size;
+    throw err;
+  }
+}
+
+/** Fetch a file, asking again when the line drops or the host is too busy. */
+async function download(url: string, kept: Cache | null): Promise<ArrayBuffer> {
+  for (let go = 0; ; go++) {
+    try {
+      const res = await fetchGood(url);
+      const copy = kept ? res.clone() : null;
+      const data = await readAll(res);
+      if (copy) void keep(kept, url, copy);
+      return data;
+    } catch (err) {
+      if (err instanceof NoSuchFile || go >= AGAIN.length) throw err;
+      await new Promise((on) => setTimeout(on, AGAIN[go]));
+    }
+  }
 }
 
 async function keep(kept: Cache | null, url: string, res: Response): Promise<void> {
@@ -52,9 +124,7 @@ export function getFile(url: string, sealed = false): Promise<ArrayBuffer> {
         if (!sealed) unchecked.add(url);
         return hit.arrayBuffer();
       }
-      const res = await fetchGood(url);
-      void keep(kept, url, res.clone());
-      return res.arrayBuffer();
+      return download(url, kept);
     })().finally(() => coming.delete(url));
     coming.set(url, job);
   }

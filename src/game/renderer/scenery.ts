@@ -121,7 +121,7 @@ export class Scenery {
   private chunks = new Map<string, Chunk>();
   private stages = new Map<number, Chunk[]>();
   private now: Chunk[] = [];
-  private arrived: [Chunk, ChunkData][] = [];
+  private arrived: [Chunk, ChunkData, () => void][] = [];
   /** Sent to the graphics card this frame while its stage is not on show. */
   private sending: Chunk | null = null;
   /** New chunks are still without their shadows. */
@@ -193,8 +193,10 @@ export class Scenery {
       if (this.gone) return;
       c.items = [];
       if (data.surf.length === 0) return;
-      if (this.playing) this.arrived.push([c, data]);
-      else this.adopt(c, data);
+      // While playing, it counts as brought once it has been put up.
+      if (this.playing) return new Promise<void>((shown) => this.arrived.push([c, data, shown]));
+      this.adopt(c, data);
+      return;
     });
     c.job.catch(() => {
       c.job = undefined;
@@ -277,7 +279,7 @@ export class Scenery {
     }
     const next = this.arrived.shift();
     if (next) {
-      const [c, data] = next;
+      const [c, data, shown] = next;
       const mesh = this.adopt(c, data);
       // Drawn once wherever it is, so that it does not arrive on the card in the middle of a turn.
       mesh.visible = true;
@@ -288,6 +290,7 @@ export class Scenery {
         mesh.castShadow = false;
       }
       this.sending = c;
+      shown();
     }
     if (this.dark && this.arrived.length === 0) {
       this.dark = false;

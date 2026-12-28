@@ -55,7 +55,10 @@ export function buildEstateScene(
   group.name = 'arena';
   const b = MAP_META.bounds;
   const sums = offThread(lightJobs);
-  const surfaces = buildSurfaces(sums.jobs, profile, renderer.capabilities.getMaxAnisotropy(), POOL, BLAST);
+  // The pictures get a thread of their own, or they would queue behind the light.
+  const pictures = offThread(lightJobs);
+  const surfaces = buildSurfaces(pictures.jobs, profile, renderer.capabilities.getMaxAnisotropy(), POOL, BLAST);
+  void surfaces.done.then(pictures.stop);
   const { uniforms } = surfaces;
   const water = buildWater(surfaces);
   const grass = buildGrass(profile, surfaces, groundKind);
@@ -73,11 +76,11 @@ export function buildEstateScene(
     key.shadow.needsUpdate = true;
   });
   group.add(scenery.group);
-  /** Boxes that models stand in for, stage by stage. */
-  const replaced: Set<AABB>[] = [];
+  /** Plain boxes, stage by stage, where models belong but have not come yet: what stops you can always be seen. */
+  const standIns: (THREE.Mesh | undefined)[] = [];
   const buildStage = function* (n: number, def: MapDef): Generator<undefined, THREE.Group> {
     const g = new THREE.Group();
-    const models = (replaced[n] = scenery.plan(n, def));
+    const models = scenery.plan(n, def);
     yield;
     const drawn = def.solids.filter((s) => !s.unseen && !models.has(s) && !MOVING.test(s.name ?? ''));
     const opaque = drawn.filter((s) => s.mat !== 'glass').flatMap((s) => (s.name === 'ground' ? splitGround(s) : [s]));
@@ -86,6 +89,14 @@ export function buildEstateScene(
     blocks.receiveShadow = true;
     g.add(blocks);
     yield;
+    const bare = [...models].filter((s) => !s.unseen);
+    if (bare.length > 0) {
+      const boxes = new THREE.Mesh(yield* blocksSteps(bare, def.solids), surfaces.material);
+      boxes.castShadow = boxes.receiveShadow = true;
+      standIns[n] = boxes;
+      g.add(boxes);
+      yield;
+    }
     const glass = drawn.filter((s) => s.mat === 'glass');
     const list: { pane: AABB; mesh: THREE.Mesh }[] = [];
     for (const pane of glass) {
@@ -264,18 +275,18 @@ export function buildEstateScene(
   const bomb = ACTIVE_MAP.lastStage > 0 ? buildBombVisuals(profile, getMapDef(ACTIVE_MAP.id, 2).solids, SUN_DIR) : null;
   if (bomb) group.add(bomb.group);
 
-  /** Bring in a stage's models. If they cannot be had, its plain boxes are drawn instead. */
+  /** Bring in a stage's models. Its plain boxes go once they are up; if they cannot be had, the boxes stay. */
   const loadModels = async (n: number): Promise<void> => {
     try {
       await scenery.load(n);
+      const boxes = standIns[n];
+      if (boxes) {
+        standIns[n] = undefined;
+        boxes.removeFromParent();
+        boxes.geometry.dispose();
+      }
     } catch (err) {
-      console.warn('[scenery]', err);
-      const boxes = [...(replaced[n] ?? [])].filter((s) => !s.unseen);
-      if (disposed || boxes.length === 0) return;
-      const mesh = new THREE.Mesh(blocksGeometry(boxes, getMapDef(ACTIVE_MAP.id, n).solids), surfaces.material);
-      mesh.castShadow = mesh.receiveShadow = true;
-      stages[n].add(mesh);
-      replaced[n].clear();
+      console.warn('[scenery] Drawing plain boxes instead of models:', err);
     }
     key.shadow.needsUpdate = true;
   };
@@ -323,6 +334,9 @@ export function buildEstateScene(
     ready: async () => {
       const n = shownStage;
       await Promise.all([loadModels(n), surfaces.ready, askRough(n > 0 ? 1 : 0)]);
+    },
+    begin: () => {
+      surfaces.begin();
       scenery.play();
     },
     night: night
@@ -348,6 +362,7 @@ export function buildEstateScene(
           setStage: (stage) => {
             const burning = stage > 0;
             showStage(stage);
+            void loadModels(stage);
             setMood(burning);
             if (!burning) bomb.reset();
             pickups.relocate(PICKUPS, SOLIDS);
@@ -428,6 +443,7 @@ export function buildEstateScene(
       bomb?.dispose();
       for (const v of volumes) v?.dispose();
       sums.stop();
+      pictures.stop();
       scenery.dispose();
       surfaces.dispose();
       water.dispose();

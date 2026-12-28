@@ -1,22 +1,44 @@
 /** Small helpers for doing heavy work without freezing the page. */
+import { downloads, lastStir } from '../renderer/files';
 
 /** `share` 0..1, and what is going on in a few plain words. */
 export type Report = (share: number, what: string) => void;
 
-/** Longest anything may hold up the start of a match, in seconds. */
-const PATIENCE = 25;
+/** Give up on the rest once nothing has come in for this long, and in any case after so long, in seconds. */
+const PATIENCE = 14;
+const LIMIT = 75;
 
 /** Hand the page a moment to paint and answer the user. */
 export const breathe = (): Promise<void> => new Promise((done) => setTimeout(done, 0));
 
-/** All of these, whatever becomes of each: a missing file must not keep anyone from playing. */
-export async function together(jobs: (Promise<unknown> | undefined)[], report: (share: number) => void, patience = PATIENCE): Promise<void> {
+/**
+ * All of these, whatever becomes of each: a missing file must not keep anyone from
+ * playing. A slow line is waited for as long as it brings something; a dead one is not.
+ */
+export async function together(jobs: (Promise<unknown> | undefined)[], report: (share: number) => void, patience = PATIENCE, limit = LIMIT): Promise<void> {
   const real = jobs.filter((j) => j !== undefined);
+  const from = performance.now();
+  let last = from;
   let done = 0;
-  const all = Promise.all(real.map((j) => j.catch((err: unknown) => console.warn('[loading]', err)).then(() => report(++done / real.length))));
-  let timer = 0;
-  await Promise.race([all, new Promise((late) => (timer = window.setTimeout(late, patience * 1000)))]);
-  window.clearTimeout(timer);
+  const all = Promise.all(real.map((j) => j.catch((err: unknown) => console.warn('[loading]', err)).then(() => {
+    done++;
+    last = performance.now();
+  })));
+  while (done < real.length) {
+    report(done / real.length);
+    await Promise.race([all, new Promise((on) => setTimeout(on, 250))]);
+    const now = performance.now();
+    if (now - Math.max(last, lastStir()) < patience * 1000 && now - from < limit * 1000) continue;
+    if (done < real.length) console.warn(`[loading] starting with ${real.length - done} of ${real.length} parts still on their way`);
+    break;
+  }
+  report(done / Math.max(1, real.length));
+}
+
+/** What to say while files come in: how much is left, once that is worth saying. */
+export function stillToCome(what: string): string {
+  const { left } = downloads();
+  return left > 2e5 ? `Downloading the party: ${(left / 1e6).toFixed(1)} MB to go` : what;
 }
 
 /** Notes how long each part of loading took, for the browser's console. */
@@ -37,6 +59,7 @@ export class LoadClock {
   }
 
   done(): void {
-    console.info(`[loading] ready in ${((performance.now() - this.from) / 1000).toFixed(2)}s: ${this.parts.join(', ')}`);
+    const { got, left } = downloads();
+    console.info(`[loading] ready in ${((performance.now() - this.from) / 1000).toFixed(2)}s: ${this.parts.join(', ')}. Downloaded ${(got / 1e6).toFixed(1)} MB, ${(left / 1e6).toFixed(1)} MB still coming`);
   }
 }
