@@ -23,10 +23,10 @@ const X_AXIS = new THREE.Vector3(1, 0, 0);
 /** Share of the wrist's axial rotation taken at the elbow and by the forearm twist bone. */
 const ELBOW_TWIST = 0.2;
 const FOREARM_TWIST = 0.62;
-/** How strongly the elbow swings to keep the wrist straight, against the resting pole. */
-const WRIST_BIAS = 1.6;
-/** Largest angle between forearm and hand when the shoulder is free to move (radians). */
-const MAX_FREE_WRIST_BEND = 0.56;
+/** Default elbow swing weight toward straightening the wrist, against the resting pole. */
+const DEFAULT_WRIST_BIAS = 1.6;
+/** Default largest angle between forearm and hand when the shoulder is free to move (radians). */
+const DEFAULT_MAX_WRIST_BEND = 0.56;
 
 const mRootInv = new THREE.Matrix4();
 const mParent = new THREE.Matrix4();
@@ -81,6 +81,8 @@ export class HandRig {
   private readonly twistRest: THREE.Quaternion;
   private readonly handRest: THREE.Quaternion;
   private readonly handRestInv: THREE.Quaternion;
+  /** Bind-pose forearm axis expressed in Hand local space (compensates non-identity Hand bind rest). */
+  private readonly handAxis: THREE.Vector3;
   private readonly fingers: THREE.Bone[] = [];
   private readonly relaxed: readonly number[];
   private readonly clipPose = [new THREE.Quaternion(), new THREE.Quaternion(), new THREE.Quaternion()] as const;
@@ -108,6 +110,7 @@ export class HandRig {
     this.twistRest = this.twist.quaternion.clone();
     this.handRest = this.hand.quaternion.clone();
     this.handRestInv = this.handRest.clone().invert();
+    this.handAxis = Y_AXIS.clone().applyQuaternion(this.handRestInv);
     this.relaxed = side === 'Left' ? RELAXED_HANDS.left : RELAXED_HANDS.right;
     this.saveClipPose();
   }
@@ -133,7 +136,13 @@ export class HandRig {
    * Place the Hand bone at `target` (root space). `pole` is the direction the elbow rests in.
    * The parent chain's world matrices must be current.
    */
-  solve(target: THREE.Matrix4, pole: THREE.Vector3, reach: ReachMode): void {
+  solve(
+    target: THREE.Matrix4,
+    pole: THREE.Vector3,
+    reach: ReachMode,
+    maxWristBend = DEFAULT_MAX_WRIST_BEND,
+    wristBias = DEFAULT_WRIST_BIAS,
+  ): void {
     const { upper, fore } = this;
     const parent = upper.bone.parent;
     if (!parent) return;
@@ -152,8 +161,8 @@ export class HandRig {
     d = Math.max(Math.min(d, maxReach), Math.abs(a - b) + 0.04);
 
     // The elbow leaves the shoulder-wrist line toward the pole, swung so the wrist stays straight.
-    vHand.copy(Y_AXIS).applyQuaternion(qHand);
-    vPole.copy(pole).normalize().addScaledVector(vHand, -WRIST_BIAS);
+    vHand.copy(this.handAxis).applyQuaternion(qHand);
+    vPole.copy(pole).normalize().addScaledVector(vHand, -wristBias);
     vOut.copy(vPole).addScaledVector(vTo, -vPole.dot(vTo));
     if (vOut.lengthSq() < 1e-4) vOut.copy(pole).addScaledVector(vTo, -pole.dot(vTo));
     vOut.normalize();
@@ -165,12 +174,12 @@ export class HandRig {
 
     if (reach === 'extend') {
       const bend = vFore.angleTo(vHand);
-      if (bend > MAX_FREE_WRIST_BEND) {
+      if (bend > maxWristBend) {
         // Slerp the forearm toward the hand's axis until the bend is comfortable.
         const s = Math.sin(bend);
         vFore
-          .multiplyScalar(Math.sin(MAX_FREE_WRIST_BEND) / s)
-          .addScaledVector(vHand, Math.sin(bend - MAX_FREE_WRIST_BEND) / s);
+          .multiplyScalar(Math.sin(maxWristBend) / s)
+          .addScaledVector(vHand, Math.sin(bend - maxWristBend) / s);
       }
       vThird.copy(vWrist).addScaledVector(vFore, -b);
       vUpper.subVectors(vThird, vShoulder).normalize();

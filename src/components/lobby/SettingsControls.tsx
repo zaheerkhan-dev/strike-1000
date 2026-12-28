@@ -298,6 +298,9 @@ export function SettingsPanel({
               ]}
             />
           </SettingRow>
+          <SettingRow label="Music">
+            <Slider value={settings.music} min={0} max={1} step={0.05} onChange={(v) => set('music', v)} format={(v) => `${Math.round(v * 100)}%`} />
+          </SettingRow>
           <SettingRow label="Master Volume">
             <div className="flex items-center gap-2">
               <button
@@ -317,6 +320,26 @@ export function SettingsPanel({
                 format={(v) => `${Math.round(v * 100)}%`}
               />
             </div>
+          </SettingRow>
+          <SettingRow label="Reduced effects" hint="Softer explosion flash, no screen shake">
+            <Segmented<'on' | 'off'>
+              value={settings.reducedFx ? 'on' : 'off'}
+              onChange={(v) => set('reducedFx', v === 'on')}
+              options={[
+                { label: 'ON', value: 'on' },
+                { label: 'OFF', value: 'off' },
+              ]}
+            />
+          </SettingRow>
+          <SettingRow label="Calm HUD" hint="Hides dares and event messages">
+            <Segmented<'on' | 'off'>
+              value={settings.calmHud ? 'on' : 'off'}
+              onChange={(v) => set('calmHud', v === 'on')}
+              options={[
+                { label: 'ON', value: 'on' },
+                { label: 'OFF', value: 'off' },
+              ]}
+            />
           </SettingRow>
           <SettingRow label="Show FPS" hint="Display a small frame rate counter in match">
             <Segmented<'on' | 'off'>

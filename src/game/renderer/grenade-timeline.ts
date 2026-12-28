@@ -25,9 +25,9 @@ interface Key {
 const HOOKED_T = 0.34;
 const PULLED_T = 0.6;
 
-const HOLD: Key = { t: 0, p: [0.095, -0.104, -0.33], r: [0.1, 0.22, -0.1] };
-const HOOK: Key = { t: HOOKED_T, p: [0.095, -0.108, -0.34], r: [0.08, 0.14, -0.08] };
-const PULLED: Key = { t: PULLED_T, p: [0.118, -0.106, -0.34], r: [0.08, 0.16, -0.08] };
+const HOLD: Key = { t: 0, p: [0.084, -0.098, -0.34], r: [0.1, 0.2, -0.03] };
+const HOOK: Key = { t: HOOKED_T, p: [0.088, -0.104, -0.345], r: [0.08, 0.14, -0.05] };
+const PULLED: Key = { t: PULLED_T, p: [0.112, -0.102, -0.345], r: [0.08, 0.16, -0.05] };
 
 /** Taller cylindrical bodies sit slightly higher in frame so their base rim never clips the bottom edge. */
 const KIND_Y_OFFSET: Readonly<Record<GrenadeKind, number>> = {
@@ -37,8 +37,8 @@ const KIND_Y_OFFSET: Readonly<Record<GrenadeKind, number>> = {
 };
 
 const PRIME: Readonly<Record<'over' | 'under', readonly Key[]>> = {
-  over: [HOLD, HOOK, PULLED, { t: 1, p: [0.098, -0.072, -0.32], r: [0.14, 0.16, -0.36] }],
-  under: [HOLD, HOOK, PULLED, { t: 1, p: [0.118, -0.145, -0.335], r: [-0.08, 0.22, -0.08] }],
+  over: [HOLD, HOOK, PULLED, { t: 1, p: [0.078, -0.068, -0.34], r: [0.12, 0.14, -0.24] }],
+  under: [HOLD, HOOK, PULLED, { t: 1, p: [0.108, -0.142, -0.34], r: [-0.08, 0.2, -0.06] }],
 };
 
 const THROW: Readonly<Record<'over' | 'under', readonly Key[]>> = {
@@ -56,6 +56,16 @@ const THROW: Readonly<Record<'over' | 'under', readonly Key[]>> = {
   ],
 };
 
+/** Rest-to-horizontal hinge angle around Z at the cotter-pin eyelet (matches scripts/handrig/grips.py). */
+const RING_HINGE_Z: Readonly<Record<GrenadeKind, number>> = {
+  he: -1.14,
+  flash: -1.0,
+  smoke: -0.96,
+};
+const X_AXIS = new THREE.Vector3(1, 0, 0);
+const Z_AXIS = new THREE.Vector3(0, 0, 1);
+
+/** Pull ring relative to its seat, grenade space. */
 /** The pin comes straight out along its own axis (grenade -X). */
 const PULL_TRAVEL = 0.11;
 /** Share of the throw at which the palm lets go, and the span the flight is keyed over. */
@@ -81,6 +91,8 @@ export interface GrenadeSample {
   readonly leftHand: THREE.Matrix4;
   /** Pull ring relative to its seat, grenade space. */
   readonly ring: THREE.Matrix4;
+  /** Hinged ring-loop local rotation around the cotter-pin eyelet (rest -> horizontal hook -> camera-facing pinch). */
+  readonly ringLoop: THREE.Quaternion;
   /** Safety lever relative to its seat, grenade space. */
   readonly spoon: THREE.Matrix4;
   ringVisible: boolean;
@@ -100,6 +112,7 @@ export function createGrenadeSample(): GrenadeSample {
     body: new THREE.Matrix4(),
     leftHand: new THREE.Matrix4(),
     ring: new THREE.Matrix4(),
+    ringLoop: new THREE.Quaternion(),
     spoon: new THREE.Matrix4(),
     ringVisible: true,
     visible: true,
@@ -185,11 +198,17 @@ export function sampleGrenade(
   qA.setFromEuler(eA.set(0.7 * fly, 0.4 * fly, -2.2 * fly));
   out.spoon.compose(pA.set(0.025 * fly, -0.075 * fly - 0.07 * fly * fly, 0.015 * fly), qA, ONE);
 
-  // Free hand on the ring, in grenade space: hook it, then draw it out while closing on it.
+  // Free hand on the ring, in grenade space: hinge ring horizontal to hook it, then swivel camera-facing to pinch & draw out.
   const pull = smoothstep(HOOKED_T + 0.03, PULLED_T, p);
   const reach = smoothstep(0, HOOKED_T - 0.04, p);
   const guide = smoothstep(PULLED_T + 0.02, 0.97, p);
-  out.pinch = smoothstep(HOOKED_T, HOOKED_T + 0.12, p);
+  const hinge = smoothstep(0.12, HOOKED_T - 0.02, p);
+  const swivel = smoothstep(HOOKED_T, HOOKED_T + 0.14, p);
+  out.pinch = swivel;
+  // PullRingLoop rotation: Rx(0.52 * hinge + 1.00 * swivel) * Rz(RING_HINGE_Z[kind] * hinge)
+  qA.setFromAxisAngle(X_AXIS, 0.52 * hinge + 1.0 * swivel);
+  qB.setFromAxisAngle(Z_AXIS, RING_HINGE_Z[kind] * hinge);
+  out.ringLoop.copy(qA).multiply(qB);
   mB.copy(resolveGrip(kind, 'pin', gloved).hand);
   blend(mB, resolveGrip(kind, 'pull', gloved).hand, out.pinch, ONE);
   mB.elements[12] -= PULL_TRAVEL * pull;

@@ -5,6 +5,7 @@
  * reload); `FirstPersonArmsRig` then wraps the player's own arms around whatever is held.
  */
 import * as THREE from '../three';
+import { clockModel } from './clock-model';
 import { WEAPONS } from '../weapons/weapon-specs';
 import { VM_FOV_HIP, WEAPON_3D_CONFIGS } from '../weapons/weapon-3d-config';
 import type { CharacterLoadout, GrenadeKind, SkinId, WeaponId } from '../types';
@@ -259,6 +260,9 @@ export class ViewModel {
     });
   }
 
+  private clock: THREE.Group | null = null;
+  private clockHand: THREE.Object3D | null = null;
+
   /** Arms share the parent space of whatever is held. */
   private attachArms(): void {
     if (!this.fpArms) return;
@@ -366,6 +370,7 @@ export class ViewModel {
   }
 
   setGrenade(kind: GrenadeKind): void {
+    if (this.clock) this.clock.visible = false;
     this.grenadeMode = kind;
     this.resetActiveMagazine();
     this.adsBlend = 0;
@@ -399,6 +404,21 @@ export class ViewModel {
     this.flash.visible = false;
   }
 
+  /** The Stopwatch: the pistol with a clock bolted on top. Any other draw puts it away. */
+  setStopwatch(): void {
+    this.setWeapon(4, false);
+    const build = this.builds.get(4);
+    if (!build) return;
+    if (!this.clock) [this.clock, this.clockHand] = clockModel(0.19);
+    this.clock.position.set(0, build.tip.y + 0.045, build.pivot.z * 0.35 + build.tip.z * 0.2);
+    build.group.add(this.clock);
+    this.clock.visible = true;
+  }
+
+  spinClock(turn: number): void {
+    if (this.clockHand) this.clockHand.rotation.z = -turn;
+  }
+
   setGrenadeAction(
     mode: 'over' | 'under',
     primeProgress: number,
@@ -422,6 +442,7 @@ export class ViewModel {
   }
 
   setWeapon(id: WeaponId, silenced: boolean): void {
+    if (this.clock) this.clock.visible = false;
     this.grenadeMode = null;
     this.grenadeRoot.visible = false;
     this.resetActiveMagazine();

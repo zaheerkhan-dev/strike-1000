@@ -34,14 +34,43 @@ import {
   MAX_DT,
   MAX_STEPS,
   PITCH_LIMIT,
+  PLAYER_RADIUS,
   RESPAWN_TIME,
   TOUCH_ACCEL_REF,
   WEAPON_PICKUP_RADIUS,
 } from '../constants';
-import { SOLIDS, STONE_SOLIDS, BRICK_SOLIDS, CT_SPAWNS, T_SPAWNS, PICKUPS } from '../map/map-1000';
+import {
+  ACTIVE_MAP,
+  ALL_SPAWNS,
+  BRICK_SOLIDS,
+  CT_SPAWNS,
+  deepSurface,
+  inDanger,
+  isWet,
+  PICKUPS,
+  prepareStages,
+  setActiveMap,
+  setMapStage,
+  SOLIDS,
+  STONE_SOLIDS,
+  T_SPAWNS,
+  TORCHES,
+} from '../map/active-map';
+import type { SpawnPoint } from '../map/map-def';
+import { solidsNear } from '../map/solid-grid';
+import { placeName } from '../map/places';
+import { freeSpot, STEP_HEIGHT, supportTop } from '../map/walk';
+import { BLAST } from '../renderer/bomb-visuals';
+import { groundKind } from '../renderer/estate-blocks';
+import { BY_NOBODY, type Host } from '../systems/host';
+import { Mansion } from '../systems/mansion';
+import { BombEvent, FINALE_SECONDS, REWIND_AT, SLIP_WARNING, type BombCue, type MatchProgress } from '../systems/bomb-event';
+import { buildEstateScene, SKY_COLOR, SKY_FOG } from '../renderer/estate-scene';
 import { assertMapValid } from '../map/map-validate';
 import type {
   DamageArc,
+  DeathCard,
+  MarkerState,
   GrenadeInventory,
   GrenadeKind,
   HudSnapshot,
@@ -54,8 +83,9 @@ import type {
   Team,
   TouchState,
   WeaponId,
+  SillyMode,
 } from '../types';
-import { BotController, createBot, type Bot, type BotWorld } from '../ai/bot-controller';
+import { BotController, createBot, WADE_SPEED, type Bot, type BotWorld } from '../ai/bot-controller';
 import { createBody, horizSpeed, stepPlayer, unstuck, type MoveInput, type PlayerBody } from '../physics/player-physics';
 import {
   applyTextureAnisotropy,
@@ -65,6 +95,9 @@ import {
 } from '../renderer/textures';
 import { buildStaticScene, type StaticScene } from '../renderer/scene-builder';
 import { BotModel, disposeBotMaterials, type BotPose } from '../renderer/bot-models';
+import { BestPlay, Replayer, type ActorFrame, type Frame } from '../systems/replay';
+import { ClipVideo } from './clip-video';
+import { edgeLight } from '../renderer/night';
 import { setCharacterAnisotropy } from '../renderer/character-assets';
 import { buildArenaEnvMap } from '../renderer/env-map';
 import { EffectsPool } from '../renderer/effects-pool';
@@ -88,12 +121,13 @@ import {
   ZONE_HEAD,
   ZONE_LEGS,
   applySpread,
+  rayAABB,
   raycastHitboxes,
   raycastSolids,
 } from '../weapons/ballistics';
+import { newPath, powerAt, traceShot, type ShotPath } from '../weapons/shot-path';
 import { WEAPONS, computeArmorDamage, computeSpread, patternAt } from '../weapons/weapon-specs';
 
-const ALL_SPAWNS = [...CT_SPAWNS, ...T_SPAWNS];
 
 const DEG = Math.PI / 180;
 
@@ -107,6 +141,27 @@ const ROUND_BREAK = 3.2;
 const ASSIST_WINDOW = 5;
 /** Damage-credit key for the local player; bots are keyed by their own id. */
 const PLAYER_REF = -1;
+/** The bomb: kills, but nobody scores for it. */
+const BLAST_REF = -3;
+/** Shove of the shock front at the crater (m/s), and where it has died out (m). */
+const SHOVE_SPEED = 9;
+const SHOVE_RANGE = 32;
+/** How long a story line stays up when nothing replaces it, in seconds. */
+const STORY_SECONDS = 4;
+/** Half a frag's reach is left under water. */
+const HE_WATER_RADIUS = HE_BLAST_RADIUS / 2;
+/** Spawn protection on the big map, dropped early by shooting or walking off. */
+const LONG_PROTECT = 2;
+const PROTECT_RANGE = 5;
+/** Gun picks on the death screen stay shut this long, so nobody picks by accident. */
+const PICK_AFTER = 0.8;
+/** Kills this close together share one line. */
+const COMBO_SECONDS = 3;
+/** The sea starts pushing back here. */
+const SEA_EDGE = 29.9;
+
+/** Fastest touchdown (m/s) that does not hurt: a 4.8 m drop. */
+const SAFE_LANDING_SPEED = 14.2;
 /** A wall closer than this along the aim line buries the barrel: the weapon is
  *  lowered and the trigger is dead until you back off or turn away. */
 const MUZZLE_BLOCK_DIST = 0.5;
@@ -128,6 +183,8 @@ const BOUND_GAME_CODES = new Set([
   'KeyQ',
   'KeyV',
   'KeyG',
+  'KeyE',
+  'KeyF',
   'Space',
   'ControlLeft',
   'ControlRight',
@@ -153,11 +210,35 @@ export interface EngineOptions {
   settings: MatchSettings;
   onPause: () => void;
   onMatchOver: (winner: string) => void;
+  /** The match is decided and its closing shot begins: put the controls away. */
+  onFinale?: () => void;
 }
 
 interface WeaponState {
   mag: number;
   reserve: number;
+}
+
+/** Nothing but sky above this spot. */
+const openSky = (x: number, y: number, z: number): boolean =>
+  !SOLIDS.some((s) => x > s.minX && x < s.maxX && z > s.minZ && z < s.maxZ && s.minY > y);
+
+function teamMarkMaterial(): THREE.SpriteMaterial {
+  const c = document.createElement('canvas');
+  c.width = c.height = 64;
+  const g = c.getContext('2d')!;
+  g.beginPath();
+  g.moveTo(8, 16);
+  g.lineTo(56, 16);
+  g.lineTo(32, 50);
+  g.closePath();
+  g.lineWidth = 8;
+  g.lineJoin = 'round';
+  g.strokeStyle = 'rgba(0,0,0,0.75)';
+  g.stroke();
+  g.fillStyle = '#ffffff';
+  g.fill();
+  return new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), sizeAttenuation: false, depthWrite: false, fog: false });
 }
 
 export class GameEngine {
@@ -176,10 +257,13 @@ export class GameEngine {
   private canvas: HTMLCanvasElement;
   private onPause: () => void;
   private onMatchOver: (winner: string) => void;
+  private onFinale?: () => void;
 
   /* player */
-  private body: PlayerBody = createBody(CT_SPAWNS[0].x, CT_SPAWNS[0].z);
+  private body: PlayerBody = createBody(0, 0);
   private prevPos = { x: 0, y: 0, z: 0 };
+  /** Eye offset that eases the camera over stair treads instead of jolting it. */
+  private stepLift = 0;
   private prevEye = EYE_STAND;
   private baseYaw = Math.PI;
   private basePitch = 0;
@@ -262,6 +346,8 @@ export class GameEngine {
     flashSnapshotCanvas: null,
     smokeVeil: 0,
     smokeWarmth: 0.35,
+    bombVeil: 0,
+    bombVeilDim: false,
   };
   private scratchSmoke = { density: 0, warmth: 0.35 };
 
@@ -310,6 +396,22 @@ export class GameEngine {
   /* bots */
   private bots: BotController = new BotController();
   private botModels = new Map<number, BotModel>();
+  private readonly silly: SillyMode;
+  private readonly night: boolean;
+  private fireworksIn = 8;
+  private rimIn = 0;
+  /* best play */
+  private readonly plays = new BestPlay();
+  private readonly video = new ClipVideo();
+  private replay: Replayer | null = null;
+  /** The player's own body, seen only in the replay. */
+  private stand: BotModel | null = null;
+  private replayStage = 0;
+  private replayYaw = 0;
+  private playerPhase = 0;
+  private daresSeen = 0;
+  private playerFell = { fromX: 0, fromZ: 0, head: false };
+  private lastFrame: Frame | null = null;
   private spottedUntil = new Map<number, number>();
 
   /* match */
@@ -325,6 +427,34 @@ export class GameEngine {
   }
   private roundOverT = 0;
   private roundBanner = '';
+
+  /** Only on maps that change during the match. */
+  private bomb: BombEvent | null = null;
+  private stagesReady = false;
+  /** Winner of a decided match while its closing shot plays. */
+  private finaleWinner = '';
+  /** Bots the bomb left no body of, until they respawn. */
+  private vaporised = new Set<number>();
+  private teamMarks = new Map<number, THREE.Sprite>();
+  private teamMarkMat: THREE.SpriteMaterial | null = null;
+  /** Camera shake, 0..1. */
+  private quake = 0;
+  private storyLine: { title: string; detail: string; until: number } | null = null;
+  /** The mansion's own rules and toys; null on other maps. */
+  private mansion: Mansion | null = null;
+  /** The Stopwatch is in the player's hands instead of a gun. */
+  private stopwatchOut = false;
+  private shotPath = newPath();
+  private botWallPath = newPath();
+  private spawnAt = { x: 0, z: 0 };
+  private deathCard: { killer: string; weapon: string; by: number } | null = null;
+  private nextWeapon: WeaponId | null = null;
+  private combo = 0;
+  private comboT = 0;
+  /** Elimination, after death: which teammate the camera follows. */
+  private watchId = -1;
+  private marker: MarkerState = { x: 0, y: 0, metres: 0, label: '', edge: null };
+  private markerPos = new THREE.Vector3();
   private matchOver = false;
   private winner = '';
   private matchTime = 0;
@@ -435,8 +565,13 @@ export class GameEngine {
     assertMapValid();
     this.onPause = opts.onPause;
     this.onMatchOver = opts.onMatchOver;
+    this.onFinale = opts.onFinale;
     this.touchMode = opts.settings.touchControls;
 
+    setActiveMap(opts.settings.map, opts.settings.botCount + 1);
+    this.silly = ACTIVE_MAP.lastStage > 0 ? this.settings.silly : 'off';
+    this.night = ACTIVE_MAP.lastStage > 0 && this.settings.night;
+    if (ACTIVE_MAP.lastStage > 0) this.bomb = new BombEvent((cue, slip) => this.onBombCue(cue, slip), this.silly === 'broken' ? 'broken' : this.silly === 'bomb-first' ? 'reversed' : 'normal');
     this.perfProfile = resolvePerfProfile(opts.settings.graphics);
     this.drsGovernor = new DynamicResolutionGovernor(
       this.perfProfile,
@@ -468,16 +603,27 @@ export class GameEngine {
     this.scene.background = new THREE.Color(0x1a1410);
     // Thin warm haze only — 0.018 swallowed the far half of the arena.
     this.scene.fog = new THREE.FogExp2(0x2c2118, 0.0052);
+    if (ACTIVE_MAP.outdoor) {
+      // Far enough to see the plane come in over the sea.
+      this.camera.far = 900;
+      this.scene.background = new THREE.Color(SKY_COLOR);
+      this.scene.fog = new THREE.FogExp2(SKY_FOG, 0.0036);
+    }
 
     this.textures = buildTextures(aniso);
     this.envMap = buildArenaEnvMap(this.renderer, 'arena');
     this.scene.environment = this.envMap;
-    this.scene.environmentIntensity = 0.72;
-    this.staticScene = buildStaticScene(STONE_SOLIDS, BRICK_SOLIDS, this.textures, this.perfProfile);
+    this.scene.environmentIntensity = 0.6;
+    this.staticScene = ACTIVE_MAP.outdoor
+      ? buildEstateScene(this.scene, this.textures, this.renderer, this.perfProfile, this.night)
+      : buildStaticScene(STONE_SOLIDS, BRICK_SOLIDS, this.textures, this.perfProfile);
     this.scene.add(this.staticScene.group);
 
     this.effects = new EffectsPool(this.textures);
     this.scene.add(this.effects.group);
+    if (ACTIVE_MAP.levels.length > 1) {
+      this.effects.floorUnder = (x, y, z) => supportTop(solidsNear(SOLIDS, x, z), x, z, 0.02, y);
+    }
     this.staticScene.walls.onCellBroken = (x0, y0, z0, x1, y1, z1) => {
       this.effects.clearDecalsInBox(x0, y0, z0, x1, y1, z1);
     };
@@ -492,6 +638,12 @@ export class GameEngine {
         },
         onHeDetonate: (x, y, z, ownerIsPlayer) => this.handleHeDetonate(x, y, z, ownerIsPlayer),
         onFlashDetonate: (x, y, z, ownerIsPlayer) => this.handleFlashDetonate(x, y, z, ownerIsPlayer),
+        deepWater: deepSurface,
+        onFizzle: (x, y, z) => {
+          const sp = this.spatialOf(x, z);
+          this.sound.plunge(false, sp.dist, sp.pan);
+          this.mansion?.visuals.splash(x, y, z);
+        },
         onSmokeIgnite: (x, _y, z) => {
           const sp = this.spatialOf(x, z);
           this.sound.smokePop(sp.dist, sp.pan);
@@ -504,7 +656,7 @@ export class GameEngine {
     this.scene.add(this.grenades.group);
 
     this.viewmodel = new ViewModel(this.textures, this.settings.playerLoadout);
-    this.viewmodel.setEnvironment(this.envMap);
+    this.viewmodel.setEnvironment(this.scene.environment ?? this.envMap);
     this.viewmodel.setSkin(this.settings.skin);
     const akOptic = this.settings.akOptic ?? false;
     const m4Optic = this.settings.m4Optic ?? true;
@@ -512,6 +664,7 @@ export class GameEngine {
     setWeaponWorldOptic(1, akOptic);
     setWeaponWorldOptic(2, m4Optic);
 
+    if (this.bomb) this.mansion = this.buildMansion();
     this.resetWeapons();
     this.spawnPlayer(true);
     this.buildBots();
@@ -531,8 +684,13 @@ export class GameEngine {
       noiseX: 0,
       noiseZ: 0,
       noiseT: 0,
+      bombIn: -1,
       isSmokeBlocked: (x1, y1, z1, x2, y2, z2) =>
-        this.grenades.isSegmentBlockedBySmoke(x1, y1, z1, x2, y2, z2),
+        this.grenades.isSegmentBlockedBySmoke(x1, y1, z1, x2, y2, z2) || (this.mansion?.hides(x1, y1, z1, x2, y2, z2) ?? false),
+      shotTravelled: (bot, path, x, y, z, dx, dy, dz, end) => {
+        this.passMarks(path, x, y, z, dx, dy, dz, end);
+        this.mansion?.onShot(path, x, y, z, dx, dy, dz, end, WEAPONS[bot.weapon].damage, bot.id);
+      },
       damagePlayer: (a, h, leg, w, name, team, id, fx, fz) =>
         this.damagePlayer(a, h, leg, w, name, team, id, fx, fz),
       damageBot: (t, a, h, leg, w, name, team, id, isPlayer, fx, fz, hitX, hitZ) =>
@@ -540,7 +698,9 @@ export class GameEngine {
       botFired: (bot, tx, ty, tz, hitWorld, nx, ny, nz) =>
         this.onBotFired(bot, tx, ty, tz, hitWorld, nx, ny, nz),
       botStep: (bot) => this.onBotStep(bot),
+      noGuns: this.silly === 'stopwatch',
     };
+    this.applySilly();
 
     this.resize();
     window.addEventListener('resize', this.resize);
@@ -554,6 +714,100 @@ export class GameEngine {
     this.viewmodel.setWeapon(this.weaponId, this.silenced);
     this.applyAudioSettings();
     this.warmUp();
+  }
+
+  private buildMansion(): Mansion {
+    const engine = this;
+    const host: Host = {
+      get time() { return engine.time; },
+      get body() { return engine.body; },
+      get alive() { return engine.alive; },
+      get yaw() { return engine.baseYaw; },
+      get pitch() { return engine.basePitch; },
+      get bots() { return engine.bots.bots; },
+      get live() { return engine.combatLive; },
+      sound: this.sound,
+      effects: this.effects,
+      near: (x, z) => this.spatialOf(x, z),
+      hurt: (who, amount, label, by, x, z, pen = 0.5) => this.hurtBy(who, amount, label, by, x, z, pen),
+      blast: (x, y, z, strength, by) => {
+        this.handleHeDetonate(x, y, z, by === PLAYER_REF, strength);
+        this.staticScene.triggerBlastLight(x, y + 0.6, z, 0xffa040, 60, 0.5, 18);
+        this.effects.spawnImpact(x, y, z, 0, 1, 0, 'stone', 3);
+      },
+      light: (x, y, z, color, peak, seconds, reach) => this.staticScene.triggerBlastLight(x, y, z, color, peak, seconds, reach),
+      alert: (x, z, loudness, y) => this.bots.alertBots(x, z, this.world, undefined, loudness, y),
+      say: (rank, title, detail, seconds) => this.mansion?.say(rank, title, detail, seconds),
+      shake: (amount) => this.shake(amount),
+      makeRoom: () => this.makeRoom(),
+    };
+    const m = new Mansion(host, {
+      reducedFx: () => this.settings.reducedFx,
+      calm: () => this.settings.calmHud,
+      rounds: () => this.isRoundMode(),
+      reveal: (who) => {
+        if (who) {
+          this.spottedUntil.set(who.id, this.time + 1);
+          return;
+        }
+        const p = this.body.pos;
+        this.bots.alertBots(p.x, p.z, this.world, 'CT', 1.6, p.y);
+      },
+      scoped: () => this.weaponId === 5 && this.scoped > 0 && !this.stopwatchOut && this.activeGrenade === null,
+      party: this.silly === 'stopwatch',
+      refillGrenades: () => {
+        this.grenadeCounts.he = this.grenadeCounts.flash = this.grenadeCounts.smoke = GRENADE_MAX_COUNT;
+      },
+    }, this.perfProfile);
+    this.scene.add(m.visuals.group);
+    return m;
+  }
+
+  /** Damage from the map or the Stopwatch rather than a gun. */
+  private hurtBy(who: Bot | null, amount: number, label: string, by: number, x: number, z: number, pen: number): boolean {
+    const bot = this.botById(by);
+    const team: Team = by === PLAYER_REF ? 'CT' : (bot?.team ?? 'T');
+    const name = by === PLAYER_REF ? 'YOU' : (bot?.name ?? label);
+    const teams = this.settings.mode !== 'FFA';
+    if (!who) {
+      if (!this.alive || this.playerSpawnProtect > 0 || (teams && bot?.team === 'CT')) return false;
+      this.damagePlayer(amount, false, false, 4, name, team, by, x, z, label, pen);
+      return true;
+    }
+    if (teams && by !== BY_NOBODY && by !== who.id && who.team === team) return false;
+    const mine = by === PLAYER_REF;
+    const landed = this.damageBot(who, amount, false, false, 4, name, team, by, mine, x, z, label, pen);
+    if (landed && mine) {
+      this.hitmarkerT = 0.22;
+      this.sound.hit();
+    }
+    return landed;
+  }
+
+  /** Something solid just arrived: nobody may be left standing inside it. */
+  private makeRoom(): void {
+    if (this.alive) {
+      const p = this.body.pos;
+      const free = freeSpot(SOLIDS, p.x, p.y, p.z, PLAYER_RADIUS, this.body.height);
+      p.x = this.prevPos.x = free.x;
+      p.z = this.prevPos.z = free.z;
+    }
+    this.bots.onMapSwap(SOLIDS);
+  }
+
+  /** Dust, leaves or glass where a round goes in and comes out again. */
+  private passMarks(path: ShotPath, ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, end: number): void {
+    for (const t of path.wave) {
+      if (t < end) this.effects.spawnImpact(ox + dx * t, oy + dy * t, oz + dz * t, -dx, -dy, -dz, 'metal', 0.8);
+    }
+    for (const s of path.passes) {
+      if (s.tIn > end) break;
+      const b = SOLIDS[s.index];
+      if (!b || b.mat === 'glass') continue;
+      const kind = b.mat === 'soft' ? 'stone' : 'brick';
+      this.effects.spawnImpact(ox + dx * s.tIn, oy + dy * s.tIn, oz + dz * s.tIn, -dx, -dy, -dz, kind, 0.7);
+      if (s.tOut < end) this.effects.spawnImpact(ox + dx * s.tOut, oy + dy * s.tOut, oz + dz * s.tOut, dx, dy, dz, kind, 0.7);
+    }
   }
 
   /** Pre-compile world, volumetric smoke/blast, and viewmodel shaders at boot so
@@ -609,10 +863,10 @@ export class GameEngine {
    * spawn-trapping).
    */
   private pickSafeSpawn(
-    pool: { x: number; z: number; yaw: number }[],
+    pool: SpawnPoint[],
     team: Team,
     excludeId: number,
-  ): { x: number; z: number; yaw: number } {
+  ): SpawnPoint {
     const ffa = this.settings.mode === 'FFA';
     let best = pool[0];
     let bestScore = -Infinity;
@@ -675,9 +929,17 @@ export class GameEngine {
   private spawnPlayer(fresh: boolean): void {
     const pool = this.settings.mode === 'FFA' ? ALL_SPAWNS : CT_SPAWNS;
     const s = fresh ? CT_SPAWNS[0] : this.pickSafeSpawn(pool, 'CT', PLAYER_REF);
-    this.body = createBody(s.x, s.z);
-    this.body.pos.y = 0;
+    this.body = createBody(s.x, s.z, s.y);
+    this.stepLift = 0;
     unstuck(this.body, SOLIDS);
+    this.spawnAt.x = this.body.pos.x;
+    this.spawnAt.z = this.body.pos.z;
+    this.deathCard = null;
+    this.watchId = -1;
+    this.stopwatchOut = false;
+    if (this.nextWeapon !== null && this.canUse(this.nextWeapon)) this.weaponId = this.nextWeapon;
+    this.nextWeapon = null;
+    this.mansion?.onSpawn();
     this.baseYaw = s.yaw;
     this.basePitch = 0;
     this.recoilPitch = 0;
@@ -699,7 +961,7 @@ export class GameEngine {
     /* Bots get 0.8 s of spawn protection on every spawn; the player got 0 s on a
        round start, so for the first 0.8 s of every round they could be shot but
        could not shoot back. Same window for both sides now. */
-    this.playerSpawnProtect = 0.85;
+    this.playerSpawnProtect = ACTIVE_MAP.lively ? LONG_PROTECT : 0.85;
     this.scoped = 0;
     this.pendingRescope = 0;
     this.zoomHeld = false;
@@ -728,6 +990,8 @@ export class GameEngine {
       m.dispose();
     });
     this.botModels.clear();
+    this.teamMarks.forEach((s) => this.scene.remove(s));
+    this.teamMarks.clear();
     this.spottedUntil.clear();
     this.bots.reset();
     this.bots.setDifficulty(this.settings.difficulty);
@@ -747,11 +1011,11 @@ export class GameEngine {
 
     for (let i = 0; i < ctCount; i++) {
       const s = ffa ? ALL_SPAWNS[ffaSlots[idx % ffaSlots.length]] : CT_SPAWNS[ctSlots[i % ctSlots.length]];
-      const bot = createBot(idx, 'CT', s.x, s.z, s.yaw, i, forcedWeapon);
+      const bot = createBot(idx, 'CT', s.x, s.z, s.yaw, i, forcedWeapon, s.y);
       bot.spawnProtect = 0.8;
       const model = new BotModel('CT', bot.weapon);
       model.apply({
-        x: s.x, z: s.z, yaw: s.yaw, pitch: 0, crouch: 0, move: 0,
+        x: s.x, y: s.y, z: s.z, yaw: s.yaw, pitch: 0, crouch: 0, move: 0,
         phase: 0, dead: false, deathT: 0, firing: 0, weapon: bot.weapon,
       });
       this.scene.add(model.group);
@@ -761,11 +1025,11 @@ export class GameEngine {
     }
     for (let i = 0; i < tCount; i++) {
       const s = ffa ? ALL_SPAWNS[ffaSlots[idx % ffaSlots.length]] : T_SPAWNS[tSlots[i % tSlots.length]];
-      const bot = createBot(idx, 'T', s.x, s.z, s.yaw, i, forcedWeapon);
+      const bot = createBot(idx, 'T', s.x, s.z, s.yaw, i, forcedWeapon, s.y);
       bot.spawnProtect = 0.8;
       const model = new BotModel('T', bot.weapon);
       model.apply({
-        x: s.x, z: s.z, yaw: s.yaw, pitch: 0, crouch: 0, move: 0,
+        x: s.x, y: s.y, z: s.z, yaw: s.yaw, pitch: 0, crouch: 0, move: 0,
         phase: 0, dead: false, deathT: 0, firing: 0, weapon: bot.weapon,
       });
       this.scene.add(model.group);
@@ -777,6 +1041,7 @@ export class GameEngine {
 
   private applyAudioSettings(): void {
     this.sound.setVolume(this.settings.volume);
+    this.sound.setMusicVolume(this.settings.music);
     this.sound.setMuted(this.settings.muted);
   }
 
@@ -822,9 +1087,16 @@ export class GameEngine {
     if (!e.metaKey && (BOUND_GAME_CODES.has(e.code) || e.ctrlKey || e.altKey)) {
       e.preventDefault();
     }
+    if (this.finaleWinner) return;
     this.keys.add(e.code);
     if (e.repeat) return;
-    if (!this.alive) return;
+    if (!this.alive) {
+      if (e.code.startsWith('Digit')) this.pickNextWeapon(Number(e.code.slice(5)) as WeaponId);
+      else if (e.code === 'Space' || e.code === 'KeyQ') this.watchNext();
+      return;
+    }
+    if (e.code === 'KeyE') this.useThing();
+    if (e.code === 'KeyF') this.kickOrStopwatch();
     if (e.code === 'Space') {
       this.jumpQueued = true;
     }
@@ -841,6 +1113,95 @@ export class GameEngine {
     }
   };
 
+  /** Number keys while waiting to respawn: the gun to come back with. */
+  pickNextWeapon(id: WeaponId): void {
+    if (this.alive || !this.deathCard || this.respawnIn > RESPAWN_TIME - PICK_AFTER) return;
+    if (id >= 1 && id <= 5 && this.canUse(id)) this.nextWeapon = id;
+  }
+
+  /** Elimination: follow the next teammate still standing. */
+  watchNext(): void {
+    if (this.alive || !this.isRoundMode()) return;
+    const mates = this.bots.bots.filter((b) => b.alive && b.team === 'CT');
+    if (mates.length === 0) {
+      this.watchId = -1;
+      return;
+    }
+    const i = mates.findIndex((b) => b.id === this.watchId);
+    this.watchId = mates[(i + 1) % mates.length].id;
+  }
+
+  /** Open or close a door quietly, or grab the zip line. */
+  useThing(): void {
+    if (this.paused || !this.alive || this.body.climb) return;
+    this.mansion?.reactive.use(false);
+  }
+
+  /** At a shut door this kicks it in; anywhere else it swaps to the Stopwatch and back. */
+  kickOrStopwatch(): void {
+    if (this.paused || !this.alive || !this.mansion) return;
+    if (this.mansion.reactive.prompt() === 'door') {
+      this.mansion.reactive.use(true);
+      return;
+    }
+    this.toggleStopwatch();
+  }
+
+  toggleStopwatch(): void {
+    if (this.stopwatchOut) this.switchWeapon(this.weaponId);
+    else if (this.mansion?.stopwatch.heldByPlayer && !this.grenadeThrowing) this.drawStopwatch();
+  }
+
+  private drawStopwatch(): void {
+    this.activeGrenade = null;
+    this.grenadePriming = false;
+    this.grenadePrimeT = 0;
+    this.scoped = 0;
+    this.pendingRescope = 0;
+    this.zoomHeld = false;
+    this.fireHeld = false;
+    this.boltTimer = 0;
+    this.reloadTimer = 0;
+    this.viewmodel.cancelReload();
+    this.stopwatchOut = true;
+    this.fireCooldown = 0.25;
+    this.viewmodel.setStopwatch();
+    this.sound.weaponDraw();
+    this.sound.clockTick(1);
+  }
+
+  /** Hands full or head under water: no shooting, no throwing. */
+  private handsBusy(): boolean {
+    return this.body.climb !== null || (this.mansion !== null && (this.mansion.underwater || this.mansion.reactive.zip >= 0));
+  }
+
+  private fireBolt(): void {
+    const s = this.mansion?.stopwatch;
+    if (!s || !this.combatLive || this.fireCooldown > 0 || this.handsBusy()) return;
+    this.fireCooldown = 0.22;
+    if (s.bolts <= 0 || this.muzzleJammed()) {
+      this.sound.empty();
+      return;
+    }
+    const cp = Math.cos(this.basePitch);
+    const dx = -Math.sin(this.baseYaw) * cp;
+    const dy = Math.sin(this.basePitch);
+    const dz = -Math.cos(this.baseYaw) * cp;
+    const p = this.body.pos;
+    if (!s.fire(PLAYER_REF, p.x + dx * 0.3, p.y + this.body.eye + dy * 0.3, p.z + dz * 0.3, dx, dy, dz)) return;
+    this.playerSpawnProtect = 0;
+    this.viewmodel.trigger(false, true);
+    this.vibrate(12);
+  }
+
+  private releaseBolts(): void {
+    const s = this.mansion?.stopwatch;
+    if (!s || !this.combatLive) return;
+    if (s.release(PLAYER_REF) > 0) this.vibrate(26);
+    else this.sound.empty();
+    if (!s.heldByPlayer) this.switchWeapon(this.weaponId);
+  }
+
   private onKeyUp = (e: KeyboardEvent): void => {
     this.keys.delete(e.code);
   };
@@ -851,7 +1212,13 @@ export class GameEngine {
       this.requestLock();
       return;
     }
-    if (!this.alive) return;
+    if (!this.alive && !this.finaleWinner) this.watchNext();
+    if (!this.alive || this.finaleWinner) return;
+    if (this.stopwatchOut) {
+      if (e.button === 0) this.fireBolt();
+      else if (e.button === 2) this.releaseBolts();
+      return;
+    }
     if (e.button === 0) {
       if (this.activeGrenade) {
         this.startGrenadePrime('over');
@@ -949,8 +1316,10 @@ export class GameEngine {
   }
 
   private switchWeapon(id: WeaponId): void {
-    if (!this.alive || this.grenadeThrowing) return;
-    const leavingGrenade = this.activeGrenade !== null;
+    if (!this.alive || this.grenadeThrowing || this.silly === 'stopwatch') return;
+    const leavingGrenade = this.activeGrenade !== null || this.stopwatchOut;
+    if (this.stopwatchOut && !this.canUse(id)) return;
+    this.stopwatchOut = false;
     if (!leavingGrenade && id === this.weaponId) return;
     if (!this.canUse(id)) return;
     if (leavingGrenade) {
@@ -978,7 +1347,7 @@ export class GameEngine {
   }
 
   private quickSwitch(): void {
-    if (this.activeGrenade) {
+    if (this.activeGrenade || this.stopwatchOut) {
       this.switchWeapon(this.weaponId);
       return;
     }
@@ -1029,9 +1398,10 @@ export class GameEngine {
 
   /** Equip a specific grenade (`'he' | 'flash' | 'smoke'`) if the player carries >= 1. */
   equipGrenade(kind: GrenadeKind): boolean {
-    if (!this.alive || this.grenadeThrowing) return false;
+    if (!this.alive || this.grenadeThrowing || this.silly === 'stopwatch') return false;
     if (this.grenadeCounts[kind] <= 0) return false;
     if (this.activeGrenade === kind) return true;
+    this.stopwatchOut = false;
     this.activeGrenade = kind;
     this.grenadePriming = false;
     this.grenadePrimeT = 0;
@@ -1072,7 +1442,7 @@ export class GameEngine {
 
   private startGrenadePrime(mode: 'over' | 'under'): void {
     if (!this.alive || !this.activeGrenade || this.grenadeThrowing || this.grenadePriming) return;
-    if (!this.combatLive) return;
+    if (!this.combatLive || this.handsBusy()) return;
     if (this.grenadeCounts[this.activeGrenade] <= 0) return;
     this.grenadePriming = true;
     this.grenadePrimeMode = mode;
@@ -1142,11 +1512,19 @@ export class GameEngine {
   }
 
   /** M67 HE Frag detonation: audio, 2-layer wall & brazier destruction, camera shock, & LOS blast damage. */
-  private handleHeDetonate(x: number, y: number, z: number, ownerIsPlayer: boolean): void {
+  private handleHeDetonate(x: number, y: number, z: number, ownerIsPlayer: boolean, strength = 1): void {
     const by = Math.max(0.2, y);
     const sp = this.spatialOf(x, z);
     this.sound.heExplode(sp.dist, sp.pan);
-    this.bots.alertBots(x, z, this.world, undefined, 1.4);
+    const surface = deepSurface(x, y, z);
+    const reach = surface === undefined ? HE_BLAST_RADIUS : HE_WATER_RADIUS;
+    const inner = HE_INNER_RADIUS * (reach / HE_BLAST_RADIUS);
+    if (surface !== undefined) {
+      this.sound.plunge(true, sp.dist, sp.pan);
+      this.mansion?.visuals.splash(x, surface, z);
+    }
+    const ownerId = ownerIsPlayer ? PLAYER_REF : BLAST_REF;
+    this.bots.alertBots(x, z, this.world, undefined, 1.4, y);
 
     // Physical arena destruction synergy: blast outer sandstone veneer & knock off wall braziers!
     const brokenWalls = this.staticScene.blastWalls(x, by + 0.35, z, HE_WALL_BLAST_RADIUS);
@@ -1166,14 +1544,14 @@ export class GameEngine {
     }
 
     const blastFalloff = (dist: number): number => {
-      if (dist >= HE_BLAST_RADIUS) return 0;
-      if (dist <= HE_INNER_RADIUS) return HE_MAX_DAMAGE;
-      const frac = 1 - (dist - HE_INNER_RADIUS) / (HE_BLAST_RADIUS - HE_INNER_RADIUS);
-      return HE_MAX_DAMAGE * frac * frac;
+      if (dist >= reach) return 0;
+      if (dist <= inner) return HE_MAX_DAMAGE * strength;
+      const frac = 1 - (dist - inner) / (reach - inner);
+      return HE_MAX_DAMAGE * strength * frac * frac;
     };
 
     // Player self-damage / blast damage (LOS checked against SOLIDS cover)
-    if (this.alive && pDist < HE_BLAST_RADIUS) {
+    if (this.alive && pDist < reach) {
       const chestY = this.body.pos.y + this.body.height * 0.58;
       if (this.hasBlastLos(x, by + 0.22, z, this.body.pos.x, chestY, this.body.pos.z)) {
         const dmg = blastFalloff(pDist);
@@ -1185,7 +1563,7 @@ export class GameEngine {
             1,
             ownerIsPlayer ? 'YOU' : 'HE',
             ownerIsPlayer ? 'CT' : 'T',
-            ownerIsPlayer ? PLAYER_REF : -2,
+            ownerId,
             x,
             z,
             'HE',
@@ -1202,7 +1580,7 @@ export class GameEngine {
       if (!b.alive) continue;
       if (ownerIsPlayer && this.settings.mode !== 'FFA' && b.team === 'CT') continue;
       const d = Math.hypot(b.pos.x - x, b.pos.y + b.height * 0.55 - by, b.pos.z - z);
-      if (d >= HE_BLAST_RADIUS) continue;
+      if (d >= reach) continue;
       if (!this.hasBlastLos(x, by + 0.22, z, b.pos.x, b.pos.y + b.height * 0.58, b.pos.z)) continue;
       const dmg = blastFalloff(d);
       if (dmg < 2) continue;
@@ -1214,7 +1592,7 @@ export class GameEngine {
         1,
         ownerIsPlayer ? 'YOU' : 'HE',
         ownerIsPlayer ? 'CT' : 'T',
-        ownerIsPlayer ? PLAYER_REF : -2,
+        ownerId,
         ownerIsPlayer,
         x,
         z,
@@ -1252,11 +1630,13 @@ export class GameEngine {
       if (!model) continue;
       const hasRag = model.getCorpseCenter(this.corpsePosScratch);
       const cx = hasRag ? this.corpsePosScratch.x : b.pos.x;
-      const cy = hasRag ? Math.max(0.35, this.corpsePosScratch.y) : 0.45;
+      const cy = hasRag ? Math.max(0.35, this.corpsePosScratch.y) : b.pos.y + 0.45;
       const cz = hasRag ? this.corpsePosScratch.z : b.pos.z;
       if (!this.hasBlastLos(x, by + 0.3, z, cx, cy, cz)) continue;
       model.blastKick(x, by + 0.3, z, HE_BLAST_RADIUS, 8.2);
     }
+    // Last, so whatever it sets off comes after its own damage.
+    this.mansion?.reactive.onBlast(x, by + 0.3, z, ownerId);
   }
 
   /** M84 Stun / Flashbang detonation: LOS + angle stun for player (retinal burn-in + tinnitus) & bots! */
@@ -1264,7 +1644,9 @@ export class GameEngine {
     const fy = Math.max(0.18, y);
     const sp = this.spatialOf(x, z);
     this.sound.flashBang(sp.dist, sp.pan);
-    this.bots.alertBots(x, z, this.world, undefined, 1.2);
+    this.bots.alertBots(x, z, this.world, undefined, 1.2, y);
+    // With open sky overhead the light has nowhere to bounce: 30% shorter.
+    const sky = ACTIVE_MAP.outdoor && openSky(x, fy, z) ? 0.7 : 1;
 
     // 1. Player flash calculation (fair LOS + look-angle scaling!)
     if (this.alive) {
@@ -1303,7 +1685,7 @@ export class GameEngine {
           strength = 0;
           dur = 0;
         }
-        if (dur > 0) this.applyPlayerFlash(strength, dur, dot > -0.15);
+        if (dur > 0) this.applyPlayerFlash(strength, dur * sky, dot > -0.15);
       }
     }
 
@@ -1337,7 +1719,7 @@ export class GameEngine {
       }
       if (dur <= 0) continue;
 
-      this.bots.applyFlash(b, dur, x, z);
+      this.bots.applyFlash(b, dur * sky, x, z);
       const isEnemy = this.settings.mode === 'FFA' || b.team !== 'CT';
       if (isEnemy) flashedEnemies++;
     }
@@ -1497,7 +1879,7 @@ export class GameEngine {
   private muzzleJammed(): boolean {
     if (!this.alive || this.activeGrenade !== null) return false;
     const ox = this.body.pos.x;
-    const oy = this.body.pos.y + this.body.eye;
+    const oy = this.body.pos.y + this.body.eye + this.stepLift;
     const oz = this.body.pos.z;
     const yaw = this.baseYaw + this.recoilYaw;
     const pitch = Math.max(-PITCH_LIMIT, Math.min(PITCH_LIMIT, this.basePitch + this.recoilPitch));
@@ -1519,7 +1901,7 @@ export class GameEngine {
 
   /* ------------------------------------------------------------- firing */
   private tryFire(): void {
-    if (!this.alive || this.paused || !this.combatLive) return;
+    if (!this.alive || this.paused || !this.combatLive || this.stopwatchOut || this.handsBusy()) return;
     const spec = WEAPONS[this.weaponId];
     if (this.reloadTimer > 0 || this.boltTimer > 0 || this.fireCooldown > 0) return;
     if (this.mag <= 0) {
@@ -1559,7 +1941,7 @@ export class GameEngine {
     // Zero-lag aim origin and unit vector derived directly from live simulation pose
     // (never reading the previous render frame's camera matrix).
     const ox = this.body.pos.x;
-    const oy = this.body.pos.y + this.body.eye;
+    const oy = this.body.pos.y + this.body.eye + this.stepLift;
     const oz = this.body.pos.z;
     const aimYaw = this.baseYaw + this.recoilYaw;
     const aimPitch = Math.max(-PITCH_LIMIT, Math.min(PITCH_LIMIT, this.basePitch + this.recoilPitch));
@@ -1587,7 +1969,7 @@ export class GameEngine {
     const dy = this.scratchDir.y;
     const dz = this.scratchDir.z;
 
-    const wallHit = raycastSolids(ox, oy, oz, dx, dy, dz, 90, SOLIDS, this.scratchNormal);
+    const wallHit = traceShot(ox, oy, oz, dx, dy, dz, 90, SOLIDS, spec.id, this.scratchNormal, this.shotPath);
     let bestT = wallHit.t;
     let bestBot: Bot | null = null;
     let bestZone = NO_HIT;
@@ -1633,6 +2015,9 @@ export class GameEngine {
       bestZone = NO_HIT;
     }
 
+    this.passMarks(wallHit, ox, oy, oz, dx, dy, dz, bestT);
+    this.mansion?.onShot(wallHit, ox, oy, oz, dx, dy, dz, bestT, spec.damage, PLAYER_REF);
+
     const hx = ox + dx * bestT;
     const hy = oy + dy * bestT;
     const hz = oz + dz * bestT;
@@ -1651,6 +2036,7 @@ export class GameEngine {
     const my = oy + dy * tracerFwd - upY * tracerDown;
     const mz = oz + dz * tracerFwd + rightZ * tracerRight - upZ * tracerDown;
     this.effects.spawnTracer(mx, my, mz, hx, hy, hz, spec.tracerColor);
+    if (this.bomb) this.plays.shot({ t: this.time, ox: mx, oy: my, oz: mz, ex: hx, ey: hy, ez: hz, color: spec.tracerColor, weapon: spec.id, by: PLAYER_REF });
 
     /* Brass out of the ejection port, right of the bore. Suppressed weapons
        throw a shorter, slower casing, which is the only per-weapon difference. */
@@ -1699,7 +2085,7 @@ export class GameEngine {
     } else if (bestBot && bestZone >= 0) {
       const zoneMult =
         bestZone === ZONE_HEAD ? spec.headMult : bestZone === ZONE_LEGS ? spec.legMult : 1;
-      const dmg = spec.damage * zoneMult * Math.pow(spec.rangeModifier, bestT / 12.5);
+      const dmg = spec.damage * zoneMult * Math.pow(spec.rangeModifier, bestT / 12.5) * powerAt(wallHit, bestT);
       const headshot = bestZone === ZONE_HEAD;
       const isLeg = bestZone === ZONE_LEGS;
       const impactScale = spec.id === 5 ? 1.9 : spec.id === 4 ? 1.25 : 1.0;
@@ -1873,7 +2259,7 @@ export class GameEngine {
 
     this.viewmodel.trigger(this.scoped > 0, isSuppressed);
     // Suppressed M4A1 cuts enemy gunfire hearing radius by ~62%.
-    this.bots.alertBots(ox, oz, this.world, 'CT', isSuppressed ? 0.38 : 1.0);
+    this.bots.alertBots(ox, oz, this.world, 'CT', isSuppressed ? 0.38 : 1.0, this.body.pos.y);
 
     if (this.mag <= 0 && this.reserve > 0) {
       // Last round triggers reload directly without fighting a redundant AWP bolt cycle.
@@ -1918,7 +2304,7 @@ export class GameEngine {
        DMG, and logging it wrote YOU into your own hurt list — so a bot that
        finished you afterwards was handed an assist for your suicide. */
     const selfInflicted = attackerId === PLAYER_REF;
-    if (!selfInflicted) {
+    if (!selfInflicted && attackerId !== BLAST_REF) {
       this.creditDamage(attackerId, Math.min(hpLoss, before));
       this.recordHurt(PLAYER_REF, attackerId);
     }
@@ -1928,6 +2314,7 @@ export class GameEngine {
     this.hurtPunchPitch += (headshot ? 0.048 : 0.024);
     this.hurtPunchRoll += (Math.random() < 0.5 ? -1 : 1) * (headshot ? 0.04 : 0.02);
     this.sound.hurt();
+    this.mansion?.met();
 
     // screen-space bearing: 0 = dead ahead, +ve = clockwise
     const ddx = fromX - this.body.pos.x;
@@ -1944,6 +2331,12 @@ export class GameEngine {
       this.health = 0;
       this.alive = false;
       this.playerDeaths++;
+      this.stopwatchOut = false;
+      this.combo = 0;
+      this.body.climb = null;
+      this.deathCard = { killer: selfInflicted ? 'YOURSELF' : attackerName, weapon: weaponLabelOverride ?? spec.short, by: attackerId };
+      this.nextWeapon = null;
+      this.mansion?.onDeath(PLAYER_REF, this.body.pos.x, this.body.pos.y, this.body.pos.z);
       this.respawnIn = this.settings.mode === 'ELIMINATION' ? 999 : RESPAWN_TIME;
       this.vibrate(30);
       this.scoped = 0;
@@ -1964,7 +2357,11 @@ export class GameEngine {
       this.sound.death();
       const killer = this.botById(attackerId);
       if (killer) killer.kills++;
-      this.awardAssists(PLAYER_REF, attackerId);
+      if (attackerId !== BLAST_REF) this.awardAssists(PLAYER_REF, attackerId);
+      if (killer) {
+        this.recordKill(attackerId, this.body.pos, fromX, fromZ, weaponLabelOverride ?? '', weapon);
+        this.playerFell = { fromX, fromZ, head: headshot };
+      }
       this.pushFeed(
         selfInflicted ? 'SUICIDE' : attackerName,
         'YOU',
@@ -1974,7 +2371,7 @@ export class GameEngine {
         'CT',
       );
       /* Only TDM scores per kill — ELIMINATION scores strictly at round end. */
-      if (this.settings.mode === 'TDM') {
+      if (this.settings.mode === 'TDM' && attackerId !== BLAST_REF) {
         if (selfInflicted || attackerTeam === 'T') this.scoreT++;
         else this.scoreCT++;
       }
@@ -2010,11 +2407,12 @@ export class GameEngine {
     target.health -= hpLoss;
     target.hitFlinch = headshot || (!isBlast && spec.id === 5) ? 1.0 : 0.72;
     /* A body cannot damage-credit or assist itself. */
-    if (attackerId !== target.id) {
+    if (attackerId !== target.id && attackerId !== BLAST_REF) {
       this.creditDamage(attackerId, Math.min(hpLoss, before));
       this.recordHurt(target.id, attackerId);
     }
     if (attackerIsPlayer) {
+      this.mansion?.met();
       this.vibrate(spec.id === 5 ? 24 : 12);
       this.spottedUntil.set(target.id, Math.max(this.spottedUntil.get(target.id) ?? 0, this.time + 2.0));
     }
@@ -2062,14 +2460,24 @@ export class GameEngine {
       }
       if (attackerIsPlayer) {
         this.playerKills++;
-        this.killConfirmT = 0.45;
+        this.combo = this.comboT > 0 ? this.combo + 1 : 1;
+        this.comboT = COMBO_SECONDS;
+        this.killConfirmT = this.combo > 1 ? 0.9 : 0.45;
+        this.mansion?.onKill({
+          label: weaponLabelOverride ?? '',
+          grounded: this.body.grounded || this.body.swimming,
+          through: weaponLabelOverride ? [] : this.shotPath.passes.map((s) => SOLIDS[s.index]?.name ?? ''),
+          victim: target.pos,
+        });
         this.vibrate(spec.id === 5 ? 45 : 30);
         this.sound.killConfirm(headshot, !isBlast && spec.id === 5);
       } else {
         const killer = this.botById(attackerId);
         if (killer && killer !== target) killer.kills++;
       }
-      this.awardAssists(target.id, attackerId);
+      this.mansion?.onDeath(target.id, target.pos.x, target.pos.y, target.pos.z);
+      if (attackerId !== BLAST_REF && attackerId !== target.id) this.recordKill(attackerId, target.pos, fromX, fromZ, weaponLabelOverride ?? '', spec.id);
+      if (attackerId !== BLAST_REF) this.awardAssists(target.id, attackerId);
       if (!isBlast && spec.id === 5) {
         this.sound.heavyImpact(sp.dist, sp.pan, true);
       }
@@ -2084,7 +2492,7 @@ export class GameEngine {
       );
       if (this.settings.mode === 'FFA') {
         if (attackerIsPlayer) this.scoreCT = this.playerKills;
-      } else if (this.settings.mode === 'TDM') {
+      } else if (this.settings.mode === 'TDM' && attackerId !== BLAST_REF) {
         if (attackerTeam === 'CT') this.scoreCT++;
         else this.scoreT++;
       }
@@ -2232,7 +2640,7 @@ export class GameEngine {
         const invL = blen > 0.2 ? 1 / blen : 0;
         const botWall =
           invL > 0
-            ? raycastSolids(ox, oy, oz, bdx * invL, bdy * invL, bdz * invL, blen + 0.35, SOLIDS, this.scratchNormal)
+            ? traceShot(ox, oy, oz, bdx * invL, bdy * invL, bdz * invL, blen + 0.35, SOLIDS, bot.weapon, this.scratchNormal, this.botWallPath)
             : null;
         if (
           botWall &&
@@ -2278,16 +2686,18 @@ export class GameEngine {
       }
     }
     this.effects.spawnTracer(ox, oy, oz, endX, endY, endZ, spec.tracerColor);
+    if (this.bomb) this.plays.shot({ t: this.time, ox, oy, oz, ex: endX, ey: endY, ez: endZ, color: spec.tracerColor, weapon: bot.weapon, by: bot.id });
     const sp = this.spatialOf(ox, oz);
     this.sound.shotAt(bot.weapon, false, sp.dist, sp.pan);
     this.spottedUntil.set(bot.id, this.time + 1.5);
-    this.bots.alertBots(ox, oz, this.world, bot.team, 1.0);
+    this.mansion?.onShotHeard(bot.pos.x, bot.pos.y, bot.pos.z);
+    this.bots.alertBots(ox, oz, this.world, bot.team, 1.0, bot.pos.y);
   }
 
   private onBotStep(bot: Bot): void {
     if (bot.crouch > 0.5) return; // crouched movement stays silent
     const sp = this.spatialOf(bot.pos.x, bot.pos.z);
-    if (sp.dist < 18) this.sound.footstepAt(sp.dist, sp.pan);
+    if (sp.dist < 18 && !this.mansion?.reactive.noisyAt(bot.pos.x, bot.pos.z)) this.sound.footstepAt(sp.dist, sp.pan, isWet(bot.pos.x, bot.pos.y, bot.pos.z));
   }
 
   /* -------------------------------------------------------------- match */
@@ -2360,6 +2770,10 @@ export class GameEngine {
   }
 
   private endMatch(winner: string): void {
+    if (this.bomb && this.bomb.phase !== 'over') {
+      if (!this.finaleWinner) this.startFinale(winner);
+      return;
+    }
     this.matchOver = true;
     this.winner = winner;
     this.roundState = 'MATCH_OVER';
@@ -2374,15 +2788,21 @@ export class GameEngine {
     this.clearTouchState();
     this.clearPlayerFlash();
     this.sound.setAmbience(false);
+    this.sound.stopMusic();
     if (document.pointerLockElement === this.canvas) document.exitPointerLock();
     this.onMatchOver(winner);
   }
 
   private updateMatch(dt: number): void {
+    if (this.finaleWinner) {
+      this.bomb?.updateFinale(dt);
+      return;
+    }
     this.matchTime += dt;
 
     if (this.roundState === 'ROUND_OVER') {
       this.roundOverT -= dt;
+      this.bomb?.updateBreak(dt, this.matchProgress());
       if (this.roundOverT <= 0) this.beginNextRound();
       return;
     }
@@ -2419,7 +2839,7 @@ export class GameEngine {
           this.sound.roundBell(false);
         }
         this.roundState = 'ROUND_OVER';
-        this.roundOverT = ROUND_BREAK;
+        this.roundOverT = Math.max(ROUND_BREAK, this.bomb?.roundDecided(this.matchProgress()) ?? 0);
       }
       return;
     }
@@ -2444,6 +2864,8 @@ export class GameEngine {
       return;
     }
 
+    this.bomb?.update(dt, this.matchProgress());
+
     if (!this.alive) {
       this.respawnIn -= dt;
       if (this.respawnIn <= 0) {
@@ -2459,22 +2881,278 @@ export class GameEngine {
         const pool =
           this.settings.mode === 'FFA' ? ALL_SPAWNS : b.team === 'CT' ? CT_SPAWNS : T_SPAWNS;
         const s = this.pickSafeSpawn(pool, b.team, b.id);
-        this.resetBotAtSpawn(b, s, 0.85);
+        this.resetBotAtSpawn(b, s, ACTIVE_MAP.lively ? LONG_PROTECT : 0.85);
       }
     }
   }
 
+  /* --------------------------------------------------------------- bomb */
+  private matchProgress(): MatchProgress {
+    if (this.isRoundMode()) {
+      // Round clocks restart, so only the score moves the story along.
+      return { leader: Math.max(this.scoreCT, this.scoreT), limit: this.settings.roundLimit, timeLeft: TIMED_MATCH_SECONDS };
+    }
+    const leader = this.settings.mode === 'FFA' ? this.getFfaLeader().kills : Math.max(this.scoreCT, this.scoreT);
+    return { leader, limit: this.settings.scoreLimit, timeLeft: this.roundTime };
+  }
+
+  private tell(title: string, detail: string, seconds = STORY_SECONDS): void {
+    this.storyLine = { title, detail, until: this.time + seconds };
+  }
+
+  /** The party song follows the bomb: where it has got to, and how close its speakers are. */
+  private playMusic(): void {
+    const b = this.bomb;
+    if (!b) return;
+    const p = this.body.pos;
+    this.sound.musicUpdate({
+      moment: b.phase === 'over' ? 'off' : b.phase,
+      countdown: b.countdown,
+      progress: b.progress,
+      slipping: b.slipT >= 0,
+      near: Math.max(0, 1 - Math.hypot(p.x, p.z - 2) / 34),
+    });
+  }
+
+  private shake(amount: number): void {
+    if (!this.settings.reducedFx) this.quake = Math.max(this.quake, amount);
+  }
+
+  private onBombCue(cue: BombCue, slip: number): void {
+    switch (cue) {
+      case 'siren':
+        this.sound.siren();
+        this.mansion?.onSiren();
+        if (this.combatLive) this.bots.startEvacuation();
+        break;
+      case 'plane':
+        this.sound.planePass(this.isRoundMode() ? 2 : 1);
+        break;
+      case 'drop':
+        this.sound.bombDrop(this.isRoundMode() ? 5 : 10);
+        break;
+      case 'piano':
+        this.sound.stopSiren();
+        this.sound.lastPiano(this.isRoundMode() ? 2 : 1);
+        break;
+      case 'detonate':
+        this.detonate();
+        break;
+      case 'shockwave':
+        this.shove();
+        break;
+      case 'freeze':
+        this.quake = 0;
+        this.sound.timeStops();
+        this.tell('TIME STOPPED', 'The blast froze halfway. Keep fighting.');
+        break;
+      case 'slip-warning':
+        this.sound.slipWarning();
+        if (this.bomb?.backward) this.tell('TIME IS RUNNING BACK', slip === 1 ? 'The car is about to lift off the terrace' : slip === 2 ? 'The water is about to go back up' : 'The path over the crater is coming back', SLIP_WARNING + 0.2);
+        else this.tell('TIME IS SLIPPING', slip === 1 ? 'A car is about to hit the terrace' : slip === 2 ? 'The water is about to fall' : 'The path over the crater is about to go', SLIP_WARNING + 0.2);
+        break;
+      case 'slip':
+        this.sound.timeSlips();
+        this.mansion?.onSlip();
+        this.shake(0.4);
+        // Running back, the car and the water return as they set off; the slab only once it lands.
+        if (this.bomb?.backward) {
+          if (slip < 3) this.changeStage(slip);
+        } else if (slip === 3) this.changeStage(4);
+        break;
+      case 'slip-landed':
+        if (this.bomb?.backward) {
+          if (slip === 3) this.changeStage(3);
+        } else if (slip < 3) this.changeStage(slip + 1);
+        this.shake(0.3);
+        break;
+      case 'finale':
+        if (this.bomb?.rewinding) this.sound.slipWarning();
+        else this.sound.finale();
+        break;
+      case 'rewound':
+        this.changeStage(0);
+        this.staticScene.staged?.setStage(0);
+        if (this.silly !== 'bomb-first') this.mansion?.secrets.rewound();
+        this.sound.timeStops();
+        this.tell('8:18', 'Somebody finally stopped it.', 4);
+        break;
+      case 'over':
+        if (!this.startReplay()) this.endMatch(this.finaleWinner);
+        break;
+    }
+  }
+
+  /** The flash: everyone in the house dies, and under the white the mansion is swapped for its ruin. */
+  private detonate(): void {
+    this.sound.nuke();
+    this.shake(1);
+    this.vibrate(220);
+    if (this.alive && inDanger(this.body.pos.x, this.body.pos.y + 0.1, this.body.pos.z)) {
+      this.playerSpawnProtect = 0;
+      this.damagePlayer(9999, false, false, this.weaponId, 'THE BOMB', 'T', BLAST_REF, BLAST.x, BLAST.z, 'BLAST', 1);
+    }
+    for (const b of this.bots.bots) {
+      if (inDanger(b.pos.x, b.pos.y + 0.1, b.pos.z)) {
+        if (b.alive) {
+          b.spawnProtect = 0;
+          this.damageBot(b, 9999, false, false, b.weapon, 'THE BOMB', 'T', BLAST_REF, false, BLAST.x, BLAST.z, 'BLAST', 1);
+        }
+        if (!b.alive) this.vaporised.add(b.id);
+      } else if (b.alive) {
+        this.bots.applyFlash(b, 1.4, BLAST.x, BLAST.z);
+      }
+    }
+    this.effects.reset();
+    this.changeStage(1);
+  }
+
+  /** Swap the layout and make sure nobody ends up inside something that landed. */
+  private changeStage(stage: number): void {
+    const before = ACTIVE_MAP;
+    setMapStage(stage);
+    if (ACTIVE_MAP === before) return;
+    this.world.solids = SOLIDS;
+    const inHouse = before.danger;
+    this.grenades.relocate(SOLIDS, (x, y, z) =>
+      inHouse.some((r) => x > r.minX && x < r.maxX && y > r.minY && y < r.maxY && z > r.minZ && z < r.maxZ));
+    this.staticScene.staged?.setStage(stage);
+    this.body.climb = null;
+    this.mansion?.onStage(stage);
+    this.viewmodel.setEnvironment(this.scene.environment ?? this.envMap);
+    if (this.alive) {
+      const p = this.body.pos;
+      const free = freeSpot(SOLIDS, p.x, p.y, p.z, PLAYER_RADIUS, this.body.height);
+      p.x = this.prevPos.x = free.x;
+      p.z = this.prevPos.z = free.z;
+    }
+    this.bots.onMapSwap(SOLIDS);
+  }
+
+  /** The shock front pushes, and never hurts. */
+  private shove(): void {
+    const push = (pos: { x: number; z: number }, vel: { x: number; z: number }): void => {
+      const dx = pos.x - BLAST.x;
+      const dz = pos.z - BLAST.z;
+      const d = Math.hypot(dx, dz) || 1;
+      const v = SHOVE_SPEED * Math.max(0, 1 - d / SHOVE_RANGE);
+      vel.x += (dx / d) * v;
+      vel.z += (dz / d) * v;
+    };
+    if (this.alive) push(this.body.pos, this.body.vel);
+    for (const b of this.bots.bots) if (b.alive) push(b.pos, b.vel);
+  }
+
+  /** The match is decided: controls off, and the blast finishes in one last shot. */
+  private startFinale(winner: string): void {
+    this.finaleWinner = winner;
+    this.roundState = 'MATCH_OVER';
+    this.roundBanner = '';
+    this.storyLine = null;
+    this.keys.clear();
+    this.clearTouchState();
+    this.fireHeld = false;
+    this.rmbHeld = false;
+    this.zoomHeld = false;
+    this.jumpQueued = false;
+    this.scoped = 0;
+    this.pendingRescope = 0;
+    this.clearPlayerFlash();
+    this.onFinale?.();
+    this.bomb?.startFinale(this.silly === 'bomb-first' || (this.mansion?.secrets.rewindDue ?? false));
+  }
+
+  /** Fireworks every twenty seconds until the bomb; in the dark between them bots see less far. */
+  private stepNight(dt: number): void {
+    const show = this.mansion?.reactive;
+    if (!show) return;
+    const before = this.bomb?.phase === 'party' || this.bomb?.phase === 'siren';
+    if (before && (this.fireworksIn -= dt) <= 0) {
+      this.fireworksIn = 20;
+      show.skyShow(3);
+    }
+    this.world.sight = show.rocketsT > 0 ? 58 : 40;
+  }
+
+  /** Bomb first: the house is already gone when the match opens. */
+  private applySilly(): void {
+    if (this.silly !== 'bomb-first') return;
+    while (!prepareStages(50));
+    while (this.staticScene.staged?.prepare());
+    this.changeStage(4);
+    this.spawnPlayer(true);
+    this.buildBots();
+    this.tell('BOMB FIRST', 'Time runs backwards. The match ends with the house whole.', 8);
+  }
+
+  private resetBomb(): void {
+    this.finaleWinner = '';
+    this.storyLine = null;
+    this.vaporised.clear();
+    this.quake = 0;
+    if (!this.bomb) return;
+    this.sound.stopStory();
+    this.sound.stopMusic();
+    this.clearReplay();
+    this.video.clear();
+    this.plays.reset();
+    this.lastFrame = null;
+    this.daresSeen = 0;
+    this.bomb.reset();
+    this.changeStage(0);
+    this.staticScene.staged?.setStage(0);
+    this.mansion?.reset();
+  }
+
+  private bombVeil(): number {
+    const b = this.bomb;
+    if (!b || this.replay || b.phase === 'party' || b.phase === 'over') return 0;
+    if (b.phase === 'siren') return Math.max(0, 1 - b.countdown / 0.15);
+    const flash = Math.pow(Math.max(0, Math.min(1, 1 - (b.sinceFlash - 0.5) / 0.95)), 1.4);
+    // Backwards there is no white ending, only a blink as the house comes back.
+    if (b.rewinding) return Math.min(1, Math.max(0, 1 - Math.abs(b.finaleT - REWIND_AT) / 0.35));
+    // White by the time the fire reaches the camera.
+    const end = b.phase === 'finale' ? Math.max(0, (b.finaleT - FINALE_SECONDS + 1.1) / 0.6) : 0;
+    return Math.min(1, Math.max(flash, end));
+  }
+
+  private story(): HudSnapshot['story'] {
+    const b = this.bomb;
+    if (!b) return null;
+    if (this.replay) {
+      const { star, why } = this.replay.clip;
+      const who = star === PLAYER_REF ? 'YOU' : (this.botById(star)?.name ?? 'BOT');
+      return { title: why ? 'BEST PLAY' : 'THE WINNING KILL', detail: `${who}${why ? ` · ${why}` : ''} — press anything to skip`, seconds: null, danger: false };
+    }
+    if (b.phase === 'siren') {
+      const p = this.body.pos;
+      const inside = this.alive && inDanger(p.x, p.y + 0.1, p.z);
+      if (this.isRoundMode()) {
+        // It falls in the break between rounds, when nobody can be hurt.
+        return { title: 'BOMB INCOMING', detail: 'The next round starts in what is left', seconds: Math.ceil(b.countdown / 2), danger: false };
+      }
+      const seconds = Math.ceil(b.countdown);
+      return inside
+        ? { title: 'GET OUT OF THE HOUSE', detail: 'Everyone inside dies', seconds, danger: true }
+        : { title: 'BOMB INCOMING', detail: 'Safe here. Stay out of the house.', seconds, danger: false };
+    }
+    if (!this.storyLine || this.time > this.storyLine.until) return null;
+    return { title: this.storyLine.title, detail: this.storyLine.detail, seconds: null, danger: b.warning > 0 };
+  }
+
   private resetBotAtSpawn(
     b: Bot,
-    s: { x: number; z: number; yaw: number },
+    s: SpawnPoint,
     spawnProtect: number,
   ): void {
+    this.vaporised.delete(b.id);
     b.pos.x = s.x;
     b.pos.z = s.z;
-    b.pos.y = 0;
+    b.pos.y = s.y ?? 0;
+    b.vel.y = 0;
     b.prevPos.x = s.x;
     b.prevPos.z = s.z;
-    b.prevPos.y = 0;
+    b.prevPos.y = b.pos.y;
     b.vel.x = 0;
     b.vel.z = 0;
     b.yaw = s.yaw;
@@ -2518,6 +3196,7 @@ export class GameEngine {
     b.stuckZ = s.z;
     b.stuckT = 0;
     b.stuckN = 0;
+    b.leaveAt = -1;
     b.blindedT = 0;
     b.hearingCooldown = 0;
     b.scopeSettleT = 0;
@@ -2603,6 +3282,14 @@ export class GameEngine {
   /* --------------------------------------------------------------- tick */
   private fixedStep(dt: number): void {
     this.time += dt;
+    if (this.replay) {
+      this.stepReplay(dt);
+      return;
+    }
+    const after = this.bomb?.phase === 'blast' || this.bomb?.phase === 'frozen' || this.bomb?.phase === 'finale';
+    this.body.floaty = this.silly === 'moon' && after;
+    if (this.silly === 'stopwatch' && this.alive && !this.stopwatchOut && !this.finaleWinner) this.drawStopwatch();
+    if (this.night) this.stepNight(dt);
 
     /* mouse look */
     if (this.alive) {
@@ -2645,6 +3332,8 @@ export class GameEngine {
     this.grenadePickupT = Math.max(0, this.grenadePickupT - dt);
     this.flashedConfirmT = Math.max(0, this.flashedConfirmT - dt);
     this.playerSpawnProtect = Math.max(0, this.playerSpawnProtect - dt);
+    if (ACTIVE_MAP.lively && this.playerSpawnProtect > 0 && Math.hypot(this.body.pos.x - this.spawnAt.x, this.body.pos.z - this.spawnAt.z) > PROTECT_RANGE) this.playerSpawnProtect = 0;
+    this.comboT = Math.max(0, this.comboT - dt);
     const punchDecay = Math.exp(-12 * dt);
     this.hurtPunchPitch *= punchDecay;
     this.hurtPunchRoll *= punchDecay;
@@ -2709,7 +3398,9 @@ export class GameEngine {
     }
 
     /* movement */
-    if (this.alive) {
+    if (this.alive && !this.finaleWinner && this.mansion?.reactive.ride(dt, this.jumpQueued)) {
+      this.jumpQueued = false;
+    } else if (this.alive && !this.finaleWinner) {
       let forward = (this.keys.has('KeyW') ? 1 : 0) - (this.keys.has('KeyS') ? 1 : 0);
       let strafe = (this.keys.has('KeyD') ? 1 : 0) - (this.keys.has('KeyA') ? 1 : 0);
       /* stepPlayer normalises the wish direction, so a half-tilted stick would
@@ -2740,14 +3431,42 @@ export class GameEngine {
       const mi = this.moveInputScratch;
       mi.wishX = wishX;
       mi.wishZ = wishZ;
-      mi.wishSpeed = spec.maxSpeed * analog * stunSlow;
+      const wading = this.body.grounded && isWet(this.body.pos.x, this.body.pos.y, this.body.pos.z);
+      mi.wishSpeed = spec.maxSpeed * analog * stunSlow * (wading ? WADE_SPEED : 1);
       mi.jump = this.jumpQueued;
       mi.crouch = crouch;
       mi.walk = walk;
       mi.scoped = this.scoped > 0;
       mi.maxSpeed = spec.maxSpeed;
+      const pos = this.body.pos;
+      mi.agile = ACTIVE_MAP.lively;
+      mi.surface = deepSurface(pos.x, pos.y, pos.z);
+      if (this.body.swimming) {
+        // Jump rises, crouch dives, and swimming forward follows your eyes.
+        const up = this.keys.has('Space') || this.jumpQueued ? 1 : 0;
+        const look = Math.abs(this.basePitch) > 0.35 ? forward * Math.sin(this.basePitch) * 1.3 : 0;
+        mi.swimY = up || crouch ? up - (crouch ? 1 : 0) : look;
+      } else {
+        mi.swimY = 0;
+      }
+      if (ACTIVE_MAP.lively && pos.y < 0.6 && pos.z > SEA_EDGE) this.body.vel.z -= (pos.z - SEA_EDGE) * 26 * dt;
+      const wasSliding = this.body.slideT > 0;
+      const wasClimbing = this.body.climb !== null;
+      const feetY = this.body.pos.y;
+      const wasGrounded = this.body.grounded;
       stepPlayer(this.body, mi, SOLIDS, dt);
+      const rise = this.body.pos.y - feetY;
+      if (wasGrounded && this.body.grounded && rise !== 0 && Math.abs(rise) <= STEP_HEIGHT + 0.01) {
+        this.stepLift = Math.max(-0.5, Math.min(0.5, this.stepLift - rise));
+        this.prevPos.y = this.body.pos.y;
+      }
       this.jumpQueued = false;
+      if (!wasSliding && this.body.slideT > 0) this.sound.slide();
+      if (!wasClimbing && this.body.climb) this.sound.climb();
+      if (this.body.slideT > 0 || this.handsBusy()) {
+        this.scoped = 0;
+        this.pendingRescope = 0;
+      }
 
       // Stride-synced player footsteps (silent while walking with Alt or crouching!)
       const spd = horizSpeed(this.body.vel);
@@ -2755,12 +3474,25 @@ export class GameEngine {
         this.playerStepDist += spd * dt;
         if (this.playerStepDist >= 1.95) {
           this.playerStepDist = 0;
-          this.sound.footstep(0.75);
+          const ground = this.stepLoudness();
+          if (wading) this.sound.splash(0.8);
+          else this.sound.footstep(0.75 * ground);
           // Running footsteps alert nearby enemies within ~45% of gunfire hearing radius
-          this.bots.alertBots(this.body.pos.x, this.body.pos.z, this.world, 'CT', 0.45);
+          if (!this.mansion?.reactive.noisyAt(this.body.pos.x, this.body.pos.z)) {
+            this.bots.alertBots(this.body.pos.x, this.body.pos.z, this.world, 'CT', wading ? 0.7 : 0.45 * ground, this.body.pos.y);
+          }
         }
       } else if (!this.body.grounded || spd < 0.4) {
         this.playerStepDist = Math.min(this.playerStepDist, 1.1);
+      }
+
+      // Long drops hurt: free up to 4.8 m, about 12 health per extra m/s.
+      const over = this.body.landedSpeed - SAFE_LANDING_SPEED;
+      if (over > 0) {
+        this.damagePlayer(
+          over * 12, false, false, this.weaponId, 'YOU', 'CT', PLAYER_REF,
+          this.body.pos.x, this.body.pos.z, 'FALL', 1,
+        );
       }
 
       // Landing thud + viewmodel dip
@@ -2768,8 +3500,9 @@ export class GameEngine {
         const landAmt = Math.min(1, this.body.landedSpeed / 7.5);
         this.sound.land(landAmt);
         this.viewmodel.addLandingDip(this.body.landedSpeed);
+        if (this.body.landedSpeed > 3) this.mansion?.reactive.onLand();
         if (this.body.landedSpeed > 3.6 && !crouch) {
-          this.bots.alertBots(this.body.pos.x, this.body.pos.z, this.world, 'CT', 0.5);
+          this.bots.alertBots(this.body.pos.x, this.body.pos.z, this.world, 'CT', 0.5, this.body.pos.y);
         }
       }
     } else {
@@ -2777,12 +3510,13 @@ export class GameEngine {
     }
 
     /* full-auto only — semi-auto (Deagle / AWP) requires a fresh click */
-    if (this.fireHeld && this.alive && !this.activeGrenade && spec.auto) this.tryFire();
+    if (this.fireHeld && this.alive && !this.activeGrenade && !this.stopwatchOut && spec.auto) this.tryFire();
 
     /* respawning grenade floor pads (5.0 s cooldown per pad, cap 2 per type) */
     if (this.alive) {
       const picked = this.grenades.tryCollectFloorPickup(
         this.body.pos.x,
+        this.body.pos.y,
         this.body.pos.z,
         this.canTakeGrenade,
       );
@@ -2853,6 +3587,8 @@ export class GameEngine {
     w.playerYaw = this.baseYaw;
     w.mode = this.settings.mode;
     w.time = this.time;
+    w.bombIn = this.bomb?.phase === 'siren' ? this.bomb.countdown : -1;
+    w.hotspot = this.mansion?.hotspot() ?? null;
     if (this.combatLive) {
       this.bots.update(dt, w);
     } else {
@@ -2864,12 +3600,27 @@ export class GameEngine {
     }
 
     this.updateMatch(dt);
+    if (this.mansion && this.bomb && !this.finaleWinner) {
+      if (this.mansion.update(dt, this.bomb, this.story() !== null)) this.drawStopwatch();
+      this.world.avoid = this.mansion.stopwatch.hangingSpots();
+      this.grenades.windOn = this.bomb.phase === 'party' || this.bomb.phase === 'siren';
+      if (this.stopwatchOut && !this.mansion.stopwatch.heldByPlayer && this.mansion.stopwatch.hanging === 0) this.switchWeapon(this.weaponId);
+      if (this.alive && this.bots.bots.some((b) => b.alive && b.targetIsPlayer && b.targetVisible)) this.mansion.met();
+    }
+    if (!this.alive && this.isRoundMode() && this.combatLive && !this.bots.bots.some((b) => b.alive && b.id === this.watchId)) this.watchNext();
+
+    this.quake *= Math.exp(-1.7 * dt);
+
+    if (this.bomb) {
+      this.playMusic();
+      this.recordFrame(dt);
+    }
 
     /* ambience crackle */
     this.crackleT -= dt;
     if (this.crackleT <= 0) {
       this.crackleT = 1.6 + Math.random() * 3.4;
-      this.sound.crackle();
+      if (TORCHES.length > 0) this.sound.crackle();
     }
 
     /* expire kill feed */
@@ -2881,6 +3632,88 @@ export class GameEngine {
     }
   }
 
+  /** Grass is quiet, gravel is not, and broken glass gives you away. */
+  private stepLoudness(): number {
+    const { x, y, z } = this.body.pos;
+    if (this.mansion?.reactive.onGlassUnderfoot(x, z)) {
+      this.sound.glassBreak(6, 0);
+      return 1.5;
+    }
+    if (!ACTIVE_MAP.outdoor || Math.abs(y - ACTIVE_MAP.levels[1].floor) > 0.1) return 1;
+    const g = groundKind(x, z);
+    return g === 'lawn' ? 0.7 : g === 'wild' ? 1.2 : 1;
+  }
+
+  /** A small arrow over each teammate, so sides never depend on colour. Walls hide it. */
+  private markTeam(): void {
+    const on = this.settings.mode !== 'FFA' && !this.replay;
+    for (const b of this.bots.bots) {
+      if (b.team !== 'CT') continue;
+      let s = this.teamMarks.get(b.id);
+      if (!s) {
+        if (!on) continue;
+        s = new THREE.Sprite((this.teamMarkMat ??= teamMarkMaterial()));
+        s.scale.setScalar(0.024);
+        this.scene.add(s);
+        this.teamMarks.set(b.id, s);
+      }
+      s.visible = on && b.alive;
+      s.position.set(b.pos.x, b.viewY + b.height + 0.34, b.pos.z);
+    }
+  }
+
+  /** Over the shoulder of the teammate being watched. */
+  private watchCamera(): void {
+    const b = this.alive || !this.isRoundMode() ? undefined : this.botById(this.watchId);
+    if (!b?.alive || this.deathCamT < 1) return;
+    const eye = b.viewY + b.eye + 0.35;
+    const bx = Math.sin(b.yaw);
+    const bz = Math.cos(b.yaw);
+    const hit = raycastSolids(b.pos.x, eye, b.pos.z, bx, 0.12, bz, 2.8, SOLIDS, this.scratchNormal);
+    const back = Math.max(0.3, (hit.surface === 'none' ? 2.8 : hit.t) - 0.25);
+    this.camera.position.set(b.pos.x + bx * back + bz * 0.35, eye + back * 0.12, b.pos.z + bz * back - bx * 0.35);
+    this.camera.rotation.set(b.pitch * 0.5 - 0.06, b.yaw, 0);
+  }
+
+  /** Where the one marker sits on screen this frame, or null. */
+  getMarker(): MarkerState | null {
+    const t = this.finaleWinner || this.paused || this.story()?.seconds != null ? null : this.mansion?.target();
+    if (!t) return null;
+    const p = this.body.pos;
+    const metres = Math.hypot(t.x - p.x, t.z - p.z, t.y - p.y);
+    if (metres < 6) return null;
+    const m = this.marker;
+    const v = this.markerPos.set(t.x, t.y + 1.7, t.z).project(this.camera);
+    const behind = v.z > 1;
+    m.metres = Math.round(metres);
+    m.label = t.name;
+    const x = behind ? -v.x : v.x;
+    const y = behind ? -v.y : v.y;
+    if (!behind && Math.abs(x) < 0.92 && Math.abs(y) < 0.78) {
+      m.x = (x + 1) / 2;
+      m.y = (1 - y) / 2;
+      m.edge = null;
+    } else {
+      const k = Math.min(0.92 / Math.max(1e-3, Math.abs(x)), 0.7 / Math.max(1e-3, Math.abs(y)));
+      m.x = (x * k + 1) / 2;
+      m.y = (1 - y * k) / 2;
+      m.edge = Math.atan2(-y, x);
+    }
+    return m;
+  }
+
+  private deathInfo(): DeathCard | null {
+    if (this.alive || !this.deathCard) return null;
+    const killer = this.botById(this.deathCard.by);
+    return {
+      killer: this.deathCard.killer,
+      weapon: this.deathCard.weapon,
+      health: killer ? Math.max(0, Math.round(killer.health)) : null,
+      ready: !this.isRoundMode() && this.respawnIn <= RESPAWN_TIME - PICK_AFTER,
+      nextWeapon: this.nextWeapon ?? this.weaponId,
+    };
+  }
+
   /* ------------------------------------------------------------- render */
   private render(dt: number): void {
     const a = this.alpha;
@@ -2888,7 +3721,8 @@ export class GameEngine {
     /* camera */
     const eye = this.prevEye + (this.body.eye - this.prevEye) * a;
     const px = this.prevPos.x + (this.body.pos.x - this.prevPos.x) * a;
-    const py = this.prevPos.y + (this.body.pos.y - this.prevPos.y) * a;
+    this.stepLift *= Math.exp(-13 * dt);
+    const py = this.prevPos.y + (this.body.pos.y - this.prevPos.y) * a + this.stepLift;
     const pz = this.prevPos.z + (this.body.pos.z - this.prevPos.z) * a;
     if (this.alive) {
       this.deathCamT = 0;
@@ -2909,7 +3743,17 @@ export class GameEngine {
     this.camera.rotation.z =
       deathEase * 0.42 + (this.alive ? this.hurtPunchRoll + this.flashSwayRoll : 0);
 
-    const targetFov = this.effectiveFov();
+    if (this.quake > 0.004) {
+      const t = this.time * 31;
+      this.camera.rotation.x += Math.sin(t) * 0.013 * this.quake;
+      this.camera.rotation.y += Math.sin(t * 1.27 + 1) * 0.01 * this.quake;
+      this.camera.rotation.z += Math.sin(t * 0.83 + 2) * 0.016 * this.quake;
+    }
+    if (this.replay) this.replayCamera(dt);
+    else if (this.finaleWinner) this.finaleCamera();
+    else this.watchCamera();
+
+    const targetFov = this.finaleWinner ? 62 : this.effectiveFov();
     this.currentFov += (targetFov - this.currentFov) * (1 - Math.exp(-22 * dt));
     if (Math.abs(this.currentFov - this.camera.fov) > 0.01) {
       this.camera.fov = this.currentFov;
@@ -2980,7 +3824,9 @@ export class GameEngine {
     vm.swayY = 0;
     vm.scoped = this.scoped > 0;
     vm.reloading = this.reloadTimer > 0;
-    vm.wallDist = wallDist;
+    // Hands on a ledge, the rope or swimming under water: the gun goes down.
+    vm.wallDist = this.handsBusy() ? Math.min(wallDist, 0.06) : wallDist;
+    if (this.stopwatchOut) this.viewmodel.spinClock(this.time * 0.9);
     /* Sync live arena wall-brazier firelight onto 1st-person sleeves, gloves & weapon metal! */
     const bl = this.brazierLightScratch;
     this.staticScene.sampleNearestBrazierLight(px, py + eye, pz, bl);
@@ -2999,12 +3845,20 @@ export class GameEngine {
 
     /* bot models — interpolated with `alpha` + frustum-culled IK skip (zero allocation) */
     const bp = this.botPoseScratch;
-    for (let i = 0; i < this.bots.bots.length; i++) {
+    if (this.replay) this.drawReplay(dt);
+    for (let i = 0; !this.replay && i < this.bots.bots.length; i++) {
       const b = this.bots.bots[i];
       const model = this.botModels.get(b.id);
       if (!model) continue;
+      if (this.vaporised.has(b.id)) {
+        model.group.visible = false;
+        continue;
+      }
       const bx = b.alive ? b.prevPos.x + (b.pos.x - b.prevPos.x) * a : b.pos.x;
       const bz = b.alive ? b.prevPos.z + (b.pos.z - b.prevPos.z) * a : b.pos.z;
+      // Glide the body over stair treads; anything bigger than a step is real motion.
+      const lag = b.pos.y - b.viewY;
+      b.viewY = Math.abs(lag) > 0.9 ? b.pos.y : b.viewY + lag * (1 - Math.exp(-16 * dt));
       let dyaw = b.yaw - b.prevYaw;
       if (dyaw > Math.PI) dyaw -= Math.PI * 2;
       if (dyaw < -Math.PI) dyaw += Math.PI * 2;
@@ -3015,13 +3869,13 @@ export class GameEngine {
 
       let skipDetail = false;
       if (b.alive) {
-        this.botSphere.center.set(bx, 0.95, bz);
+        this.botSphere.center.set(bx, b.viewY + 0.95, bz);
         this.botSphere.radius = 1.55;
         skipDetail = !this.frustum.intersectsSphere(this.botSphere);
       } else {
         const hasRag = model.getCorpseCenter(this.corpsePosScratch);
         const cx = hasRag ? this.corpsePosScratch.x : bx;
-        const cy = hasRag ? Math.max(0.45, this.corpsePosScratch.y) : 0.45;
+        const cy = hasRag ? Math.max(0.45, this.corpsePosScratch.y) : b.pos.y + 0.45;
         const cz = hasRag ? this.corpsePosScratch.z : bz;
         this.botSphere.center.set(cx, cy, cz);
         this.botSphere.radius = 2.25;
@@ -3030,6 +3884,7 @@ export class GameEngine {
       const camDist = Math.hypot(bx - px, bz - pz);
 
       bp.x = bx;
+      bp.y = b.viewY;
       bp.z = bz;
       bp.yaw = byaw + b.recoilYaw;
       bp.pitch = b.pitch + b.recoilPitch;
@@ -3065,7 +3920,24 @@ export class GameEngine {
       model.apply(bp);
     }
 
-    this.staticScene.update(this.time, dt, this.frustum, px, pz, this.camFwd.x, this.camFwd.z);
+    if (this.bomb) this.staticScene.staged?.update(this.bomb, dt);
+    this.mansion?.draw(dt);
+    if (this.night) {
+      this.staticScene.night?.((this.mansion?.reactive.rocketsT ?? 0) > 0, this.time, dt);
+    }
+    if (ACTIVE_MAP.lastStage > 0) {
+      this.markTeam();
+      // Enemies get a thin ice-blue edge. Their models arrive late, so look again now and then.
+      if ((this.rimIn -= dt) <= 0) {
+        this.rimIn = 1;
+        for (const b of this.bots.bots) {
+          const m = this.botModels.get(b.id);
+          if (m && (this.settings.mode === 'FFA' || b.team !== 'CT')) edgeLight(m.group, true);
+        }
+        if (this.night && this.stand) edgeLight(this.stand.group, true);
+      }
+    }
+    this.staticScene.update(this.time, dt, this.frustum, this.camera.position.x, this.camera.position.z, this.camFwd.x, this.camFwd.z);
     this.grenades.cullPickups(this.frustum, px, pz, Math.min(20, this.perfProfile.brazierMaxDist));
     this.grenades.syncVisuals();
     this.effects.update(dt);
@@ -3077,7 +3949,7 @@ export class GameEngine {
     // Keep the 3D viewmodel visible during non-AWP ADS; only hide for AWP sniper scope mask.
     let vmCalls = 0;
     let vmTris = 0;
-    if (!(this.activeGrenade === null && this.weaponId === 5 && this.scoped > 0) && this.alive) {
+    if (!(this.activeGrenade === null && this.weaponId === 5 && this.scoped > 0) && this.alive && !this.finaleWinner) {
       this.renderer.clearDepth();
       this.renderer.render(this.viewmodel.scene, this.viewmodel.camera);
       vmCalls = this.renderer.info.render.calls;
@@ -3102,6 +3974,187 @@ export class GameEngine {
 
     /* Update 60 fps full-screen stun + inside-smoke overlay without React re-renders */
     this.updateScreenFx(dt, px, py + eye, pz);
+  }
+
+  /* ------------------------------------------------------------ best play */
+
+  private recordFrame(dt: number): void {
+    const b = this.bomb;
+    if (!b) return;
+    const p = this.body.pos;
+    const speed = Math.hypot(this.body.vel.x, this.body.vel.z);
+    this.playerPhase += dt * (speed > 0.15 ? speed / (0.3 + 0.21 * speed) : 1.2) * Math.PI;
+    const dares = this.mansion?.dares.done.length ?? 0;
+    if (dares > this.daresSeen) this.plays.bonus(this.time, PLAYER_REF, 3, 'DARE DONE');
+    this.daresSeen = dares;
+    // A second into the finale still counts: that is where the winning kill lands.
+    if ((this.finaleWinner && b.finaleT > 1.2) || !this.plays.due(this.time)) return;
+    const actors: ActorFrame[] = [{
+      id: PLAYER_REF, x: p.x, y: p.y, z: p.z, yaw: this.baseYaw, pitch: this.basePitch,
+      crouch: Math.max(0, Math.min(1, (1.62 - this.body.eye) / 0.5)), move: Math.min(1, speed / 3.2), phase: this.playerPhase,
+      velX: this.body.vel.x, velZ: this.body.vel.z, aiming: this.scoped > 0, weapon: this.weaponId, alive: this.alive, ...this.playerFell,
+    }];
+    for (const o of this.bots.bots) {
+      actors.push({
+        id: o.id, x: o.pos.x, y: o.viewY, z: o.pos.z, yaw: o.yaw, pitch: o.pitch, crouch: o.crouch, move: o.moveAmt, phase: o.phase,
+        velX: o.vel.x, velZ: o.vel.z, aiming: o.hasTarget, weapon: o.weapon, alive: o.alive,
+        fromX: o.deathFromX ?? o.pos.x, fromZ: o.deathFromZ ?? o.pos.z, head: !!o.headshotDeath,
+      });
+    }
+    // The finale's own fire would white the clip out, so it keeps the sky it had.
+    const keep = this.finaleWinner ? this.lastFrame : null;
+    const { phase, countdown, sinceFlash, blastTime, progress, slip, warning, slipT, finaleT } = b;
+    this.lastFrame = {
+      t: this.time,
+      stage: keep?.stage ?? ACTIVE_MAP.stage,
+      bomb: keep?.bomb ?? { phase, countdown, sinceFlash, blastTime, progress, slip, warning, slipT, finaleT },
+      actors,
+    };
+    this.plays.push(this.lastFrame);
+  }
+
+  private recordKill(by: number, victim: { x: number; y: number; z: number }, fromX: number, fromZ: number, label: string, weapon: WeaponId): void {
+    if (!this.bomb) return;
+    const mine = by === PLAYER_REF;
+    let extra = 0;
+    let why = '';
+    const special = (points: number, name: string): void => {
+      extra += points;
+      why ||= name;
+    };
+    if (label === 'STOPWATCH') {
+      special(3, 'STOPWATCH TRAP');
+      // The bolt that was waiting there.
+      this.plays.shot({ t: this.time, ox: fromX, oy: victim.y + 1.2, oz: fromZ, ex: victim.x, ey: victim.y + 1.2, ez: victim.z, color: 0x7fe8ff, weapon, by });
+    }
+    if (mine && !this.body.grounded && !this.body.swimming) special(2, 'DIVE KILL');
+    if (!label && Math.hypot(victim.x - fromX, victim.z - fromZ) > 18) special(2, 'LONG SHOT');
+    if (mine && !label && this.shotPath.passes.length) special(1, 'THROUGH THE WALL');
+    this.plays.kill(this.time, by, extra, why);
+  }
+
+  private startReplay(): boolean {
+    const clip = this.plays.finish();
+    if (!clip || !this.bomb) return false;
+    this.plays.reset();
+    this.replay = new Replayer(clip);
+    this.replayStage = ACTIVE_MAP.stage;
+    this.bomb.rewinding = false;
+    this.botModels.forEach((m) => m.reset());
+    this.stand = new BotModel('CT', this.weaponId);
+    this.scene.add(this.stand.group);
+    this.replayYaw = clip.frames[0].actors.find((a) => a.id === clip.star)?.yaw ?? 0;
+    this.quake = 0;
+    window.addEventListener('keydown', this.skipReplay);
+    window.addEventListener('pointerdown', this.skipReplay);
+    this.video.start(this.canvas);
+    return true;
+  }
+
+  private skipReplay = (e: Event): void => {
+    // Not the key or click that was already going when the replay began.
+    if (!this.replay || this.paused || (e as KeyboardEvent).repeat || this.replay.t - this.replay.clip.frames[0].t < 0.5) return;
+    this.endReplay();
+  };
+
+  private stepReplay(dt: number): void {
+    const r = this.replay;
+    const b = this.bomb;
+    if (!r || !b) return;
+    for (const s of r.step(dt)) {
+      this.effects.spawnTracer(s.ox, s.oy, s.oz, s.ex, s.ey, s.ez, s.color);
+      const c = this.camera.position;
+      this.sound.shotAt(s.weapon, false, Math.hypot(s.ox - c.x, s.oz - c.z), 0);
+    }
+    Object.assign(b, r.frame.bomb);
+    if (r.frame.stage !== ACTIVE_MAP.stage) {
+      setMapStage(r.frame.stage);
+      this.staticScene.staged?.setStage(r.frame.stage);
+    }
+    if (r.done) this.endReplay();
+  }
+
+  private drawReplay(dt: number): void {
+    const r = this.replay;
+    if (!r) return;
+    const bp = this.botPoseScratch;
+    this.stand!.group.visible = false;
+    this.botModels.forEach((m) => (m.group.visible = false));
+    for (const a of r.pose()) {
+      const model = a.id === PLAYER_REF ? this.stand : this.botModels.get(a.id);
+      if (!model) continue;
+      Object.assign(bp, {
+        x: a.x, y: a.y, z: a.z, yaw: a.yaw, pitch: a.pitch, crouch: a.crouch, move: a.move, phase: a.phase,
+        speed: Math.hypot(a.velX, a.velZ), velX: a.velX, velZ: a.velZ, aiming: a.aiming, weapon: a.weapon,
+        reloading: false, reloadProgress: 0, hitFlinch: 0, blinded: 0,
+        dead: !a.alive, deathT: a.deadFor, deathFromX: a.fromX, deathFromZ: a.fromZ, deathHeadshot: a.head,
+        deathZone: a.head ? 'head' : 'chest', deathImpulse: 2, deathLift: 0.4, deathHitOffset: 0,
+        deathKickX: 0, deathKickY: 0, deathKickZ: 0, firing: a.firing, dt: dt * r.rate, skipDetail: false,
+        camDist: 3, farDetailDist: this.perfProfile.botDetailDist,
+      } satisfies BotPose);
+      model.apply(bp);
+    }
+  }
+
+  /** Over the star's right shoulder, pulled in short of walls. */
+  private replayCamera(dt: number): void {
+    const a = this.replay?.pose().find((p) => p.id === this.replay!.clip.star);
+    if (!a) return;
+    // A fallen star keeps the view they had.
+    if (a.alive) this.replayYaw += Math.atan2(Math.sin(a.yaw - this.replayYaw), Math.cos(a.yaw - this.replayYaw)) * (1 - Math.exp(-9 * dt));
+    const fx = -Math.sin(this.replayYaw), fz = -Math.cos(this.replayYaw);
+    const hx = a.x, hy = a.y + 1.55, hz = a.z;
+    let dx = -fx * 2.6 - fz * 0.6, dy = 0.55, dz = -fz * 2.6 + fx * 0.6;
+    const far = Math.hypot(dx, dy, dz);
+    dx /= far; dy /= far; dz /= far;
+    let reach = far;
+    for (const s of SOLIDS) {
+      const t = rayAABB(hx, hy, hz, dx, dy, dz, s);
+      if (t > 0 && t < reach + 0.2) reach = Math.max(0.3, t - 0.2);
+    }
+    this.camera.position.set(hx + dx * reach, hy + dy * reach, hz + dz * reach);
+    this.camera.lookAt(hx + fx * 7, hy + Math.tan(Math.max(-0.7, Math.min(0.7, a.pitch))) * 7, hz + fz * 7);
+    this.camera.updateMatrixWorld();
+  }
+
+  private clearReplay(): void {
+    window.removeEventListener('keydown', this.skipReplay);
+    window.removeEventListener('pointerdown', this.skipReplay);
+    if (!this.replay) return;
+    this.replay = null;
+    this.video.stop();
+    if (this.stand) {
+      this.scene.remove(this.stand.group);
+      this.stand.dispose();
+      this.stand = null;
+    }
+    this.botModels.forEach((m) => m.reset());
+    setMapStage(this.replayStage);
+    this.staticScene.staged?.setStage(this.replayStage);
+  }
+
+  /** The replay is over, or was skipped: on to the result screen. */
+  private endReplay(): void {
+    this.clearReplay();
+    if (this.bomb) this.bomb.phase = 'over';
+    this.endMatch(this.finaleWinner);
+  }
+
+  get hasClip(): boolean {
+    return this.video.ready;
+  }
+
+  saveClip(): void {
+    void this.video.save();
+  }
+
+  /** From high on the winner's side of the grounds, drifting back as the fire comes. */
+  private finaleCamera(): void {
+    const t = this.bomb?.finaleT ?? 0;
+    const side = this.finaleWinner === 'TERRORISTS' ? 1 : -1;
+    this.camera.position.set(side * (17 + t * 0.7), 10.5 + t * 0.5, 21 + t * 1.1);
+    this.camera.lookAt(BLAST.x, 11, BLAST.z);
+    this.camera.updateMatrixWorld();
   }
 
   private captureFlashSnapshot(): void {
@@ -3175,6 +4228,8 @@ export class GameEngine {
       fx.smokeVeil = 0;
     }
 
+    fx.bombVeil = this.bombVeil();
+    fx.bombVeilDim = this.settings.reducedFx;
     this.emitScreenFx();
   }
 
@@ -3206,6 +4261,7 @@ export class GameEngine {
     if (dt <= 0) return;
 
     if (this.paused) {
+      this.prepareMap(8);
       if (this.pausedWarmFrames > 0) {
         this.pausedWarmFrames--;
         this.pausedRenderDirty = false;
@@ -3245,7 +4301,15 @@ export class GameEngine {
     this.alpha = this.accumulator / FIXED_DT;
 
     this.render(dt);
+    this.prepareMap(1.5);
   };
+
+  /** Build the map's later stages in spare moments, long before the bomb needs them. */
+  private prepareMap(budgetMs: number): void {
+    if (this.stagesReady || !this.bomb) return;
+    if (this.staticScene.staged?.prepare()) return;
+    this.stagesReady = prepareStages(budgetMs);
+  }
 
   /* --------------------------------------------------------------- api */
   /** Boots the render loop. Simulation stays paused until resume() (user gesture). */
@@ -3340,12 +4404,14 @@ export class GameEngine {
     this.spottedUntil.clear();
     this.clearTouchState();
     this.resetWeapons();
+    this.resetBomb();
     this.effects.reset();
     this.grenades.reset();
     this.staticScene.reset();
     this.spawnPlayer(true);
     this.buildBots();
     this.viewmodel.setWeapon(this.weaponId, this.silenced);
+    this.applySilly();
   }
 
   restart(): void {
@@ -3518,6 +4584,10 @@ export class GameEngine {
 
   touchFireDown(): void {
     if (this.paused || !this.alive) return;
+    if (this.stopwatchOut) {
+      this.fireBolt();
+      return;
+    }
     if (this.activeGrenade) {
       this.startGrenadePrime('over');
       return;
@@ -3552,6 +4622,10 @@ export class GameEngine {
   /** `zoomMode: 'hold'` keeps the scope only while the button is down. */
   touchZoomDown(): void {
     if (this.paused || !this.alive) return;
+    if (this.stopwatchOut) {
+      this.releaseBolts();
+      return;
+    }
     if (this.activeGrenade) {
       this.startGrenadePrime('under');
       return;
@@ -3660,9 +4734,12 @@ export class GameEngine {
   /* ---------------------------------------------------------- hud data */
   getSnapshot(includeScoreboard = false): HudSnapshot {
     const spec = WEAPONS[this.weaponId];
+    const mansion = this.mansion?.hud(this.stopwatchOut) ?? null;
+    const sw = mansion?.stopwatch?.out ? mansion.stopwatch : null;
     const radar: RadarBlip[] = [];
     radar.push({
       x: this.body.pos.x,
+      y: this.body.pos.y,
       z: this.body.pos.z,
       yaw: this.baseYaw,
       team: 'CT',
@@ -3693,6 +4770,7 @@ export class GameEngine {
       if (!seen) continue;
       radar.push({
         x: b.pos.x,
+        y: b.pos.y,
         z: b.pos.z,
         yaw: b.yaw,
         team: b.team,
@@ -3750,9 +4828,9 @@ export class GameEngine {
       armor: Math.round(this.armor),
       alive: this.alive,
       weapon: this.weaponId,
-      weaponName: spec.name,
-      mag: this.mag,
-      reserve: this.reserve,
+      weaponName: sw ? 'STOPWATCH' : spec.name,
+      mag: sw ? sw.bolts : this.mag,
+      reserve: sw ? sw.hanging : this.reserve,
       silenced: this.silenced && spec.canSilence,
       reloading: this.reloadTimer > 0,
       reloadProgress: this.reloadTimer > 0 ? 1 - this.reloadTimer / this.reloadTotal : 0,
@@ -3775,6 +4853,8 @@ export class GameEngine {
       roundState: this.roundState,
       roundOverIn: this.roundState === 'ROUND_OVER' ? Math.max(0, this.roundOverT) : 0,
       roundBanner: this.roundBanner,
+      story: this.story(),
+      cinematic: this.finaleWinner !== '' && !this.matchOver,
       matchOver: this.matchOver,
       winner: this.winner,
       killfeed: this.killfeed.slice(-5),
@@ -3797,6 +4877,11 @@ export class GameEngine {
       flashedCount: this.flashedCount,
       flashedConfirmT: this.flashedConfirmT,
       muzzleBlocked: this.muzzleJammed(),
+      place: placeName(this.body.pos.x, this.body.pos.y, this.body.pos.z),
+      death: this.deathInfo(),
+      watching: this.alive || !this.isRoundMode() ? null : (this.botById(this.watchId)?.name ?? null),
+      killCombo: this.combo,
+      mansion,
       perf: this.settings.showPerf ? { ...this.perfSnap } : null,
     };
   }
@@ -3816,6 +4901,8 @@ export class GameEngine {
     this.disposed = true;
     this.running = false;
     cancelAnimationFrame(this.raf);
+    this.clearReplay();
+    this.video.clear();
     window.removeEventListener('resize', this.resize);
     window.removeEventListener('orientationchange', this.onOrientation);
     this.ro?.disconnect();
@@ -3837,6 +4924,7 @@ export class GameEngine {
     disposeBotMaterials();
     this.effects.dispose();
     this.grenades.dispose();
+    this.mansion?.dispose();
     disposeGrenadeTemplates();
     this.screenFxListeners.clear();
     this.staticScene.dispose();

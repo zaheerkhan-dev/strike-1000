@@ -33,8 +33,12 @@ const FP_BASE_SKIN_PARTS = new Set(['Body_Forearms', 'Body_Hands']);
 const SHOULDER_ANCHOR = new THREE.Vector3(0, -0.27, 0.06);
 /** Share of the weapon's own bob, sway and draw motion the shoulders follow. */
 const SHOULDER_FOLLOW = 0.7;
-const POLE_L = new THREE.Vector3(-0.7, -1, 0.1);
+const POLE_L = new THREE.Vector3(-0.32, -1, 0.16);
 const POLE_R = new THREE.Vector3(0.75, -1, 0.2);
+const WEAPON_MAX_WRIST_BEND = 0.42;
+const WEAPON_WRIST_BIAS = 0.85;
+const GRENADE_MAX_WRIST_BEND = 0.26;
+const GRENADE_WRIST_BIAS = 1.6;
 /** Where the support hand goes for a fresh magazine, camera space: below the frame. */
 const POUCH = new THREE.Vector3(-0.13, -0.62, -0.16);
 const TRIGGER_PULSE_SEC = 0.11;
@@ -57,9 +61,7 @@ function buildArmOnlyGeometry(
     geo.setAttribute(k, attr);
   }
   geo.morphTargetsRelative = src.morphTargetsRelative;
-  for (const [k, list] of Object.entries(src.morphAttributes)) {
-    geo.morphAttributes[k] = list;
-  }
+  Object.assign(geo.morphAttributes, src.morphAttributes);
 
   const si = src.getAttribute('skinIndex') as THREE.BufferAttribute | undefined;
   const sw = src.getAttribute('skinWeight') as THREE.BufferAttribute | undefined;
@@ -113,8 +115,8 @@ const vFit = new THREE.Vector3();
 const vShift = new THREE.Vector3();
 
 /** Grenades are held out to the sides: both forearms come in from the lower corners. */
-const GRENADE_POLE_L = new THREE.Vector3(-0.24, -1, 0.12);
-const GRENADE_POLE_R = new THREE.Vector3(0.24, -1, 0.12);
+const GRENADE_POLE_L = new THREE.Vector3(-0.75, -0.75, 0.12);
+const GRENADE_POLE_R = new THREE.Vector3(0.9, -0.55, 0.12);
 
 /** Move a detachable part by `offset` (parent space) from its rest position. */
 function seatPart(part: THREE.Object3D, rest: THREE.Vector3, offset: THREE.Matrix4): void {
@@ -360,7 +362,7 @@ export class FirstPersonArmsRig {
     mObject.makeScale(VM_SCALE, VM_SCALE, VM_SCALE).premultiply(group.matrix).premultiply(mRootInv);
 
     const right = resolveGrip(weaponId, 'right', this.gloved);
-    this.handR.solve(mTarget.multiplyMatrices(mObject, right.hand), POLE_R, 'extend');
+    this.handR.solve(mTarget.multiplyMatrices(mObject, right.hand), POLE_R, 'extend', WEAPON_MAX_WRIST_BEND, WEAPON_WRIST_BIAS);
     this.handR.poseFingers(right.fingers);
     if (this.triggerT > 0) {
       this.triggerT = Math.max(0, this.triggerT - dt);
@@ -369,7 +371,7 @@ export class FirstPersonArmsRig {
 
     const fore = resolveGrip(weaponId, 'support', this.gloved);
     if (reloadU < 0) {
-      this.handL.solve(mTarget.multiplyMatrices(mObject, fore.hand), POLE_L, 'extend');
+      this.handL.solve(mTarget.multiplyMatrices(mObject, fore.hand), POLE_L, 'extend', WEAPON_MAX_WRIST_BEND, WEAPON_WRIST_BIAS);
       this.handL.poseFingers(fore.fingers);
       this.seatMagazine(rig);
       return;
@@ -378,7 +380,7 @@ export class FirstPersonArmsRig {
     const mag = resolveGrip(weaponId, 'mag', this.gloved);
     vPouch.copy(POUCH).applyMatrix4(mRootInv).applyMatrix4(mObjectInv.copy(mObject).invert());
     sampleReload(weaponId, reloadU, fore, mag, vPouch, this.reload);
-    this.handL.solve(mTarget.multiplyMatrices(mObject, this.reload.hand), POLE_L, 'extend');
+    this.handL.solve(mTarget.multiplyMatrices(mObject, this.reload.hand), POLE_L, 'extend', WEAPON_MAX_WRIST_BEND, WEAPON_WRIST_BIAS);
     this.handL.poseFingers(fore.fingers, mag.fingers, this.reload.hold);
     this.carryMagazine(rig);
   }
@@ -428,17 +430,18 @@ export class FirstPersonArmsRig {
     root.visible = s.visible;
 
     const right = resolveGrip(kind, 'right', this.gloved);
-    this.handR.solve(mTarget.multiplyMatrices(mRootInv, s.rightHand), GRENADE_POLE_R, 'extend');
+    this.handR.solve(mTarget.multiplyMatrices(mRootInv, s.rightHand), GRENADE_POLE_R, 'extend', GRENADE_MAX_WRIST_BEND, GRENADE_WRIST_BIAS);
     this.handR.poseFingers(right.fingers, RELEASE.fingers, s.open);
 
     const hook = resolveGrip(kind, 'pin', this.gloved);
     const pinch = resolveGrip(kind, 'pull', this.gloved);
-    this.handL.solve(mTarget.multiplyMatrices(mRootInv, s.leftHand), GRENADE_POLE_L, 'extend');
+    this.handL.solve(mTarget.multiplyMatrices(mRootInv, s.leftHand), GRENADE_POLE_L, 'extend', GRENADE_MAX_WRIST_BEND, GRENADE_WRIST_BIAS);
     if (s.guide > 0) this.handL.poseFingers(pinch.fingers, GUIDE.fingers, s.guide);
     else this.handL.poseFingers(hook.fingers, pinch.fingers, s.pinch);
 
     pullPinRing.visible = s.ringVisible;
     seatPart(pullPinRing, parts.pinRestPos, s.ring);
+    if (parts.pullRingLoop) parts.pullRingLoop.quaternion.copy(s.ringLoop);
     seatPart(safetySpoon, parts.spoonRestPos, s.spoon);
   }
 

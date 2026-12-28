@@ -1,84 +1,102 @@
 /**
  * BP-02 minimap — rendered straight from the same solids array the physics
  * engine collides against, so the radar is always the true floorplan.
- * View box, floor grid and blip sizes all derive from `MAP_META`.
+ * View box, floor grid and blip sizes all derive from the map's own bounds.
+ * On maps with several storeys it shows the one the player is standing on, and
+ * marks everyone else as above or below.
  */
-import { memo } from 'react';
-import { MAP_META, SOLIDS } from '../game/map/map-1000';
-import type { RadarBlip } from '../game/types';
+import { memo, type ReactElement } from 'react';
+import { ACTIVE_MAP, getMapDef } from '../game/map/active-map';
+import type { MapDef } from '../game/map/map-def';
+import type { AABB, MapId, RadarBlip } from '../game/types';
 
-const STONE = SOLIDS.filter((s) => s.kind === 'stone');
-const BRICK = SOLIDS.filter((s) => s.kind === 'brick');
-const B = MAP_META.bounds;
-const VB = `${B.minX} ${B.minZ} ${B.maxX - B.minX} ${B.maxZ - B.minZ}`;
+/** Which storey a pair of feet is on. */
+function storeyAt(levels: { from: number }[], y: number): number {
+  let level = 0;
+  for (let i = 1; i < levels.length; i++) if (y >= levels[i].from) level = i;
+  return level;
+}
 
-/** 4 m floor grid, derived independently from X and Z shell bounds. */
-const GRID_X: number[] = [];
-for (let g = Math.ceil(B.minX / 4) * 4; g <= B.maxX; g += 4) GRID_X.push(g);
-const GRID_Z: number[] = [];
-for (let g = Math.ceil(B.minZ / 4) * 4; g <= B.maxZ; g += 4) GRID_Z.push(g);
+const floorplans = new Map<string, ReactElement>();
 
-/** Blip geometry keeps its on-screen size as the floorplan grows. */
-const S = MAP_META.width / 36;
+/** Floorplan of one storey, drawn once so 12 Hz radar refreshes only diff live blips. */
+function floorplan(map: MapDef, level: number): ReactElement {
+  const key = `${map.id}:${map.stage}:${level}`;
+  const cached = floorplans.get(key);
+  if (cached) return cached;
 
-/** Static arena floorplan hoisted once so 12 Hz radar refreshes only diff live blips. */
-const STATIC_RADAR_FLOORPLAN = (
-  <>
-    <rect
-      x={B.minX}
-      y={B.minZ}
-      width={B.maxX - B.minX}
-      height={B.maxZ - B.minZ}
-      fill="#0d0b09"
-    />
-    {/* floor grid */}
-    <g stroke="rgba(120,140,170,0.09)" strokeWidth={0.08}>
-      {GRID_X.map((gx) => (
-        <line key={`x${gx}`} x1={gx} y1={B.minZ} x2={gx} y2={B.maxZ} />
+  const B = map.meta.bounds;
+  let shown = map.solids;
+  let ground: AABB[] = [];
+  if (map.levels.length > 1) {
+    const { floor } = map.levels[level];
+    ground = shown.filter((s) => !s.noStand && Math.abs(s.maxY - floor) < 0.05);
+    shown = shown.filter((s) => !s.unseen && s.minY < floor + 1.1 && s.maxY > floor + 0.7);
+  }
+  /* 4 m floor grid, derived independently from X and Z shell bounds. */
+  const gridX: number[] = [];
+  for (let g = Math.ceil(B.minX / 4) * 4; g <= B.maxX; g += 4) gridX.push(g);
+  const gridZ: number[] = [];
+  for (let g = Math.ceil(B.minZ / 4) * 4; g <= B.maxZ; g += 4) gridZ.push(g);
+  const rect = (s: AABB) => ({ x: s.minX, y: s.minZ, width: s.maxX - s.minX, height: s.maxZ - s.minZ });
+
+  const plan = (
+    <>
+      <rect x={B.minX} y={B.minZ} width={B.maxX - B.minX} height={B.maxZ - B.minZ} fill="#0d0b09" />
+      {ground.map((s, i) => (
+        <rect key={`g${i}`} {...rect(s)} fill="#1f1c17" />
       ))}
-      {GRID_Z.map((gz) => (
-        <line key={`z${gz}`} x1={B.minX} y1={gz} x2={B.maxX} y2={gz} />
+      {/* floor grid */}
+      <g stroke="rgba(120,140,170,0.09)" strokeWidth={0.08}>
+        {gridX.map((gx) => (
+          <line key={`x${gx}`} x1={gx} y1={B.minZ} x2={gx} y2={B.maxZ} />
+        ))}
+        {gridZ.map((gz) => (
+          <line key={`z${gz}`} x1={B.minX} y1={gz} x2={B.maxX} y2={gz} />
+        ))}
+      </g>
+
+      {/* walls and pillars */}
+      {shown.filter((s) => s.kind === 'stone').map((s, i) => (
+        <rect key={`s${i}`} {...rect(s)} fill="#4a3f30" stroke="rgba(200,180,150,0.22)" strokeWidth={0.09} />
       ))}
-    </g>
 
-    {/* ashlar shell + pillars */}
-    {STONE.map((s, i) => (
-      <rect
-        key={`s${i}`}
-        x={s.minX}
-        y={s.minZ}
-        width={s.maxX - s.minX}
-        height={s.maxZ - s.minZ}
-        fill="#4a3f30"
-        stroke="rgba(200,180,150,0.22)"
-        strokeWidth={0.09}
-      />
-    ))}
+      {/* cover */}
+      {shown.filter((s) => s.kind === 'brick').map((s, i) => (
+        <rect key={`b${i}`} {...rect(s)} fill="#a8503a" stroke="#d0735a" strokeWidth={0.1} />
+      ))}
+    </>
+  );
+  floorplans.set(key, plan);
+  return plan;
+}
 
-    {/* 1.35 m brick cover */}
-    {BRICK.map((s, i) => (
-      <rect
-        key={`b${i}`}
-        x={s.minX}
-        y={s.minZ}
-        width={s.maxX - s.minX}
-        height={s.maxZ - s.minZ}
-        fill="#a8503a"
-        stroke="#d0735a"
-        strokeWidth={0.1}
-      />
-    ))}
-  </>
-);
-
-export const Radar = memo(function Radar({ blips, ffa = false }: { blips: RadarBlip[]; ffa?: boolean }) {
+export const Radar = memo(function Radar({
+  blips,
+  ffa = false,
+  map: mapId,
+  alarm = false,
+}: {
+  blips: RadarBlip[];
+  ffa?: boolean;
+  /** Preview another map; defaults to the one being played. */
+  map?: MapId;
+  /** The siren is running: mark where the bomb kills. */
+  alarm?: boolean;
+}) {
+  const map = mapId ? getMapDef(mapId) : ACTIVE_MAP;
+  const B = map.meta.bounds;
+  /** Blip geometry keeps its on-screen size as the floorplan grows. */
+  const S = map.meta.width / 36;
+  const me = blips.find((b) => b.isPlayer);
+  const level = me ? storeyAt(map.levels, me.y) : Math.min(1, map.levels.length - 1);
   return (
     <svg
-      viewBox={VB}
+      viewBox={`${B.minX} ${B.minZ} ${B.maxX - B.minX} ${B.maxZ - B.minZ}`}
       width="100%"
       height="100%"
       style={{ display: 'block', shapeRendering: 'crispEdges' }}
-      aria-label={`${MAP_META.name} radar`}
+      aria-label={`${map.meta.name} radar`}
     >
       <defs>
         <clipPath id="radarClip">
@@ -86,7 +104,11 @@ export const Radar = memo(function Radar({ blips, ffa = false }: { blips: RadarB
         </clipPath>
       </defs>
       <g clipPath="url(#radarClip)">
-        {STATIC_RADAR_FLOORPLAN}
+        {floorplan(map, level)}
+        {alarm &&
+          map.danger.map((d, i) => (
+            <rect key={`d${i}`} x={d.minX} y={d.minZ} width={d.maxX - d.minX} height={d.maxZ - d.minZ} fill="rgba(240,60,40,0.34)" />
+          ))}
 
         {/* player view cone */}
         {blips
@@ -110,10 +132,20 @@ export const Radar = memo(function Radar({ blips, ffa = false }: { blips: RadarB
           .map((b, i) => {
             const yawDeg = -(b.yaw * 180) / Math.PI;
             const color = ffa ? '#e0674a' : b.team === 'CT' ? '#5b9bd5' : '#e0674a';
+            const other = storeyAt(map.levels, b.y) - level;
             return (
-              <g key={`e${i}`} transform={`translate(${b.x} ${b.z}) scale(${S})`} opacity={b.spotted ? 1 : 0.42}>
-                <circle r={1.35} fill={color} stroke="#0a0806" strokeWidth={0.3} />
-                {b.spotted && (
+              <g key={`e${i}`} transform={`translate(${b.x} ${b.z}) scale(${S})`} opacity={b.spotted ? (other === 0 ? 1 : 0.62) : 0.42}>
+                {other === 0 ? (
+                  <circle r={1.35} fill={color} stroke="#0a0806" strokeWidth={0.3} />
+                ) : (
+                  <path
+                    d={other > 0 ? 'M0 -1.6 L1.6 1.2 L-1.6 1.2 Z' : 'M0 1.6 L1.6 -1.2 L-1.6 -1.2 Z'}
+                    fill={color}
+                    stroke="#0a0806"
+                    strokeWidth={0.3}
+                  />
+                )}
+                {b.spotted && other === 0 && (
                   <g transform={`rotate(${yawDeg})`}>
                     <path d="M0 -2.6 L0.9 -1.4 L-0.9 -1.4 Z" fill="#fff" opacity={0.85} />
                   </g>

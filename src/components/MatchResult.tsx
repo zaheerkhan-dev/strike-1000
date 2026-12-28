@@ -1,8 +1,8 @@
 import { useState } from 'react';
-import { Award, LogOut, RotateCcw } from 'lucide-react';
+import { Award, Download, LogOut, RotateCcw } from 'lucide-react';
 import type { GameEngine } from '../game/engine/game-engine';
 import type { HudSnapshot, MatchSettings, ScoreRow, Team } from '../game/types';
-import { MAP_META } from '../game/map/map-1000';
+import { MAP_META } from '../game/map/active-map';
 
 const TEAM_COLOR: Record<Team, string> = { CT: '#5aa9f0', T: '#f06449' };
 
@@ -80,6 +80,9 @@ export function MatchResult({
                 {headline}
               </div>
               <div className="mt-1 text-[12px] text-[var(--orunk-muted)]">{subline}</div>
+              {snap.mansion && snap.mansion.daresDone.length > 0 && (
+                <div className="mt-1.5 text-[13px] font-semibold text-[#ffd166]">Dares done: {snap.mansion.daresDone.join(', ')}</div>
+              )}
             </div>
 
             {mvp && mvp.kills > 0 && (
@@ -230,6 +233,12 @@ export function MatchResult({
                 <span className="text-[var(--orunk-muted)]"> K/D</span>
               </span>
             </div>
+          )}
+
+          {engine.hasClip && (
+            <button onClick={() => engine.saveClip()} className="tactical-btn mt-4 flex w-full items-center justify-center gap-2 py-2.5 text-[12px]">
+              <Download size={14} /> SAVE BEST PLAY VIDEO
+            </button>
           )}
 
           <div className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-2">

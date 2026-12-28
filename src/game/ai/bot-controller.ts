@@ -13,10 +13,13 @@ import {
   BOT_EYE_CROUCH,
   BOT_HEIGHT,
   BOT_RADIUS,
+  GRAVITY,
   CEILING_Y,
   PLAYER_RADIUS,
 } from '../constants';
-import { BOUNDS_CLAMP, WAYPOINTS } from '../map/map-1000';
+import { ACTIVE_MAP, BOUNDS_CLAMP, deepSurface, inDanger, isWet, WAYPOINTS } from '../map/active-map';
+import { solidsNear } from '../map/solid-grid';
+import { freeSpot, solidUnder, STEP_HEIGHT, supportTop, wayOff } from '../map/walk';
 import type { AABB, BotDifficulty, BotState, MatchMode, Team, WeaponId } from '../types';
 import {
   NO_HIT,
@@ -26,14 +29,29 @@ import {
   raycastHitboxes,
   raycastSolids,
 } from '../weapons/ballistics';
-import { WEAPONS, computeSpread, patternAt } from '../weapons/weapon-specs';
-import { bestCoverNode, edgeBlocked, findPath, lineWalkable, nearestNode, randomNode } from './nav-graph';
+import { canSeePast, newPath, powerAt, traceShot, worthShooting, type ShotPath } from '../weapons/shot-path';
+import { WEAPONS, computeSpread, patternAt, type WeaponSpec } from '../weapons/weapon-specs';
+import {
+  bestCoverNode,
+  edgeBlocked,
+  findPath,
+  isAvoided,
+  lineWalkable,
+  nearestNode,
+  NEAREST_SAFE,
+  randomNode,
+  setAvoided,
+} from './nav-graph';
 import { v3, type V3 } from '../math/pool';
+import { SWIM_SPEED } from '../physics/player-physics';
 
 const DEG = Math.PI / 180;
 
 /** Seconds a bot will search a last-known position before giving up. */
 const SEARCH_TIME = 5;
+/** Knee-deep water: everyone wades at this share of their speed. */
+export const WADE_SPEED = 0.75;
+
 /** Re-acquiring within this window does not re-charge full reaction time. */
 const REACQUIRE_GRACE = 0.6;
 /**
@@ -166,6 +184,8 @@ export interface Bot {
   pos: V3;
   /** Previous fixed-step position for high-refresh-rate render interpolation. */
   prevPos: V3;
+  /** Smoothed feet height for drawing. */
+  viewY: number;
   vel: V3;
   yaw: number;
   /** Previous fixed-step yaw for smooth visual turning. */
@@ -196,6 +216,7 @@ export interface Bot {
   targetDist: number;
   lostT: number;
   lastKnownX: number;
+  lastKnownY: number;
   lastKnownZ: number;
   /** seconds since the last confirmed sighting */
   lastKnownT: number;
@@ -271,6 +292,8 @@ export interface Bot {
   stuckT: number;
   /** consecutive wedged samples — drives the unstick heading */
   stuckN: number;
+  /** Siren reading at which this bot gives up on the house and runs; -1 until it has decided. */
+  leaveAt: number;
   /* ---- M84 stun / flashbang state ---- */
   /** remaining seconds of flashbang blindness */
   blindedT: number;
@@ -303,6 +326,14 @@ export interface BotWorld {
   noiseX: number;
   noiseZ: number;
   noiseT: number;
+  /** Seconds until the bomb kills everyone in the danger area; -1 when there is no siren. */
+  bombIn: number;
+  /** Stopwatch party: nobody has a gun to fire. */
+  noGuns?: boolean;
+  /** Stopwatch bolts hanging in the air. */
+  avoid?: { x: number; y: number; z: number }[];
+  /** How far bots can make anyone out; shorter in the dark. */
+  sight?: number;
   /** Optional tactical M18 smoke cloud sightline check. */
   isSmokeBlocked?: (
     x1: number,
@@ -349,6 +380,10 @@ export interface BotWorld {
     nz: number,
   ): void;
   botStep(bot: Bot): void;
+  /** Where the fight should gather right now. */
+  hotspot?: { x: number; y: number; z: number } | null;
+  /** A round left a bot's gun; `end` is how far it got. */
+  shotTravelled?(bot: Bot, path: ShotPath, ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, end: number): void;
 }
 
 /* --------------------------------------------------------------- helpers */
@@ -360,6 +395,7 @@ function angDelta(a: number, b: number): number {
 }
 
 const scratchNormal = { x: 0, y: 0, z: 0 };
+const shotPath = newPath();
 /** Module-local shot direction — never shares scratch with the engine. */
 const shotDir = v3();
 const zoneOut = { zone: -1 };
@@ -374,7 +410,8 @@ const zoneOut = { zone: -1 };
  * move a millimetre. It also meant the tangential component survived, which is
  * what makes a body slide naturally along a wall instead of stopping dead.
  */
-function resolveCircle(pos: V3, vel: V3, r: number, h: number, solids: AABB[]): boolean {
+function resolveCircle(pos: V3, vel: V3, r: number, h: number, allSolids: AABB[]): boolean {
+  const solids = solidsNear(allSolids, pos.x, pos.z);
   let hit = false;
   for (let i = 0; i < solids.length; i++) {
     const b = solids[i];
@@ -384,7 +421,7 @@ function resolveCircle(pos: V3, vel: V3, r: number, h: number, solids: AABB[]): 
       pos.z + r <= b.minZ ||
       pos.z - r >= b.maxZ ||
       pos.y + h <= b.minY ||
-      pos.y >= b.maxY
+      pos.y + STEP_HEIGHT >= b.maxY
     ) {
       continue;
     }
@@ -421,6 +458,7 @@ export function createBot(
   yaw: number,
   index: number,
   forcedWeapon?: WeaponId,
+  y = 0,
 ): Bot {
   const names = team === 'CT' ? CT_NAMES : T_NAMES;
   const weapon: WeaponId =
@@ -431,8 +469,9 @@ export function createBot(
     name: names[index % names.length],
     team,
     alive: true,
-    pos: { x, y: 0, z },
-    prevPos: { x, y: 0, z },
+    pos: { x, y, z },
+    prevPos: { x, y, z },
+    viewY: y,
     vel: { x: 0, y: 0, z: 0 },
     yaw,
     prevYaw: yaw,
@@ -459,11 +498,12 @@ export function createBot(
     targetDist: 999,
     lostT: 0,
     lastKnownX: x,
+    lastKnownY: y,
     lastKnownZ: z,
     lastKnownT: 99,
     path: [],
     pathIdx: 0,
-    goalNode: nearestNode(x, z),
+    goalNode: nearestNode(x, z, y),
     aimJitterYaw: 0,
     aimJitterPitch: 0,
     fireCooldown: 0.4 + Math.random() * 0.6,
@@ -509,6 +549,7 @@ export function createBot(
     stuckZ: z,
     stuckT: 0,
     stuckN: 0,
+    leaveAt: -1,
     blindedT: 0,
     blindPeak: 1,
     blindDirX: 0,
@@ -557,6 +598,50 @@ export class BotController {
     this.bots.length = 0;
   }
 
+  /** The siren started: keep routes out of the house, and let each bot plan its exit. */
+  startEvacuation(): void {
+    setAvoided((w) => inDanger(w.x, (w.y ?? 0) + 0.1, w.z));
+    for (const b of this.bots) {
+      b.leaveAt = -1;
+      if (b.goalNode >= 0 && isAvoided(b.goalNode)) b.path.length = 0;
+    }
+  }
+
+  /** The map changed under everyone: old routes mean nothing, and some may be inside something. */
+  onMapSwap(solids: AABB[]): void {
+    for (const b of this.bots) {
+      if (b.alive) {
+        const free = freeSpot(solids, b.pos.x, b.pos.y, b.pos.z, BOT_RADIUS, b.height);
+        b.pos.x = b.prevPos.x = free.x;
+        b.pos.z = b.prevPos.z = free.z;
+      }
+      b.path.length = 0;
+      b.pathIdx = 0;
+      b.goalNode = nearestNode(b.pos.x, b.pos.z, b.pos.y);
+      if (b.state === 'CROUCH_COVER') b.state = 'PATROL';
+    }
+  }
+
+  /**
+   * Inside the house with the bomb on its way: is it time to run? Each bot
+   * leaves its own margin on top of the walk; one in five cuts it far too fine.
+   */
+  private mustRun(bot: Bot, world: BotWorld): boolean {
+    if (world.bombIn < 0 || !inDanger(bot.pos.x, bot.pos.y + 0.1, bot.pos.z)) return false;
+    if (bot.leaveAt < 0) {
+      findPath(nearestNode(bot.pos.x, bot.pos.z, bot.pos.y), NEAREST_SAFE, this.scratchPath);
+      let walk = 2;
+      for (let i = 1; i < this.scratchPath.length; i++) {
+        const a = WAYPOINTS[this.scratchPath[i - 1]];
+        const b = WAYPOINTS[this.scratchPath[i]];
+        walk += Math.hypot(a.x - b.x, a.z - b.z, (a.y ?? 0) - (b.y ?? 0));
+      }
+      walk /= this.params.moveSpeed * 0.88;
+      bot.leaveAt = Math.random() < 0.2 ? walk * 0.95 : walk * 1.5 + 1 + Math.random() * 4;
+    }
+    return world.bombIn <= bot.leaveAt;
+  }
+
   /**
    * Gunfire & footstep awareness. A noise tells nearby bots roughly where it
    * came from — never a targeting lock, and accuracy degrades with distance.
@@ -569,13 +654,16 @@ export class BotController {
     world: BotWorld,
     sourceTeam?: Team,
     radiusMult = 1.0,
+    y = 0,
   ): void {
     const p = this.params;
     const hearingRadius = p.hearing * radiusMult;
     for (const b of this.bots) {
       if (!b.alive) continue;
       if (sourceTeam && world.mode !== 'FFA' && b.team === sourceTeam) continue;
-      const d = Math.hypot(b.pos.x - x, b.pos.z - z);
+      let d = Math.hypot(b.pos.x - x, b.pos.z - z, b.pos.y - y);
+      // Through a floor, a sound counts as twice as far.
+      if (ACTIVE_MAP.lively && Math.abs(b.pos.y - y) > 2) d *= 2;
       if (d > hearingRadius) continue;
       b.alerted = Math.max(b.alerted, 1.8);
       if (b.hasTarget) continue;
@@ -589,11 +677,12 @@ export class BotController {
       const a = Math.random() * Math.PI * 2;
       const r = Math.random() * err;
       b.lastKnownX = x + Math.cos(a) * r;
+      b.lastKnownY = y;
       b.lastKnownZ = z + Math.sin(a) * r;
       b.lastKnownT = Math.min(b.lastKnownT, 1.0);
 
       if (b.state === 'PATROL' || b.state === 'FLANK') {
-        this.repath(b, nearestNode(b.lastKnownX, b.lastKnownZ));
+        this.repath(b, nearestNode(b.lastKnownX, b.lastKnownZ, b.lastKnownY));
         b.state = 'FLANK';
         b.stateT = 0;
       }
@@ -605,7 +694,7 @@ export class BotController {
    * Preserves full reaction time on unengaged bots while turning them toward
    * the approximate threat direction instead of walking obliviously.
    */
-  onBotDamaged(bot: Bot, fromX: number, fromZ: number): void {
+  onBotDamaged(bot: Bot, fromX: number, fromZ: number, fromY = bot.pos.y): void {
     if (!bot.alive) return;
     bot.alerted = Math.max(bot.alerted, 2.5);
     if (!bot.hasTarget) {
@@ -614,11 +703,12 @@ export class BotController {
       const err = d * p.hearingErr * 0.65;
       const ang = Math.random() * Math.PI * 2;
       bot.lastKnownX = fromX + Math.cos(ang) * err * Math.random();
+      bot.lastKnownY = fromY;
       bot.lastKnownZ = fromZ + Math.sin(ang) * err * Math.random();
       bot.lastKnownT = Math.max(bot.lastKnownT, REACQUIRE_GRACE + 0.1);
       bot.thinkT = Math.min(bot.thinkT, 0.04);
       if (bot.state !== 'RELOAD') {
-        this.repath(bot, nearestNode(bot.lastKnownX, bot.lastKnownZ));
+        this.repath(bot, nearestNode(bot.lastKnownX, bot.lastKnownZ, bot.lastKnownY));
         bot.state = 'FLANK';
         bot.stateT = 0;
       }
@@ -662,13 +752,7 @@ export class BotController {
     solids: AABB[],
     world?: BotWorld,
   ): boolean {
-    const dx = tx - bx;
-    const dy = ty - by;
-    const dz = tz - bz;
-    const dist = Math.hypot(dx, dy, dz);
-    if (dist < 0.01) return true;
-    const t = raycastSolids(bx, by, bz, dx / dist, dy / dist, dz / dist, dist, solids, scratchNormal).t;
-    if (t < dist - 0.12) return false;
+    if (!canSeePast(bx, by, bz, tx, ty, tz, solids)) return false;
     if (world?.isSmokeBlocked && world.isSmokeBlocked(bx, by, bz, tx, ty, tz)) return false;
     return true;
   }
@@ -763,6 +847,7 @@ export class BotController {
     bot.targetVisible = true;
     bot.targetChestVisible = best.chestVisible;
     bot.lastKnownX = best.x;
+    bot.lastKnownY = best.y;
     bot.lastKnownZ = best.z;
     bot.lastKnownT = 0;
     bot.lostT = 0;
@@ -771,6 +856,8 @@ export class BotController {
     if (!samePrevTarget || (!wasTargeting && gap > REACQUIRE_GRACE)) {
       bot.reactionT = p.reaction;
       bot.scopeSettleT = 0;
+      // Nobody looks far up or down first: past 35 degrees takes a moment longer.
+      if (ACTIVE_MAP.lively && Math.abs(Math.atan2(best.y + best.height * 0.6 - eyeY, Math.hypot(best.x - bot.pos.x, best.z - bot.pos.z))) > 0.61) bot.reactionT += 0.2;
     }
   }
 
@@ -795,7 +882,7 @@ export class BotController {
     const dx = x - bot.pos.x;
     const dz = z - bot.pos.z;
     const dist = Math.hypot(dx, dz);
-    if (dist > 58) return;
+    if (dist > (world.sight ?? 58)) return;
 
     const isCurrent = (!isPlayer && other === bot.targetBot) || (isPlayer && bot.targetIsPlayer);
     const dot = (dx / (dist || 1)) * fx + (dz / (dist || 1)) * fz;
@@ -824,9 +911,11 @@ export class BotController {
   }
 
   /* --------------------------------------------------------------- paths */
-  private repath(bot: Bot, goal: number): void {
+  private repath(bot: Bot, wanted: number): void {
+    // Nobody heads into the house while the siren runs, whatever they heard in there.
+    const goal = wanted !== NEAREST_SAFE && isAvoided(wanted) ? randomNode((w) => !isAvoided(w.id)) : wanted;
     this.scratchPath.length = 0;
-    const start = nearestNode(bot.pos.x, bot.pos.z);
+    const start = nearestNode(bot.pos.x, bot.pos.z, bot.pos.y);
     if (findPath(start, goal, this.scratchPath)) {
       bot.path.length = 0;
       // Only skip scratchPath[0] when we have a clear walkable line to scratchPath[1] (or are already on start)
@@ -835,7 +924,7 @@ export class BotController {
         const w0 = WAYPOINTS[this.scratchPath[0]];
         const w1 = WAYPOINTS[this.scratchPath[1]];
         const nearStart = Math.hypot(w0.x - bot.pos.x, w0.z - bot.pos.z) < 0.45;
-        if (nearStart || lineWalkable(bot.pos.x, bot.pos.z, w1.x, w1.z)) {
+        if (nearStart || lineWalkable(bot.pos.x, bot.pos.z, w1.x, w1.z, bot.pos.y, w1.y)) {
           startIdx = 1;
         }
       }
@@ -844,10 +933,41 @@ export class BotController {
     } else {
       bot.path.length = 0;
     }
-    bot.goalNode = goal;
+    bot.goalNode = goal === NEAREST_SAFE ? (this.scratchPath[this.scratchPath.length - 1] ?? 0) : goal;
   }
 
   private pickPatrolGoal(bot: Bot): void {
+    const spot = this.worldRef?.hotspot;
+    if (ACTIVE_MAP.lively && spot) {
+      const roll = Math.random();
+      if (roll < 0.45) {
+        this.repath(bot, randomNode((w) => Math.hypot(w.x - spot.x, w.z - spot.z) < 8 && Math.abs((w.y ?? 0) - spot.y) < 1.5));
+        return;
+      }
+      if (roll < 0.8) {
+        // The road less travelled: of a few places, the one with the fewest friends.
+        let best = -1;
+        let fewest = Infinity;
+        for (let i = 0; i < 4; i++) {
+          const n = randomNode(() => true);
+          const w = WAYPOINTS[n];
+          let crowd = Math.random() * 0.5;
+          for (const o of this.bots) if (o !== bot && o.alive && o.team === bot.team && Math.hypot(o.pos.x - w.x, o.pos.z - w.z) < 14) crowd++;
+          if (crowd >= fewest) continue;
+          fewest = crowd;
+          best = n;
+        }
+        if (best >= 0) this.repath(bot, best);
+        return;
+      }
+      this.repath(bot, randomNode((w) => w.cover));
+      return;
+    }
+    // Most of a big map's nodes are outdoors; send some patrols to another storey.
+    if (ACTIVE_MAP.levels.length > 1 && Math.random() < 0.4) {
+      this.repath(bot, randomNode((w) => Math.abs((w.y ?? 0) - bot.pos.y) > 2));
+      return;
+    }
     const wantCover = Math.random() < 0.32;
     const goal = randomNode((w) => {
       if (wantCover) return w.cover;
@@ -857,7 +977,8 @@ export class BotController {
   }
 
   /* ------------------------------------------------------------- movement */
-  private moveTowards(bot: Bot, tx: number, tz: number, speed: number, dt: number): boolean {
+  private moveTowards(bot: Bot, tx: number, tz: number, wanted: number, dt: number): boolean {
+    const speed = isWet(bot.pos.x, bot.pos.y, bot.pos.z) ? wanted * WADE_SPEED : wanted;
     const dx = tx - bot.pos.x;
     const dz = tz - bot.pos.z;
     const d = Math.hypot(dx, dz);
@@ -938,6 +1059,23 @@ export class BotController {
       }
     }
 
+    const hanging = this.worldRef?.avoid;
+    if (hanging) {
+      for (const h of hanging) {
+        const ox = h.x - bot.pos.x;
+        const oz = h.z - bot.pos.z;
+        if (ox * ox + oz * oz > 2.2 || ox * nx + oz * nz <= 0 || h.y < bot.pos.y - 0.2 || h.y > bot.pos.y + bot.height + 0.2) continue;
+        // Step to the far side of it.
+        const s = ox * -nz + oz * nx > 0 ? -1 : 1;
+        const bx = nx - nz * s * 1.6;
+        const bz = nz + nx * s * 1.6;
+        const bl = Math.hypot(bx, bz) || 1;
+        nx = bx / bl;
+        nz = bz / bl;
+        break;
+      }
+    }
+
     const k = 1 - Math.exp(-11 * dt);
     bot.vel.x += (nx * speed - bot.vel.x) * k;
     bot.vel.z += (nz * speed - bot.vel.z) * k;
@@ -987,7 +1125,7 @@ export class BotController {
       const tx = ox + Math.cos(a) * step;
       const tz = oz + Math.sin(a) * step;
       // Never probe across solid walls / 0.5 m brick cover (prevents teleporting through barriers or out of bounds!)
-      if (edgeBlocked(ox, oz, tx, tz, BOT_RADIUS * 0.5)) continue;
+      if (edgeBlocked(ox, oz, tx, tz, BOT_RADIUS * 0.5, bot.pos.y)) continue;
       bot.pos.x = tx;
       bot.pos.z = tz;
       resolveCircle(bot.pos, bot.vel, BOT_RADIUS, bot.height, solids);
@@ -1093,10 +1231,195 @@ export class BotController {
         const a = bots[i];
         if (!a.alive) continue;
         resolveCircle(a.pos, a.vel, BOT_RADIUS, a.height, this.solidsRef);
-        a.pos.x = Math.max(-BOUNDS_CLAMP.x, Math.min(BOUNDS_CLAMP.x, a.pos.x));
-        a.pos.z = Math.max(-BOUNDS_CLAMP.z, Math.min(BOUNDS_CLAMP.z, a.pos.z));
+        a.pos.x = Math.max(BOUNDS_CLAMP.minX, Math.min(BOUNDS_CLAMP.maxX, a.pos.x));
+        a.pos.z = Math.max(BOUNDS_CLAMP.minZ, Math.min(BOUNDS_CLAMP.maxZ, a.pos.z));
       }
     }
+  }
+
+  /** Feet follow the ground: up and down stair treads, or fall when it ends. */
+  private settleHeight(bot: Bot, dt: number): void {
+    const { pos, vel } = bot;
+    const near = solidsNear(this.solidsRef, pos.x, pos.z);
+    const surface = deepSurface(pos.x, pos.y, pos.z);
+    const top = Math.max(supportTop(near, pos.x, pos.z, BOT_RADIUS, pos.y + STEP_HEIGHT), surface === undefined ? 0 : Math.min(pos.y + 0.02, surface - 1.5));
+    if (vel.y >= 0 && pos.y - top <= STEP_HEIGHT) {
+      pos.y = top;
+      vel.y = 0;
+    } else {
+      vel.y -= GRAVITY * dt;
+      pos.y += vel.y * dt;
+      if (pos.y <= top) {
+        pos.y = top;
+        vel.y = 0;
+      }
+    }
+    // Shuffle off wall crowns and roofs the same way the player slides off them.
+    const under = pos.y > 0 && vel.y === 0 ? solidUnder(near, pos.x, pos.z, BOT_RADIUS, pos.y) : null;
+    if (!under?.noStand) return;
+    const dir = wayOff(this.solidsRef, under, pos.x, pos.y, pos.z, BOT_RADIUS, bot.height);
+    if (dir < 0) return;
+    const push = (dir % 2 === 0 ? -4 : 4) * dt;
+    if (dir < 2) pos.x += push;
+    else pos.z += push;
+  }
+
+  /** One trigger pull, along the bot's own facing. */
+  private fireRound(bot: Bot, spec: WeaponSpec, cone: number, world: BotWorld): void {
+    if (world.noGuns) return;
+    const p = this.params;
+    bot.mag--;
+    bot.firing = 1;
+    bot.spawnProtect = 0; // firing immediately drops spawn protection
+    bot.burstLeft--;
+    bot.fireCooldown = Math.max(spec.interval, spec.boltTime);
+    if (bot.burstLeft <= 0) {
+      bot.burstLeft = p.burst;
+      bot.burstPause = 0.3 + Math.random() * 0.45;
+      bot.aimHigh = Math.random() < p.headBias;
+    }
+
+    /* The shot leaves the bot's own muzzle, along the bot's own
+       facing — never along the vector to the target. */
+    const kick = 1 - p.recoilComp;
+    const jit = p.jitter * DEG;
+    const aimYaw =
+      bot.yaw + bot.recoilYaw * kick + bot.aimJitterYaw + (Math.random() - 0.5) * jit;
+    const aimPitch =
+      bot.pitch + bot.recoilPitch * kick + bot.aimJitterPitch + (Math.random() - 0.5) * jit;
+
+    const cp = Math.cos(aimPitch);
+    const dx0 = -Math.sin(aimYaw) * cp;
+    const dy0 = Math.sin(aimPitch);
+    const dz0 = -Math.cos(aimYaw) * cp;
+
+    applySpread(dx0, dy0, dz0, cone, shotDir);
+    const dirX = shotDir.x;
+    const dirY = shotDir.y;
+    const dirZ = shotDir.z;
+
+    const ox = bot.pos.x;
+    const oy = bot.pos.y + bot.eye;
+    const oz = bot.pos.z;
+    const wallHit = traceShot(ox, oy, oz, dirX, dirY, dirZ, 70, world.solids, bot.weapon, scratchNormal, shotPath);
+    const wallT = wallHit.t;
+
+    let hitT = wallT;
+    let hitZone = NO_HIT;
+    let hitBot: Bot | null = null;
+    let hitPlayer = false;
+
+    // player
+    if (world.playerAlive && (world.mode === 'FFA' || world.playerTeam !== bot.team)) {
+      const t = raycastHitboxes(
+        ox, oy, oz, dirX, dirY, dirZ, hitT,
+        world.playerPos.x, world.playerPos.y, world.playerPos.z,
+        world.playerHeight, world.playerYaw, zoneOut,
+      );
+      if (t >= 0 && t < hitT) {
+        hitT = t;
+        hitZone = zoneOut.zone;
+        hitPlayer = true;
+        hitBot = null;
+      }
+    }
+    // other bots (teammates physically shield/absorb shots instead of bullets ghosting through!)
+    let allyBlockedT = wallT;
+    let allyBlocked = false;
+    for (let j = 0; j < this.bots.length; j++) {
+      const o = this.bots[j];
+      if (o === bot || !o.alive) continue;
+      const isAlly = world.mode !== 'FFA' && o.team === bot.team;
+      const t = raycastHitboxes(
+        ox, oy, oz, dirX, dirY, dirZ, Math.min(hitT, allyBlockedT),
+        o.pos.x, o.pos.y, o.pos.z, o.height, o.yaw, zoneOut,
+      );
+      if (t >= 0 && t < Math.min(hitT, allyBlockedT)) {
+        if (isAlly) {
+          allyBlockedT = t;
+          allyBlocked = true;
+          hitZone = NO_HIT;
+          hitBot = null;
+          hitPlayer = false;
+        } else {
+          hitT = t;
+          hitZone = zoneOut.zone;
+          hitBot = o;
+          hitPlayer = false;
+        }
+      }
+    }
+
+    const hitFlesh = hitZone >= 0 && hitT <= wallT && (!allyBlocked || hitT <= allyBlockedT);
+    const endT = Math.min(wallT, hitT, allyBlockedT);
+    const hitWorld = !hitFlesh && !allyBlocked && wallHit.surface !== 'none';
+    world.botFired(
+      bot,
+      ox + dirX * endT,
+      oy + dirY * endT,
+      oz + dirZ * endT,
+      hitWorld,
+      scratchNormal.x,
+      scratchNormal.y,
+      scratchNormal.z,
+    );
+
+    world.shotTravelled?.(bot, wallHit, ox, oy, oz, dirX, dirY, dirZ, endT);
+
+    if (hitFlesh) {
+      const zoneMult =
+        hitZone === ZONE_HEAD ? spec.headMult : hitZone === ZONE_LEGS ? spec.legMult : 1;
+      const dmg = spec.damage * zoneMult * Math.pow(spec.rangeModifier, hitT / 12.5) * powerAt(wallHit, hitT);
+      const headshot = hitZone === ZONE_HEAD;
+      const isLeg = hitZone === ZONE_LEGS;
+      if (hitBot) {
+        world.damageBot(
+          hitBot,
+          dmg,
+          headshot,
+          isLeg,
+          bot.weapon,
+          bot.name,
+          bot.team,
+          bot.id,
+          false,
+          ox,
+          oz,
+          ox + dirX * hitT,
+          oz + dirZ * hitT,
+        );
+      } else if (hitPlayer) {
+        world.damagePlayer(dmg, headshot, isLeg, bot.weapon, bot.name, bot.team, bot.id, ox, oz);
+      }
+    }
+
+    /* recoil — the same table the player fights, only partly cancelled */
+    const [pk, yk] = patternAt(spec, bot.shotIndex);
+    bot.recoilPitch += pk * DEG;
+    bot.recoilYaw += yk * DEG;
+    bot.recoilHeat = Math.min(1, bot.recoilHeat + 0.13);
+    bot.shotIndex++;
+    bot.lastShotAt = world.time;
+  }
+
+  /** Lost sight of someone behind a hedge or a door a moment ago: keep shooting at it. */
+  private suppress(bot: Bot, spec: WeaponSpec, cone: number, world: BotWorld, dt: number): void {
+    if (world.noGuns) return;
+    if (!ACTIVE_MAP.lively || bot.lastKnownT > 1 || bot.reactionT > 0 || bot.reloadT > 0) return;
+    if (!bot.lastTargetIsPlayer && !bot.lastTargetBot) return;
+    const dx = bot.lastKnownX - bot.pos.x;
+    const dy = bot.lastKnownY + 1.1 - bot.pos.y - bot.eye;
+    const dz = bot.lastKnownZ - bot.pos.z;
+    const d = Math.hypot(dx, dy, dz);
+    if (d < 1 || d > 40) return;
+    const turn = this.params.turnSpeed * DEG * dt;
+    const off = angDelta(bot.yaw, Math.atan2(-dx, -dz));
+    bot.yaw += Math.max(-turn, Math.min(turn, off));
+    const pitch = Math.atan2(dy, Math.hypot(dx, dz));
+    bot.pitch += Math.max(-turn, Math.min(turn, pitch - bot.pitch));
+    if (Math.abs(off) > 0.12 || bot.mag <= 0 || bot.fireCooldown > 0 || bot.burstPause > 0) return;
+    const path = traceShot(bot.pos.x, bot.pos.y + bot.eye, bot.pos.z, dx / d, dy / d, dz / d, d, world.solids, bot.weapon, scratchNormal, shotPath);
+    if (worthShooting(path, d)) this.fireRound(bot, spec, cone * 2 + 0.02, world);
   }
 
   private solidsRef: AABB[] = [];
@@ -1189,7 +1512,7 @@ export class BotController {
           const ox = bot.pos.x;
           const oy = bot.pos.y + bot.eye;
           const oz = bot.pos.z;
-          const wh = raycastSolids(ox, oy, oz, dx0, dy0, dz0, 45, world.solids, scratchNormal);
+          const wh = traceShot(ox, oy, oz, dx0, dy0, dz0, 45, world.solids, bot.weapon, scratchNormal, shotPath);
           let bt = wh.t;
           let bZone = NO_HIT;
           let bTarget: Bot | null = null;
@@ -1223,9 +1546,10 @@ export class BotController {
             scratchNormal.y,
             scratchNormal.z,
           );
+          world.shotTravelled?.(bot, wh, ox, oy, oz, dx0, dy0, dz0, bt);
           if (bFlesh) {
             const zm = bZone === ZONE_HEAD ? specBlind.headMult : bZone === ZONE_LEGS ? specBlind.legMult : 1;
-            const dmg = specBlind.damage * zm * Math.pow(specBlind.rangeModifier, bt / 12.5);
+            const dmg = specBlind.damage * zm * Math.pow(specBlind.rangeModifier, bt / 12.5) * powerAt(wh, bt);
             if (bTarget) {
               world.damageBot(
                 bTarget,
@@ -1253,8 +1577,8 @@ export class BotController {
           bot.shotIndex++;
           bot.lastShotAt = world.time;
         }
-        bot.pos.x = Math.max(-BOUNDS_CLAMP.x, Math.min(BOUNDS_CLAMP.x, bot.pos.x));
-        bot.pos.z = Math.max(-BOUNDS_CLAMP.z, Math.min(BOUNDS_CLAMP.z, bot.pos.z));
+        bot.pos.x = Math.max(BOUNDS_CLAMP.minX, Math.min(BOUNDS_CLAMP.maxX, bot.pos.x));
+        bot.pos.z = Math.max(BOUNDS_CLAMP.minZ, Math.min(BOUNDS_CLAMP.maxZ, bot.pos.z));
         bot.pos.y = Math.max(0, Math.min(CEILING_Y - bot.height, bot.pos.y));
         continue;
       }
@@ -1379,7 +1703,7 @@ export class BotController {
       } else if (bot.hasTarget) {
         const lowHp = bot.health < p.crouchHp;
         if (lowHp && p.crouchHp > 0 && bot.state !== 'CROUCH_COVER' && bot.stateT > 0.45) {
-          const coverNode = bestCoverNode(bot.pos.x, bot.pos.z, bot.targetX, bot.targetZ, true);
+          const coverNode = bestCoverNode(bot.pos.x, bot.pos.z, bot.targetX, bot.targetZ, true, bot.pos.y);
           const dCover = Math.hypot(WAYPOINTS[coverNode].x - bot.pos.x, WAYPOINTS[coverNode].z - bot.pos.z);
           if (dCover < 13) {
             bot.state = 'CROUCH_COVER';
@@ -1410,7 +1734,7 @@ export class BotController {
         if (bot.state !== 'FLANK') {
           bot.state = 'FLANK';
           bot.stateT = 0;
-          this.repath(bot, nearestNode(bot.lastKnownX, bot.lastKnownZ));
+          this.repath(bot, nearestNode(bot.lastKnownX, bot.lastKnownZ, bot.lastKnownY));
         }
       } else if (bot.state !== 'PATROL') {
         bot.state = 'PATROL';
@@ -1418,9 +1742,27 @@ export class BotController {
         this.pickPatrolGoal(bot);
       }
 
+      /* The bomb outranks the fight: run, still shooting at whoever is in view. */
+      if (this.mustRun(bot, world)) {
+        const heading = bot.path.length > 0 ? bot.path[bot.path.length - 1] : -1;
+        if (bot.state !== 'FLANK' || heading < 0 || isAvoided(heading)) {
+          bot.stateT = 0;
+          this.repath(bot, NEAREST_SAFE);
+        }
+        bot.state = 'FLANK';
+      }
+
       /* ----------------------------------------------------------- movement */
       const speed = p.moveSpeed;
       bot.crouchWanted = false;
+
+      /* Fell in the pool: nothing else matters until out, by the wide stair. */
+      if (deepSurface(bot.pos.x, bot.pos.y, bot.pos.z) !== undefined && bot.pos.z < 12.4) {
+        bot.path.length = 0;
+        this.moveTowards(bot, bot.pos.x, 14.8, speed * SWIM_SPEED, dt);
+        bot.state = 'PATROL';
+        continue;
+      }
 
       switch (bot.state) {
         case 'PATROL':
@@ -1516,7 +1858,7 @@ export class BotController {
             coverWp.cover &&
             bot.path.length === 0 &&
             Math.hypot(coverWp.x - bot.pos.x, coverWp.z - bot.pos.z) < 3.5 &&
-            lineWalkable(bot.pos.x, bot.pos.z, coverWp.x, coverWp.z)
+            lineWalkable(bot.pos.x, bot.pos.z, coverWp.x, coverWp.z, bot.pos.y, coverWp.y)
           ) {
             // Close to cover node (pushed ~1 m outside arrival radius): walk straight onto it (no 60 Hz A* spam!)
             this.moveTowards(bot, coverWp.x, coverWp.z, speed * 0.9, dt);
@@ -1529,6 +1871,7 @@ export class BotController {
                 bot.hasTarget ? bot.targetX : bot.lastKnownX,
                 bot.hasTarget ? bot.targetZ : bot.lastKnownZ,
                 bot.hasTarget || bot.lastKnownT < SEARCH_TIME,
+                bot.pos.y,
               );
               this.repath(bot, coverNode);
             }
@@ -1642,150 +1985,25 @@ export class BotController {
           !bot.holdFire;
 
         if (canFire) {
-          bot.mag--;
-          bot.firing = 1;
-          bot.spawnProtect = 0; // firing immediately drops spawn protection
-          bot.burstLeft--;
-          bot.fireCooldown = Math.max(spec.interval, spec.boltTime);
-          if (bot.burstLeft <= 0) {
-            bot.burstLeft = p.burst;
-            bot.burstPause = 0.3 + Math.random() * 0.45;
-            bot.aimHigh = Math.random() < p.headBias;
-          }
-
-          /* The shot leaves the bot's own muzzle, along the bot's own
-             facing — never along the vector to the target. */
-          const kick = 1 - p.recoilComp;
-          const jit = p.jitter * DEG;
-          const aimYaw =
-            bot.yaw + bot.recoilYaw * kick + bot.aimJitterYaw + (Math.random() - 0.5) * jit;
-          const aimPitch =
-            bot.pitch + bot.recoilPitch * kick + bot.aimJitterPitch + (Math.random() - 0.5) * jit;
-
-          const cp = Math.cos(aimPitch);
-          const dx0 = -Math.sin(aimYaw) * cp;
-          const dy0 = Math.sin(aimPitch);
-          const dz0 = -Math.cos(aimYaw) * cp;
-
-          applySpread(dx0, dy0, dz0, coneNow, shotDir);
-          const dirX = shotDir.x;
-          const dirY = shotDir.y;
-          const dirZ = shotDir.z;
-
-          const ox = bot.pos.x;
-          const oy = bot.pos.y + bot.eye;
-          const oz = bot.pos.z;
-          const wallHit = raycastSolids(ox, oy, oz, dirX, dirY, dirZ, 70, world.solids, scratchNormal);
-          const wallT = wallHit.t;
-
-          let hitT = wallT;
-          let hitZone = NO_HIT;
-          let hitBot: Bot | null = null;
-          let hitPlayer = false;
-
-          // player
-          if (world.playerAlive && (world.mode === 'FFA' || world.playerTeam !== bot.team)) {
-            const t = raycastHitboxes(
-              ox, oy, oz, dirX, dirY, dirZ, hitT,
-              world.playerPos.x, world.playerPos.y, world.playerPos.z,
-              world.playerHeight, world.playerYaw, zoneOut,
-            );
-            if (t >= 0 && t < hitT) {
-              hitT = t;
-              hitZone = zoneOut.zone;
-              hitPlayer = true;
-              hitBot = null;
-            }
-          }
-          // other bots (teammates physically shield/absorb shots instead of bullets ghosting through!)
-          let allyBlockedT = wallT;
-          let allyBlocked = false;
-          for (let j = 0; j < this.bots.length; j++) {
-            const o = this.bots[j];
-            if (o === bot || !o.alive) continue;
-            const isAlly = world.mode !== 'FFA' && o.team === bot.team;
-            const t = raycastHitboxes(
-              ox, oy, oz, dirX, dirY, dirZ, Math.min(hitT, allyBlockedT),
-              o.pos.x, o.pos.y, o.pos.z, o.height, o.yaw, zoneOut,
-            );
-            if (t >= 0 && t < Math.min(hitT, allyBlockedT)) {
-              if (isAlly) {
-                allyBlockedT = t;
-                allyBlocked = true;
-                hitZone = NO_HIT;
-                hitBot = null;
-                hitPlayer = false;
-              } else {
-                hitT = t;
-                hitZone = zoneOut.zone;
-                hitBot = o;
-                hitPlayer = false;
-              }
-            }
-          }
-
-          const hitFlesh = hitZone >= 0 && hitT <= wallT && (!allyBlocked || hitT <= allyBlockedT);
-          const endT = Math.min(wallT, hitT, allyBlockedT);
-          const hitWorld = !hitFlesh && !allyBlocked && wallHit.surface !== 'none';
-          world.botFired(
-            bot,
-            ox + dirX * endT,
-            oy + dirY * endT,
-            oz + dirZ * endT,
-            hitWorld,
-            scratchNormal.x,
-            scratchNormal.y,
-            scratchNormal.z,
-          );
-
-          if (hitFlesh) {
-            const zoneMult =
-              hitZone === ZONE_HEAD ? spec.headMult : hitZone === ZONE_LEGS ? spec.legMult : 1;
-            const dmg = spec.damage * zoneMult * Math.pow(spec.rangeModifier, hitT / 12.5);
-            const headshot = hitZone === ZONE_HEAD;
-            const isLeg = hitZone === ZONE_LEGS;
-            if (hitBot) {
-              world.damageBot(
-                hitBot,
-                dmg,
-                headshot,
-                isLeg,
-                bot.weapon,
-                bot.name,
-                bot.team,
-                bot.id,
-                false,
-                ox,
-                oz,
-                ox + dirX * hitT,
-                oz + dirZ * hitT,
-              );
-            } else if (hitPlayer) {
-              world.damagePlayer(dmg, headshot, isLeg, bot.weapon, bot.name, bot.team, bot.id, ox, oz);
-            }
-          }
-
-          /* recoil — the same table the player fights, only partly cancelled */
-          const [pk, yk] = patternAt(spec, bot.shotIndex);
-          bot.recoilPitch += pk * DEG;
-          bot.recoilYaw += yk * DEG;
-          bot.recoilHeat = Math.min(1, bot.recoilHeat + 0.13);
-          bot.shotIndex++;
-          bot.lastShotAt = world.time;
+          this.fireRound(bot, spec, coneNow, world);
         }
       } else {
         // idle scan
         bot.pitch += (0 - bot.pitch) * (1 - Math.exp(-6 * dt));
+        this.suppress(bot, spec, coneNow, world, dt);
       }
 
       /* keep inside the arena */
-      bot.pos.x = Math.max(-BOUNDS_CLAMP.x, Math.min(BOUNDS_CLAMP.x, bot.pos.x));
-      bot.pos.z = Math.max(-BOUNDS_CLAMP.z, Math.min(BOUNDS_CLAMP.z, bot.pos.z));
+      bot.pos.x = Math.max(BOUNDS_CLAMP.minX, Math.min(BOUNDS_CLAMP.maxX, bot.pos.x));
+      bot.pos.z = Math.max(BOUNDS_CLAMP.minZ, Math.min(BOUNDS_CLAMP.maxZ, bot.pos.z));
       bot.pos.y = Math.max(0, Math.min(CEILING_Y - bot.height, bot.pos.y));
     }
 
     /* Bodies are separated *after* everyone has moved, so the pass sees one
        consistent set of positions rather than a half-updated list. */
     this.separateBodies(world);
+    for (let i = 0; i < this.bots.length; i++) {
+      if (this.bots[i].alive) this.settleHeight(this.bots[i], dt);
+    }
   }
 }

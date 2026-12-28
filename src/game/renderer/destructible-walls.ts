@@ -17,8 +17,9 @@ import { isReachableFloor } from '../map/map-validate';
 import { raycastSolids } from '../weapons/ballistics';
 import type { AABB, TorchMount, WeaponId } from '../types';
 import { bindTexture, type TextureSet } from './textures';
+import { roughen } from './vault-trim';
 
-const GLTF_LOADER_URL = 'https://esm.sh/three@0.171.0/examples/jsm/loaders/GLTFLoader.js';
+const GLTF_LOADER_URL = 'https://esm.sh/three@0.188.0/examples/jsm/loaders/GLTFLoader.js';
 const WALL_DEBRIS_GLB_URL = '/models/arena/wall-debris.glb';
 
 /** Photogrammetry tile sizes matching real-world centimeter masonry scale. */
@@ -855,6 +856,7 @@ export class DestructibleWallSystem {
         const target = this.debrisMeshes[v];
         const oldGeo = target.geometry;
         target.geometry = meshes[v].geometry;
+        roughen(target.geometry);
         keptGeos.add(meshes[v].geometry);
         oldGeo.dispose();
       }

@@ -8,11 +8,13 @@
  */
 import * as THREE from '../three';
 import { CEILING_Y } from '../constants';
-import { BEAM_LINES, SOLIDS, TORCHES, PICKUPS, MAP_META } from '../map/map-1000';
+import { SOLIDS, TORCHES, PICKUPS, MAP_META } from '../map/active-map';
+import { BEAM_LINES } from '../map/map-1000';
 import type { AABB, WeaponId } from '../types';
 import { bindTexture, type TextureSet } from './textures';
 import { BrazierSystem, type BrazierHit } from './brazier-system';
 import { LightingDirector } from './lighting-director';
+import type { BombEvent } from '../systems/bomb-event';
 import type { PerfProfile } from './perf-config';
 import { PickupSystem, type PickupHit } from './pickup-system';
 import {
@@ -20,6 +22,7 @@ import {
   TILE_BRICK,
   type WallDamageResult,
 } from './destructible-walls';
+import { buildVaultTrim } from './vault-trim';
 
 /* ------------------------------------------------------- geometry utils */
 
@@ -100,9 +103,21 @@ function boxesToGeometry(boxes: AABB[], uvScale: number): THREE.BufferGeometry {
 
 /* ------------------------------------------------------------- builder */
 
+/** Extra controls of maps that change during the match. */
+export interface StagedScene {
+  /** Build a later stage ahead of time. Returns true if there was work to do. */
+  prepare: () => boolean;
+  /** Show the active map stage: its blocks, light and sky. */
+  setStage: (stage: number) => void;
+  update: (ev: BombEvent, dt: number) => void;
+}
+
 export interface StaticScene {
+  /** The night version's fireworks over the garden. */
+  night?: (fireworks: boolean, time: number, dt: number) => void;
   group: THREE.Group;
-  walls: DestructibleWallSystem;
+  staged?: StagedScene;
+  walls: Pick<DestructibleWallSystem, 'onCellBroken'>;
   update: (
     time: number,
     dt?: number,
@@ -229,6 +244,27 @@ function buildCeilingBeamsGeometry(): THREE.BufferGeometry {
     const flange = boxGeo(0.170 * k, 0.024 * k, spanZ, 1.5);
     flange.translate(x, CEILING_Y - 0.104 * k, 0);
     parts.push(flange);
+  }
+
+  // Web stiffeners along every beam, and a bolted plate where beam meets girder.
+  for (const z of beamZs) {
+    for (let x = -spanX / 2 + 0.8; x < spanX / 2 - 0.4; x += 1.6) {
+      const rib = boxGeo(0.03 * k, 0.096 * k, 0.13 * k, 1.5);
+      rib.translate(x, CEILING_Y - 0.052 * k, z);
+      parts.push(rib);
+    }
+    for (const x of girderXs) {
+      const plate = boxGeo(0.27 * k, 0.014 * k, 0.25 * k, 1.5);
+      plate.translate(x, CEILING_Y - 0.132 * k, z);
+      parts.push(plate);
+      for (const dx of [-0.095, 0.095]) {
+        for (const dz of [-0.085, 0.085]) {
+          const bolt = boxGeo(0.032 * k, 0.018 * k, 0.032 * k, 1.5);
+          bolt.translate(x + dx * k, CEILING_Y - 0.147 * k, z + dz * k);
+          parts.push(bolt);
+        }
+      }
+    }
   }
 
   return mergeGeometries(parts);
@@ -437,6 +473,7 @@ export function buildStaticScene(
   bindTexture(textures, 'brickOrm', brickMat, 'aoMap');
   const brickMesh = new THREE.Mesh(brickGeo, brickMat);
   group.add(brickMesh);
+  group.add(buildVaultTrim(brickSolids, SOLIDS, textures));
 
   /* ----------------------------------- destructible 3-part wall braziers */
   const braziers = new BrazierSystem(TORCHES, SOLIDS, textures, profile);

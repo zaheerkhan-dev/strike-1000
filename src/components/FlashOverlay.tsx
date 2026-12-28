@@ -8,6 +8,7 @@ import type { ScreenFxState } from '../game/types';
  *      ghosted, bleached, and lagging behind player head turns + chromatic
  *      double-vision split + blinding whiteout + peripheral recovery haze)
  *   2. M18 Volumetric Smoke inside-cloud fog veil tinted by corridor torchlight
+ *   3. The bomb's flash, one soft fade that covers the map changing underneath
  *
  * Driven directly via `engine.subscribeScreenFx(...)` mutating canvas/DOM refs
  * in place so frame pacing stays silky at 60–240 Hz.
@@ -18,6 +19,7 @@ export function FlashOverlay({ engine }: { engine: GameEngine }) {
   const whiteRef = useRef<HTMLDivElement | null>(null);
   const haloRef = useRef<HTMLDivElement | null>(null);
   const smokeRef = useRef<HTMLDivElement | null>(null);
+  const bombRef = useRef<HTMLDivElement | null>(null);
   const lastSnapId = useRef(-1);
   const lastSmokeKey = useRef(-1);
   const wasActiveRef = useRef(true);
@@ -71,6 +73,13 @@ export function FlashOverlay({ engine }: { engine: GameEngine }) {
     };
 
     const onFx = (fx: ScreenFxState): void => {
+      const veil = bombRef.current;
+      if (veil) {
+        veil.style.display = fx.bombVeil > 0.004 ? 'block' : 'none';
+        veil.style.opacity = fx.bombVeil.toFixed(3);
+        veil.style.background = fx.bombVeilDim ? '#2b1d18' : '#fff8ec';
+      }
+
       const active =
         fx.flashWhite > 0.004 ||
         fx.flashAfterimage > 0.005 ||
@@ -172,6 +181,9 @@ export function FlashOverlay({ engine }: { engine: GameEngine }) {
       data-testid="flash-overlay"
       className="pointer-events-none absolute inset-0 z-[12] overflow-hidden"
     >
+      {/* The bomb's flash */}
+      <div ref={bombRef} data-testid="bomb-veil" className="absolute inset-0 z-[1]" style={{ display: 'none' }} />
+
       {/* Inside M18 smoke cloud fog veil */}
       <div
         ref={smokeRef}

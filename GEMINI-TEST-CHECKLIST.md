@@ -1,0 +1,69 @@
+# STRIKE 1000: test list for The Long Second
+
+Paste this into Gemini. Run the game with `npm run dev`, pick **The Long Second**.
+For every problem, write: what you did, what you saw, what you expected, and any console error.
+
+## Start here
+- [ ] Old map (Sandstone Vault) still plays as before.
+- [ ] 11 bots or fewer: road and beach are shut. No way out of the small map, nothing floating or half-built at the shut doors.
+- [ ] 12 bots or more: road, beach and zip line are open.
+- [ ] Frame rate on the big map with 19 bots, on each graphics setting.
+
+## The story
+- [ ] Siren: sun gets dimmer, red beam sweeps, plane passes, piano sound at 5 seconds.
+- [ ] Bomb: people in the house die, blast freezes halfway, three time slips, finale.
+- [ ] Walk every floor after the bomb. Look for places you get stuck or fall through.
+- [ ] Best-play replay at the end, and "Save best play video" plays back smoothly.
+
+## Rooms (before the bomb)
+- [ ] Hall: coats on a chair, one shoe on the stairs.
+- [ ] Ballroom: scuff marks; shooting near the mic gives an echo.
+- [ ] Dining room: name cards show real player names, bitten cake, wobbling jelly.
+- [ ] Kitchen: smoking pan, fridge drawings, running tap.
+- [ ] Library: ladder, chess board, globe spins when shot.
+- [ ] Side glass rooms: ferns, butterflies, dripping can, fogged glass you can shoot holes into.
+- [ ] Upstairs: four portraits, one helmet that turns to you, steaming tea, billiard balls that roll, curtains.
+- [ ] Roof: pigeons fly off when someone gets close (bots come to look), deckchairs.
+- [ ] Nothing floats, sinks into a floor or sticks through a wall.
+
+## After the bomb
+- [ ] Glass hanging where the dome was; walking through it chimes.
+- [ ] Floating plates, peas, books, frozen tap water, curtains blown outward.
+- [ ] Piano, dinner table and chandelier stuck in the air over the floating path.
+- [ ] Drops around the frozen wave; shots through the wave do half damage.
+- [ ] Rubble you walk into jumps, then stops mid-air.
+
+## Rules
+- [ ] Teammates have a white arrow above the head; it does not show through walls.
+- [ ] Enemies have a thin blue edge; teammates do not.
+- [ ] Flash grenades are shorter under open sky.
+- [ ] Smoke pours down a nearby stair, and drifts a little before the bomb.
+- [ ] Bodies float in the pool.
+- [ ] Bots go around Stopwatch bolts hanging in the air.
+- [ ] Bottles tip over when you walk into them.
+
+## Modes and extras
+- [ ] TDM, Elimination, Free For All.
+- [ ] Night, and each silly mode: Stopwatch, Moon, Broken, Bomb 1st.
+- [ ] Seven clues, the red book, the hidden room, the rewind ending.
+- [ ] Music slows down as the bomb gets near (listen with sound on).
+- [ ] Phone or touch screen: all buttons work.
+
+## New model details
+- [ ] Frame rate on both maps, with the FPS counter on (the models got much more detailed).
+- [ ] Each gun, hip and aimed, reloading: no new part pokes through a hand (look at the thumb on the M4 and Deagle).
+- [ ] New gun parts keep their look when you change skin.
+- [ ] Grenades: the pin still pulls and the lever still flies off.
+- [ ] Weapon pads sit flat, one colour per gun, and stay put when the gun is shot away.
+- [ ] Vault: capstones on low brick walls, stone grit along walls, bolts on the ceiling beams.
+- [ ] Mansion: bomber, clue props, clocks, doors, zip pulley, candles, pigeons. Nothing floating.
+
+## Environment remake (The Long Second)
+- [ ] Walk the whole map: no model sticks out past its collision, nothing blocks a path that used to be open.
+- [ ] Shooting and hiding behind vehicles, rocks and furniture matches what you see.
+- [ ] Frame rate on a weak or integrated graphics PC, with low and high quality settings (tested only on an RTX 4060 Ti).
+- [ ] First load time: the map models are now about 19 MB.
+- [ ] After the bomb: tower, broken roof, doors and debris look right from inside the house.
+- [ ] Doors open and close cleanly and the handles move with the door.
+- [ ] Beach, road, lawn and the view over the walls have no floating or flickering bits.
+- [ ] The second map (Sandstone Vault) still looks and plays the same.

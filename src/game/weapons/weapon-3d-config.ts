@@ -96,7 +96,7 @@ export const WEAPON_3D_CONFIGS: Readonly<Record<WeaponId, Weapon3DConfig>> = {
   1: {
     id: 1,
     isPistol: false,
-    hipBasePos: [0.16, -0.145, -0.31],
+    hipBasePos: [0.195, -0.172, -0.335],
     hipBaseRot: [0.015, 0.082, -0.025],
     adsEyeRelief: { optic: 0.4, iron: 0.6 },
     adsFov: { optic: 44, iron: 46 },
@@ -130,7 +130,7 @@ export const WEAPON_3D_CONFIGS: Readonly<Record<WeaponId, Weapon3DConfig>> = {
   2: {
     id: 2,
     isPistol: false,
-    hipBasePos: [0.16, -0.145, -0.31],
+    hipBasePos: [0.195, -0.17, -0.335],
     hipBaseRot: [0.015, 0.082, -0.025],
     adsEyeRelief: { optic: 0.36, iron: 0.36 },
     adsFov: { optic: 44, iron: 46 },
@@ -164,7 +164,7 @@ export const WEAPON_3D_CONFIGS: Readonly<Record<WeaponId, Weapon3DConfig>> = {
   3: {
     id: 3,
     isPistol: false,
-    hipBasePos: [0.155, -0.14, -0.33],
+    hipBasePos: [0.185, -0.162, -0.355],
     hipBaseRot: [0.014, 0.072, -0.022],
     adsEyeRelief: { optic: 0.36, iron: 0.36 },
     adsFov: { optic: 46, iron: 47 },
@@ -198,7 +198,7 @@ export const WEAPON_3D_CONFIGS: Readonly<Record<WeaponId, Weapon3DConfig>> = {
   4: {
     id: 4,
     isPistol: true,
-    hipBasePos: [0.12, -0.125, -0.4],
+    hipBasePos: [0.145, -0.132, -0.415],
     hipBaseRot: [0.012, 0.055, -0.015],
     adsEyeRelief: { optic: 0.5, iron: 0.5 },
     adsFov: { optic: 48, iron: 48 },
@@ -232,7 +232,7 @@ export const WEAPON_3D_CONFIGS: Readonly<Record<WeaponId, Weapon3DConfig>> = {
   5: {
     id: 5,
     isPistol: false,
-    hipBasePos: [0.165, -0.165, -0.31],
+    hipBasePos: [0.2, -0.176, -0.345],
     hipBaseRot: [0.015, 0.075, -0.022],
     adsEyeRelief: { optic: 0.4, iron: 0.4 },
     adsFov: { optic: 44, iron: 46 },

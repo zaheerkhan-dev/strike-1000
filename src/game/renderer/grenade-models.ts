@@ -11,8 +11,9 @@
  */
 import * as THREE from '../three';
 import type { GrenadeKind } from '../types';
+import { addGrenadeDetails } from './grenade-detail';
 
-const GLTF_LOADER_URL = 'https://esm.sh/three@0.171.0/examples/jsm/loaders/GLTFLoader.js';
+const GLTF_LOADER_URL = 'https://esm.sh/three@0.188.0/examples/jsm/loaders/GLTFLoader.js';
 
 const GRENADE_GLB_URLS: Readonly<Record<GrenadeKind, string>> = {
   he: '/models/grenades/m67.glb',
@@ -24,6 +25,8 @@ export interface GrenadeParts {
   root: THREE.Group;
   bodyFuze: THREE.Object3D;
   pullPinRing: THREE.Object3D;
+  /** Hinged child ring loop pivoted at the cotter-pin eyelet (null on procedural fallback). */
+  pullRingLoop: THREE.Object3D | null;
   safetySpoon: THREE.Object3D;
   /** Original local rest positions (non-zero on procedural fallbacks!) */
   pinRestPos: THREE.Vector3;
@@ -181,6 +184,7 @@ export function loadGrenadeTemplate(kind: GrenadeKind): Promise<CachedTemplate |
       }
 
       calibrateGrenadeMaterials(gltf.scene);
+      addGrenadeDetails(kind, gltf.scene);
 
       let spoonMesh: THREE.Mesh | null = null;
       gltf.scene.traverse((obj) => {
@@ -222,11 +226,13 @@ export function cloneGrenadeGlb(kind: GrenadeKind): GrenadeParts | null {
   const root = tpl.scene.clone(true);
   let bodyFuze: THREE.Object3D | null = null;
   let pullPinRing: THREE.Object3D | null = null;
+  let pullRingLoop: THREE.Object3D | null = null;
   let safetySpoon: THREE.Object3D | null = null;
 
   root.traverse((obj) => {
     const n = obj.name.toLowerCase();
     if (n.includes('bodyfuze')) bodyFuze = obj;
+    else if (n.includes('pullringloop')) pullRingLoop = obj;
     else if (n.includes('pullpin')) pullPinRing = obj;
     else if (n.includes('spoon')) safetySpoon = obj;
   });
@@ -256,6 +262,7 @@ export function cloneGrenadeGlb(kind: GrenadeKind): GrenadeParts | null {
     root,
     bodyFuze: bodyFuze ?? dummy(),
     pullPinRing: pinObj,
+    pullRingLoop,
     safetySpoon: spoonObj,
     pinRestPos: pinObj.position.clone(),
     spoonRestPos: spoonObj.position.clone(),
@@ -327,6 +334,7 @@ export function createFallbackGrenade(kind: GrenadeKind): GrenadeParts {
     root,
     bodyFuze,
     pullPinRing,
+    pullRingLoop: null,
     safetySpoon,
     pinRestPos: pullPinRing.position.clone(),
     spoonRestPos: safetySpoon.position.clone(),

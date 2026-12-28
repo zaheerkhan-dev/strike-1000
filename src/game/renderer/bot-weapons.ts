@@ -112,6 +112,12 @@ function buildAK47(): BotWeaponSpec {
     { geo: barrel(0.015, 0.015, 0.036, 0, 0.082, -0.665), color: DARK_STEEL },
     // Front sight post
     { geo: box(0.014, 0.048, 0.022, 0, 0.112, -0.61), color: DARK_STEEL },
+    // Selector lever, charging handle, rear sight, cleaning rod and sling
+    { geo: box(0.006, 0.012, 0.11, 0.028, 0.08, -0.06, 0.1), color: STEEL },
+    { geo: box(0.02, 0.012, 0.014, 0.032, 0.094, -0.14), color: STEEL },
+    { geo: box(0.018, 0.016, 0.04, 0, 0.132, -0.16), color: DARK_STEEL },
+    { geo: barrel(0.004, 0.004, 0.24, 0, 0.062, -0.51), color: DARK_STEEL },
+    { geo: box(0.008, 0.008, 0.36, -0.028, 0.02, -0.06, -0.05), color: OLIVE },
     // Curved banana magazine (two angled segments)
     { geo: box(0.034, 0.115, 0.062, 0, -0.008, -0.145, 0.18), color: BAKELITE },
     { geo: box(0.033, 0.11, 0.06, 0, -0.102, -0.175, 0.42), color: BAKELITE },
@@ -147,6 +153,13 @@ function buildM4A1(): BotWeaponSpec {
     { geo: barrel(0.015, 0.014, 0.048, 0, 0.084, -0.645), color: DARK_STEEL },
     // Classic A-frame front sight triangle
     { geo: box(0.016, 0.058, 0.036, 0, 0.118, -0.445), color: DARK_STEEL },
+    // Red dot, ejection cover, forward assist and sling loops
+    { geo: barrel(0.02, 0.02, 0.09, 0, 0.165, -0.05, 10), color: POLYMER },
+    { geo: barrel(0.017, 0.017, 0.006, 0, 0.165, -0.096, 10), color: LENS },
+    { geo: box(0.004, 0.022, 0.07, 0.026, 0.078, -0.09), color: STEEL },
+    { geo: barrel(0.008, 0.008, 0.03, 0.028, 0.102, -0.01), color: STEEL },
+    { geo: box(0.006, 0.022, 0.012, -0.018, 0.05, -0.44), color: STEEL },
+    { geo: box(0.006, 0.022, 0.012, -0.022, 0.012, 0.22), color: STEEL },
     // STANAG magazine
     { geo: box(0.032, 0.155, 0.062, 0, -0.024, -0.145, 0.14), color: STEEL },
   ];
@@ -175,6 +188,12 @@ function buildMP5(): BotWeaponSpec {
     // Retractable wire stock
     { geo: box(0.042, 0.014, 0.20, 0, 0.082, 0.13), color: STEEL },
     { geo: box(0.04, 0.095, 0.024, 0, 0.064, 0.235), color: POLYMER },
+    // Drum sight, ejection port, sling loop and stock arms
+    { geo: barrel(0.014, 0.014, 0.022, 0, 0.122, 0.0, 10), color: DARK_STEEL },
+    { geo: box(0.004, 0.02, 0.055, 0.024, 0.084, -0.07), color: STEEL },
+    { geo: box(0.006, 0.022, 0.012, -0.025, 0.07, 0.04), color: STEEL },
+    { geo: box(0.006, 0.01, 0.17, -0.022, 0.066, 0.14), color: STEEL },
+    { geo: box(0.006, 0.01, 0.17, 0.022, 0.066, 0.14), color: STEEL },
     // Curved slim 9mm mag
     { geo: box(0.026, 0.175, 0.044, 0, -0.032, -0.135, 0.18), color: DARK_STEEL },
   ];
@@ -195,6 +214,11 @@ function buildDeagle(): BotWeaponSpec {
     { geo: box(0.036, 0.042, 0.23, 0, 0.062, -0.075), color: SILVER },
     { geo: box(0.032, 0.026, 0.16, 0, 0.034, -0.055), color: DARK_STEEL },
     { geo: box(0.012, 0.012, 0.018, 0, 0.086, -0.17), color: POLYMER },
+    // Rear sight, hammer, trigger guard and the dark of the bore
+    { geo: box(0.022, 0.012, 0.014, 0, 0.088, 0.028), color: POLYMER },
+    { geo: box(0.01, 0.024, 0.016, 0, 0.066, 0.046, -0.5), color: DARK_STEEL },
+    { geo: box(0.012, 0.008, 0.062, 0, 0.006, -0.05), color: DARK_STEEL },
+    { geo: barrel(0.009, 0.009, 0.006, 0, 0.062, -0.192), color: POLYMER },
   ];
 
   return {
@@ -225,6 +249,11 @@ function buildAWP(): BotWeaponSpec {
     { geo: barrel(0.025, 0.025, 0.01, 0, 0.148, -0.28, 10), color: LENS },
     { geo: box(0.024, 0.032, 0.022, 0, 0.118, -0.18), color: STEEL },
     { geo: box(0.024, 0.032, 0.022, 0, 0.118, -0.03), color: STEEL },
+    // Folded bipod, butt pad and bolt knob
+    { geo: barrel(0.006, 0.006, 0.2, -0.014, 0.04, -0.43), color: DARK_STEEL },
+    { geo: barrel(0.006, 0.006, 0.2, 0.014, 0.04, -0.43), color: DARK_STEEL },
+    { geo: box(0.05, 0.11, 0.018, 0, 0.056, 0.302), color: POLYMER },
+    { geo: box(0.022, 0.022, 0.022, 0.062, 0.09, 0.02), color: POLYMER },
     // Bolt handle & box magazine
     { geo: box(0.05, 0.014, 0.014, 0.032, 0.09, 0.02), color: SILVER },
     { geo: box(0.034, 0.085, 0.068, 0, 0.0, -0.11), color: DARK_STEEL },

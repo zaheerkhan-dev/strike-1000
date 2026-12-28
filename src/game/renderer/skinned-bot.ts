@@ -417,17 +417,17 @@ export class SkinnedBotRig {
   }
 
   /** Lowest skinned body Y in world space (<= 0), using 13 anatomical bone clearance spheres. */
-  getFloorDepth(): number {
+  getFloorDepth(floorY = 0): number {
     // Update ancestors (BotModel.group -> BotModel.root) AND children so probe Y never uses stale previous-frame lift!
     this.root.updateWorldMatrix(true, true);
-    let minY = 0;
+    let minY = floorY;
     for (let i = 0; i < this.floorProbes.length; i++) {
       const p = this.floorProbes[i];
       p.bone.getWorldPosition(vTmp);
       const bottom = vTmp.y - p.radius;
       if (bottom < minY) minY = bottom;
     }
-    return minY;
+    return minY - floorY;
   }
 
   /** World-space point directly in front of the CT smoked goggles for blinded hand-shielding IK. */

@@ -6,7 +6,8 @@
  * card (+ slide-over Match Setup), and one unmistakable bottom-right `PLAY` CTA.
  */
 import { ChevronRight, Crosshair, Play, SlidersHorizontal } from 'lucide-react';
-import { LOBBY_KEYART_URL, MAP_VAULT_THUMB_URL } from '../../game/assets/ui/lobby-art-data';
+import { LOBBY_KEYART_URL } from '../../game/assets/ui/lobby-art-data';
+import { mapCard } from '../../game/map/map-list';
 import { SKINS } from '../../game/renderer/skins';
 import type { MatchMode, MatchSettings } from '../../game/types';
 import { WEAPONS } from '../../game/weapons/weapon-specs';
@@ -117,8 +118,8 @@ export function PlayScreen({
           >
             <div className="relative h-[58px] w-[96px] shrink-0 overflow-hidden rounded-[5px] border border-[rgba(255,255,255,0.14)]">
               <img
-                src={MAP_VAULT_THUMB_URL}
-                alt="Sandstone Vault"
+                src={mapCard(settings.map).thumb}
+                alt={mapCard(settings.map).name}
                 className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
               />
             </div>
@@ -128,7 +129,7 @@ export function PlayScreen({
                 {MODE_LABELS[settings.mode]}
               </div>
               <div className="font-heading truncate text-[20px] font-bold uppercase leading-tight tracking-[0.05em] text-[#f8fafc]">
-                Sandstone Vault
+                {mapCard(settings.map).name}
               </div>
               <div className="mt-0.5 text-[11px] text-[#a6b1c2]">
                 {squadTag} · {DIFF_LABELS[settings.difficulty]} ·{' '}
