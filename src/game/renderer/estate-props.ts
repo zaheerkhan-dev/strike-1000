@@ -15,7 +15,8 @@ import type { PerfProfile } from './perf-config';
 
 type Kit = Map<string, PropMesh & { tint: Uint8Array; origin?: number[]; base: number }>;
 
-const CARS = /saloon|taxi|vintage car|^parked /i;
+/** Wrecks only: the cars that drive are drawn by `car-fleet.ts`. */
+const CARS = /saloon|taxi against|broken-down vintage car/i;
 const carKind = (name: string): string => (/saloon/i.test(name) ? 'saloon' : /taxi/i.test(name) ? 'taxi' : /vintage/i.test(name) ? 'vintage' : 'car');
 const ROCKS = /boulder|rockslide|rubble/i;
 const HEDGES = /hedges|trellis/i;
@@ -27,7 +28,6 @@ const PLAIN: Record<string, string> = {
   'Bandstand columns': 'column',
   'Stone lions': 'lion',
   'Sun loungers': 'lounger',
-  'Palm trunks': 'palm',
 };
 
 let kit: Promise<Kit> | undefined;
@@ -80,9 +80,13 @@ async function readKit(file: string): Promise<Kit> {
   return out;
 }
 
+/** The kit, if it has already arrived. */
+let loaded: Kit | null = null;
+export const kitNow = (): Kit | null => loaded;
+
 export function loadKit(): Promise<Kit> {
   // several files, so that each stays under the host's size limit
-  kit ??= Promise.all(['props.bin', 'obstacles.bin', 'vehicles.bin', 'indoors.bin', 'arch.bin', 'scatter.bin'].map(readKit)).then((parts) => new Map(parts.flatMap((p) => [...p])));
+  kit ??= Promise.all(['props.bin', 'obstacles.bin', 'vehicles.bin', 'indoors.bin', 'arch.bin', 'scatter.bin'].map(readKit)).then((parts) => (loaded = new Map(parts.flatMap((p) => [...p]))));
   kit.catch(() => {
     kit = undefined;
   });
@@ -167,7 +171,7 @@ export function dress(k: Kit, def: MapDef, profile: PerfProfile): Dressing {
     } else if (k.has(`o:${name}`)) {
       whole.add(name);
     } else if (PLAIN[name]) {
-      add(PLAIN[name], { ...spot, yaw: PLAIN[name] === 'palm' ? nth++ * 2.1 : 0 });
+      add(PLAIN[name], spot);
     } else if (name === 'Garden bar') {
       add(h > 2 ? 'backbar' : 'bar', spot);
     } else if (HEDGES.test(name)) {

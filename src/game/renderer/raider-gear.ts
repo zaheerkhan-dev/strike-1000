@@ -1,11 +1,12 @@
 /**
- * The other team's own gear: a hood instead of a helmet, and a rucksack with a
- * bedroll, so the two sides differ in outline as well as colour.
+ * Headwear and rucksacks made in code: hoods, caps, beanies, bucket hats,
+ * bandanas and plain hair, so people differ in outline as well as colour.
  *
  * Built in the operator's bind pose (metres, facing -z) and skinned to the same
  * skeleton as every other outfit piece.
  */
 import * as THREE from '../three';
+import type { Headwear } from './character-catalog';
 
 type Weights = [bone: string, share: number][];
 type Shape = { pos: number[]; uv: number[]; idx: number[]; bones: Weights[] };
@@ -85,6 +86,112 @@ function hood(): Shape {
   return s;
 }
 
+/** Middle of the skull, and how far cloth sits off it. */
+const SKULL = { z: -0.055, x: 0.098, d: 0.114 };
+
+/** A dome over the head. `low` is how far down it comes at each angle; 0 is the forehead. */
+function dome(s: Shape, low: (a: number) => number, top: number, grow: number, lump: (a: number, v: number) => number = () => 0): void {
+  const point = (u: number, v: number, inset: number): [number, number, number] => {
+    const a = u * Math.PI * 2;
+    const lift = (v * Math.PI) / 2;
+    const y0 = low(a);
+    const r = Math.cos(lift) ** 0.62;
+    const k = grow - inset + lump(a, v);
+    return [Math.sin(a) * (SKULL.x + k) * r, y0 + (top - y0) * Math.sin(lift) + k * 0.3, SKULL.z - Math.cos(a) * (SKULL.d + k) * r];
+  };
+  sheet(s, 40, 14, (u, v) => point(u, v, 0), () => HEAD);
+  sheet(s, 40, 3, (u, v) => point(1 - u, v * 0.3, 0.006), () => HEAD);
+}
+
+/** A band round the head, rounded at top and bottom. */
+function headband(s: Shape, y: number, h: number, grow: number, thick: number, dip: (a: number) => number = () => 0): void {
+  sheet(s, 40, 10, (u, v) => {
+    const a = u * Math.PI * 2;
+    const b = v * Math.PI * 2;
+    const k = grow + Math.cos(b) * thick;
+    return [Math.sin(a) * (SKULL.x + k), y + dip(a) + (Math.sin(b) * h) / 2, SKULL.z - Math.cos(a) * (SKULL.d + k)];
+  }, () => HEAD);
+}
+
+function cap(): Shape {
+  const s = empty();
+  // Six panels, a button on top, and a peak bent over the brow.
+  dome(s, (a) => 1.712 - 0.012 * (1 - Math.cos(a)) * 0.5, 1.806, 0.004, (a, v) => 0.0018 * Math.abs(Math.sin(a * 3)) * (1 - v));
+  headband(s, 1.712, 0.022, 0.005, 0.0025, (a) => -0.006 * (1 - Math.cos(a)));
+  pillow(s, 0, 1.81, SKULL.z, 0.014, 0.008, 0.014, HEAD, 0.8);
+  for (const under of [0, 1]) {
+    sheet(s, 22, 8, (u, v) => {
+      const a = (under ? 0.5 - u : u - 0.5) * 2.1;
+      const out = v * 0.076 * Math.cos(a * 0.78);
+      const x = Math.sin(a) * (SKULL.x + 0.004) + Math.sin(a) * out * 0.25;
+      return [x, 1.714 - 0.022 * v - 0.034 * (x / 0.1) ** 2 * (0.4 + v * 0.6) - under * 0.004, SKULL.z - Math.cos(a) * (SKULL.d + 0.004) - out];
+    }, () => HEAD);
+  }
+  return s;
+}
+
+function beanie(): Shape {
+  const s = empty();
+  // Ribbed knit, slouching a little at the back, with a turned up cuff.
+  dome(s, () => 1.71, 1.822, 0.006, (a, v) => 0.0016 * Math.sin(a * 44) + 0.012 * Math.max(0, -Math.cos(a)) * Math.sin(v * Math.PI));
+  headband(s, 1.712, 0.044, 0.01, 0.0055, (a) => -0.012 * (1 - Math.cos(a)));
+  return s;
+}
+
+function bucket(): Shape {
+  const s = empty();
+  dome(s, () => 1.715, 1.812, 0.006);
+  for (const under of [0, 1]) {
+    sheet(s, 44, 6, (u, v) => {
+      const a = (under ? 1 - u : u) * Math.PI * 2;
+      const k = 0.006 + v * 0.052 + 0.003 * Math.sin(a * 5 + 1) * v;
+      return [Math.sin(a) * (SKULL.x + k), 1.722 - 0.034 * v - under * 0.003 + 0.004 * Math.sin(a * 3) * v, SKULL.z - Math.cos(a) * (SKULL.d + k)];
+    }, () => HEAD);
+  }
+  headband(s, 1.724, 0.014, 0.007, 0.0025);
+  return s;
+}
+
+/** Tied over the nose and mouth, a point hanging down the chest, knotted behind; and one round the head. */
+function bandana(): Shape {
+  const s = empty();
+  for (const inside of [0, 1]) {
+    sheet(s, 40, 10, (u, v) => {
+      const a = (inside ? 0.5 - u : u - 0.5) * Math.PI * 2;
+      const front = Math.max(0, Math.cos(a));
+      const y0 = 1.592 - 0.125 * front ** 5;
+      const y1 = 1.612 + 0.034 * front ** 1.5;
+      const y = y0 + (y1 - y0) * v;
+      // Out over the nose, in under the chin.
+      const nose = 0.012 * front ** 8 * smooth(0.6, 1, v);
+      const chin = 0.03 * front * smooth(0.55, 0, v);
+      const fold = 0.003 * Math.sin(v * 22 + a * 3);
+      const k = nose - chin + fold - inside * 0.004 - 0.006;
+      return [Math.sin(a) * (SKULL.x + k), y, SKULL.z - Math.cos(a) * (SKULL.d + k)];
+    }, () => HEAD);
+  }
+  pillow(s, 0, 1.6, SKULL.z + SKULL.d + 0.008, 0.036, 0.024, 0.02, HEAD, 0.6);
+  dome(s, (a) => 1.728 - 0.022 * (1 - Math.cos(a)), 1.796, 0.001);
+  pillow(s, 0, 1.688, SKULL.z + SKULL.d + 0.004, 0.032, 0.022, 0.02, HEAD, 0.6);
+  for (const side of [-1, 1]) pillow(s, side * 0.014, 1.65, SKULL.z + SKULL.d + 0.012, 0.016, 0.062, 0.006, HEAD, 0.6);
+  return s;
+}
+
+function hair(): Shape {
+  const s = empty();
+  const line = (a: number): number => {
+    const c = Math.cos(a);
+    // High over the brow, round the ears, down to the collar behind.
+    return c > 0 ? 1.742 - 0.05 * (1 - c) : 1.692 - 0.085 * smooth(0, 0.9, -c);
+  };
+  for (let layer = 0; layer < 3; layer++) {
+    dome(s, (a) => line(a) + layer * 0.006, 1.783 + layer * 0.005, -0.003 + layer * 0.0035, (a, v) => 0.004 * Math.sin(a * 31 + layer * 2 + v * 9) * Math.sin(v * 17 + a * 5) + 0.006 * Math.max(0, Math.cos(a)) * v);
+  }
+  return s;
+}
+
+const HEADWEAR: Record<Headwear, () => Shape> = { hood, cap, beanie, bucket, bandana, hair };
+
 /** A box with rounded corners, squashed out of a sphere. */
 function pillow(s: Shape, x: number, y: number, z: number, w: number, h: number, d: number, bones: Weights, square = 0.32): void {
   const pull = (v: number): number => Math.sign(v) * Math.abs(v) ** square;
@@ -159,13 +266,18 @@ function skinned(s: Shape, joints: readonly string[], material: THREE.Material, 
   return mesh;
 }
 
+let cloth: THREE.CanvasTexture | null = null;
+
 /** Mesh groups by name, skinned to the base operator's joints in their own order. */
-export function buildRaiderGear(joints: readonly string[]): Map<string, THREE.SkinnedMesh[]> {
-  const map = weave();
-  const cloth = (color: number): THREE.MeshStandardMaterial => new THREE.MeshStandardMaterial({ color, map, roughness: 0.93, metalness: 0, side: THREE.DoubleSide });
-  const strap = new THREE.MeshStandardMaterial({ color: 0x1c1712, roughness: 0.6, metalness: 0.15, side: THREE.DoubleSide });
-  return new Map([
-    ['Raider_Hood', [skinned(hood(), joints, cloth(0x8f3f22), 'Raider_Hood')]],
-    ['Raider_Pack', [skinned(rucksack(), joints, cloth(0x7d6a42), 'Raider_Pack'), skinned(strapsAndBuckles(), joints, strap, 'Raider_Straps')]],
-  ]);
+export function buildRaiderGear(joints: readonly string[], { kind, color, pack }: { kind: Headwear; color: number; pack: number }): Map<string, THREE.SkinnedMesh[]> {
+  cloth ??= weave();
+  const map = cloth;
+  const woven = (hex: number): THREE.MeshStandardMaterial => new THREE.MeshStandardMaterial({ color: hex, map, roughness: kind === 'hair' ? 0.62 : 0.93, metalness: 0, side: THREE.DoubleSide });
+  const gear = new Map([['Raider_Hood', [skinned(HEADWEAR[kind](), joints, woven(color), 'Raider_Hood')]]]);
+  if (pack) {
+    const strap = new THREE.MeshStandardMaterial({ color: 0x1c1712, roughness: 0.6, metalness: 0.15, side: THREE.DoubleSide });
+    const canvas = new THREE.MeshStandardMaterial({ color: pack, map, roughness: 0.93, side: THREE.DoubleSide });
+    gear.set('Raider_Pack', [skinned(rucksack(), joints, canvas, 'Raider_Pack'), skinned(strapsAndBuckles(), joints, strap, 'Raider_Straps')]);
+  }
+  return gear;
 }

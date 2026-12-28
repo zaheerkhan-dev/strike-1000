@@ -208,14 +208,35 @@ const RECIPES = {
   crumble: () => rubble(cut(1.3).hiss(0, 0.05, 1.1, 90, 4000, { to: 900 }).thump(0, 130, 48, 0.12, 0.8), 30, 0.03, 1, 0.42),
   glass: () => shards(cut(1.25).hiss(0, 0.05, 1.1, 1800, 14000), 34, 0.005, 0.95, 0.15),
   chime: () => shards(cut(1.1), 3, 0, 0.25, 0.22),
-  kick: () => cut(0.6).thump(0, 125, 46, 0.14, 1).hiss(0, 0.05, 1.1, 120, 3200).ring(0.004, 0.55, WOOD).ring(0.09, 0.2, HEAVY_STEEL).ring(0.17, 0.25, WOOD),
+  /** A boot on oak: the slap, the panel booming, the lock tearing out, then the leaf hitting the wall. */
+  kick: () => {
+    const c = cut(1.15).hiss(0, 0.012, 1.4, 900, 7000).thump(0, 142, 44, 0.17, 1.5).hiss(0.002, 0.09, 1.3, 90, 2300, { to: 500 }).ring(0.003, 0.8, WOOD).drive(1.6);
+    c.many(18, 0.008, 0.16, (t) => c.hiss(t, rnd(0.004, 0.018), rnd(0.2, 0.6), 700, rnd(2500, 7500)).ring(t, rnd(0.1, 0.3), WOOD));
+    c.ring(0.02, 0.3, HEAVY_STEEL).ring(0.05, 0.16, STEEL);
+    c.thump(0.2, 105, 40, 0.13, 0.85).hiss(0.2, 0.06, 0.6, 100, 1700).ring(0.205, 0.4, WOOD);
+    return c.many(6, 0.3, 0.75, (t) => c.hiss(t, 0.02, rnd(0.04, 0.14), 500, 3200).ring(t, rnd(0.03, 0.09), WOOD));
+  },
+  /** The handle going down, the bolt drawing back, the door leaving its frame. */
   latch: () => {
-    const c = clack(cut(0.6), 0, 0.28);
-    // A dry hinge: the wood sticks and slips.
-    let t = 0.08;
-    for (let i = 0; i < 26; i++) c.ring((t += rnd(0.009, 0.018)), 0.05, [[rnd(420, 520), 0.012, 1], [rnd(960, 1120), 0.008, 0.6]]);
+    const c = cut(0.42).hiss(0, 0.09, 0.12, 700, 3400, { attack: 0.03 }).ring(0.05, 0.05, STEEL);
+    clack(clack(c, 0.1, 0.42, 0.75), 0.15, 0.24, 0.55);
+    return c.thump(0.19, 120, 74, 0.05, 0.34).hiss(0.19, 0.07, 0.2, 140, 1100, { attack: 0.01 });
+  },
+  /** Old hinges: slow slips of wood on iron, each lower than a squeak. */
+  hinge: () => {
+    const c = cut(0.95).hiss(0, 0.75, 0.05, 160, 900, { attack: 0.2 });
+    let t = 0.03;
+    const f = rnd(235, 300);
+    for (let i = 0; t < 0.72; i++) {
+      const k = t / 0.72;
+      const hz = f * (1 + 0.35 * Math.sin(k * 3) + rnd(-0.02, 0.02));
+      c.ring(t, 0.1 * Math.sin(Math.PI * Math.min(1, k + 0.12)), [[hz, 0.022, 1], [hz * 2.03, 0.016, 0.6], [hz * 3.1, 0.01, 0.35]]);
+      t += rnd(0.011, 0.017) + (i % 11 === 10 ? 0.03 : 0);
+    }
     return c;
   },
+  /** Pulled to: the leaf meets the frame and the bolt drops home. */
+  shut: () => clack(cut(0.5).hiss(0, 0.05, 0.16, 120, 900, { attack: 0.03 }).thump(0.05, 125, 52, 0.09, 0.95).hiss(0.05, 0.04, 0.55, 110, 1600).ring(0.052, 0.4, WOOD), 0.075, 0.34, 0.7),
   blast: explosion(2.6, 1),
   bigBlast: explosion(3.4, 1.5),
   bang: () => cut(1.1).hiss(0, 0.03, 2.2, 900, 16000).hiss(0, 0.12, 1.2, 150, 6000, { to: 900 }).thump(0, 170, 60, 0.12, 0.8).drive(2.6).hiss(0.05, 0.8, 0.3, 200, 2400, { to: 500, attack: 0.03 }),
@@ -237,20 +258,26 @@ const RECIPES = {
   ball: () => cut(0.12).ring(0, 0.6, [[1980, 0.022, 1], [3420, 0.015, 0.7], [5600, 0.009, 0.4]]).hiss(0, 0.004, 0.5, 1500, 9000),
   tock: () => cut(0.1).hiss(0, 0.004, 0.7, 1800, 9000).ring(0, 0.4, [[1720, 0.014, 1], [2890, 0.01, 0.7], [640, 0.022, 0.6]]),
   crackle: () => cut(0.12).hiss(0, 0.004, 0.9, 1500, 11000).hiss(rnd(0.02, 0.08), 0.003, 0.5, 2500, 12000),
-  horn: () => {
-    // Two reeds, a little out of tune, through a tin trumpet.
-    const c = cut(0.34);
-    const d = c.data;
-    for (let i = 0; i < d.length; i++) {
-      const t = i / RATE;
-      const reed = (hz: number): number => Math.tanh(3 * Math.sin(2 * Math.PI * hz * t + 0.5 * Math.sin(4 * Math.PI * hz * t)));
-      d[i] = (reed(417) + reed(526)) * 0.34 * Math.min(1, t / 0.012, (0.32 - t) / 0.03) * (0.96 + 0.04 * Math.random());
-      if (t > 0.32) d[i] = 0;
-    }
-    let l = 0;
-    for (let i = 0; i < d.length; i++) d[i] = l += (d[i] - l) * 0.34;
+  /** Handle, seal letting go, a stay clicking open. */
+  carOpen: () => clack(clack(cut(0.5), 0, 0.4, 0.7).hiss(0.03, 0.12, 0.2, 200, 1800, { attack: 0.02 }), 0.2, 0.16, 0.6).thump(0.02, 120, 70, 0.05, 0.4),
+  /** A heavy door pulled shut: air, thud, latch. */
+  carShut: () => clack(cut(0.45).hiss(0, 0.05, 0.3, 120, 900, { attack: 0.02 }).thump(0.045, 105, 46, 0.09, 1).hiss(0.045, 0.05, 0.6, 90, 1500), 0.055, 0.3, 0.6),
+  /** The starter turning it over, then it catches. */
+  carStart: () => {
+    const c = cut(1.3);
+    for (let i = 0; i < 9; i++) c.thump(0.05 + i * 0.058, 92, 60, 0.032, 0.35).hiss(0.05 + i * 0.058, 0.03, 0.2, 260, 1500);
+    c.thump(0.6, 95, 42, 0.2, 1).hiss(0.6, 0.34, 0.8, 60, 900, { to: 240, attack: 0.02 });
+    for (let i = 0; i < 9; i++) c.thump(0.66 + i * 0.046, 80, 48, 0.034, 0.5 * (1 - i / 11));
     return c;
   },
+  /** Sheet metal folding, plastic, and bits landing. */
+  crunch: () => {
+    const c = cut(1.1).thump(0, 130, 42, 0.13, 1.1).hiss(0, 0.06, 1.3, 110, 3600, { to: 900 }).ring(0, 0.3, HEAVY_STEEL).drive(1.7);
+    c.many(26, 0.01, 0.3, (t) => c.hiss(t, rnd(0.008, 0.03), rnd(0.15, 0.5), 300, rnd(1800, 6500)));
+    return c.many(9, 0.2, 0.9, (t) => c.ring(t, rnd(0.03, 0.1), STEEL));
+  },
+  /** A shoulder of cloth and bone against a bonnet. */
+  bump: () => cut(0.5).thump(0, 150, 48, 0.12, 1.1).hiss(0, 0.05, 0.8, 100, 1500).ring(0.004, 0.12, HEAVY_STEEL).hiss(0.05, 0.12, 0.25, 250, 1600, { attack: 0.02 }),
 } satisfies Record<string, () => Cut>;
 
 export type Sound = keyof typeof RECIPES;
@@ -291,6 +318,19 @@ export class Foley {
       setTimeout(next, 30);
     };
     setTimeout(next, 200);
+  }
+
+  /** Make takes for up to `ms`. Returns the share of all takes that exist. */
+  prepare(ms: number): number {
+    const names = Object.keys(RECIPES) as Sound[];
+    const until = performance.now() + ms;
+    for (const n of names) {
+      while ((this.takes.get(n)?.length ?? 0) < TAKES) {
+        if (performance.now() > until) return names.reduce((k, q) => k + (this.takes.get(q)?.length ?? 0), 0) / (names.length * TAKES);
+        this.make(n);
+      }
+    }
+    return 1;
   }
 
   private make(name: Sound): AudioBuffer {

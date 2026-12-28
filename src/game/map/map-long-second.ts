@@ -400,8 +400,8 @@ function mansionBoxes(stage: Stage): Box[] {
 const WALKABLE = new Set(['rock', 'ground', 'grate', 'landing', 'stair', 'floor', 'balcony', 'roof walk', 'hanging slab', 'sill']);
 /** Built parts, as opposed to things standing about in them. */
 const STRUCTURE = new Set([...WALKABLE, 'wall', 'garage door', 'edge', 'sea edge', 'lodge roof', 'screen wall', 'garden wall', 'cliff buttress', 'high roof', 'parapet', 'clock tower', 'dome rim', 'dome']);
-/** Above this a crate or a car is cover, not a perch. */
-const MAX_PERCH = 1.5;
+/** Above this a hedge or a bush is cover, not a perch; anything sturdy can be hauled up onto. */
+const MAX_PERCH = { soft: 1.5, sturdy: 2.35 };
 
 function toSolid([x0, x1, z0, z1, y0, y1, mat, name]: Box): AABB {
   const structure = STRUCTURE.has(name);
@@ -410,7 +410,7 @@ function toSolid([x0, x1, z0, z1, y0, y1, mat, name]: Box): AABB {
     kind: structure ? 'stone' : 'brick',
     mat,
     name,
-    noStand: structure ? !WALKABLE.has(name) : y1 - y0 > MAX_PERCH || y0 % UP === SLIDE_GAP,
+    noStand: structure ? !WALKABLE.has(name) : y1 - y0 > (mat === 'soft' ? MAX_PERCH.soft : MAX_PERCH.sturdy) || y0 % UP === SLIDE_GAP,
     unseen: name === 'sea edge',
   };
 }

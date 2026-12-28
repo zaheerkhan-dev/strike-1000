@@ -8,8 +8,8 @@ import { LIFT } from '../map/map-long-second';
 import type { AABB } from '../types';
 import type { PropMesh } from './estate-blocks';
 import { GLOWING, SHINY, SURF, TURNED } from './surfaces';
+import { olive, palm, type Part } from './trees';
 
-type Part = [geo: THREE.BufferGeometry, surf: number, color: number];
 
 const METAL = SURF.paint + SHINY + TURNED;
 const cyl = (top: number, bottom: number, h: number, n = 12, open = false): THREE.BufferGeometry => new THREE.CylinderGeometry(top, bottom, h, n, 1, open).translate(0, h / 2, 0);
@@ -34,6 +34,8 @@ function fuse(parts: Part[], x: number, y: number, z: number): PropMesh {
   for (const [g, s, hex] of parts) {
     const p = g.attributes.position;
     const n = g.attributes.normal;
+    // A part may carry its own shades, on top of its colour.
+    const own = g.attributes.color;
     c.setHex(hex);
     for (let i = 0; i < p.count; i++) {
       const k = (at + i) * 3;
@@ -44,6 +46,11 @@ function fuse(parts: Part[], x: number, y: number, z: number): PropMesh {
       normal[k + 1] = n.getY(i);
       normal[k + 2] = n.getZ(i);
       c.toArray(color, k);
+      if (own) {
+        color[k] *= own.getX(i);
+        color[k + 1] *= own.getY(i);
+        color[k + 2] *= own.getZ(i);
+      }
       surf[at + i] = s;
     }
     if (g.index) for (let i = 0; i < g.index.count; i++) index.push(g.index.getX(i) + at);
@@ -67,34 +74,6 @@ function fountain(): Part[] {
     const a = (i / 16) * Math.PI * 2;
     out.push([new THREE.CylinderGeometry(0.018, 0.03, 1.3, 5).translate(1.44, 1.25, 0).rotateY(a), SURF.paint + SHINY, 0xc9ecf2]);
     if (i % 2) out.push([new THREE.CylinderGeometry(0.012, 0.02, 0.8, 5).translate(0.76, 2.3, 0).rotateY(a), SURF.paint + SHINY, 0xc9ecf2]);
-  }
-  return out;
-}
-
-function tree(x: number, z: number, lean: boolean): Part[] {
-  const r = rng(x * 3.1 + z * 7.7);
-  const h = 3.1 + r() * 0.7;
-  const bark = 0x9a8064;
-  const out: Part[] = [[cyl(0.13, 0.24, h, 9), SURF.timber + TURNED, bark]];
-  for (let i = 0; i < 5; i++) {
-    const a = (i / 5) * Math.PI * 2 + r();
-    out.push([cyl(0.035, 0.1, 1.5, 6).rotateZ(0.75 + r() * 0.35).rotateY(a).translate(0, h - 0.6 + r() * 0.4, 0), SURF.timber + TURNED, bark]);
-  }
-  const greens = [0xb9d27c, 0x9cc066, 0xcddc8c, 0x86ab58];
-  const n = lean ? 6 : 11;
-  for (let i = 0; i < n; i++) {
-    const a = (i / n) * Math.PI * 2 * 1.618;
-    const out2 = i === 0 ? 0 : 0.7 + r() * 0.9;
-    const size = 0.75 + r() * 0.55;
-    const g = new THREE.IcosahedronGeometry(size, 1).scale(1, 0.72, 1);
-    const p = g.attributes.position as THREE.BufferAttribute;
-    // Ragged clumps, not balls.
-    for (let v = 0; v < p.count; v++) {
-      const k = 0.86 + 0.28 * Math.abs(Math.sin(p.getX(v) * 9.1 + p.getY(v) * 7.3 + p.getZ(v) * 11.7 + i));
-      p.setXYZ(v, p.getX(v) * k, p.getY(v) * k, p.getZ(v) * k);
-    }
-    g.translate(Math.cos(a) * out2, h + 0.35 + r() * 1.1, Math.sin(a) * out2);
-    out.push([g, SURF.leaves, greens[i % 4]]);
   }
   return out;
 }
@@ -167,7 +146,7 @@ function lampPost(): Part[] {
 
 /** Lamps down both avenues, round the forecourt and through the vineyard. Slim enough to walk past. */
 const LAMPS: [number, number][] = [
-  [19, -21.8], [24.2, -17], [19, -8], [24.2, 2.6], [36.6, 3.8], [44.4, -21.8], [6, -28.2], [6, -38.4], [18, -26], [18, -42.8], [24.2, 7], [44.4, 7.6], [6.4, 17.4], [6.4, 27.6], [30.4, 28.6], [40, -46],
+  [19, -21.8], [24.2, -17], [19, -8], [24.2, 2.6], [36.6, 3.8], [43.8, -21.8], [50.4, -21.8], [6, -28.2], [6, -38.4], [18, -26], [18, -42.8], [24.2, 7], [40, 7.4], [50.4, 7.6], [6.4, 17.4], [6.4, 27.6], [30.4, 28.6], [40, -46],
 ];
 
 /** The model for a box of the outer grounds, or null when the kit or the plain box will do. */
@@ -179,7 +158,8 @@ export function groundsProp(b: AABB, lean: boolean): PropMesh | 'skip' | null {
   const x = (b.minX + b.maxX) / 2;
   const z = (b.minZ + b.maxZ) / 2;
   if (name === 'Fountain') return h < 1 ? fuse(fountain(), x, b.minY, z) : 'skip';
-  if (name === 'Orchard trees') return fuse(tree(x, z, lean), x, b.minY, z);
+  if (name === 'Orchard trees') return fuse(olive(rng(x * 3.1 + z * 7.7), lean), x, b.minY, z);
+  if (name === 'Palm trunks') return fuse(palm(rng(x * 5.3 + z * 2.9), h, lean), x, b.minY, z);
   if (name === 'Hay bales') return fuse(hay(w, h, d), x, b.minY, z);
   if (name === 'Beach huts') return fuse(hut(w, h, d, [0x3f8fa8, 0xc8483a, 0xe0a63a, 0x4b8a5a][Math.floor(Math.abs(x)) % 4]), x, b.minY, z);
   if (/^(Wine|Bandstand|Delivery|Beach) crates$|^Cottage table$/.test(name)) return fuse(crates(w, h, d), x, b.minY, z);

@@ -8,16 +8,20 @@ import { ACTIVE_MAP, deepSurface, SOLIDS } from '../map/active-map';
 import type { Spot3 } from '../map/map-def';
 import { solidsNear } from '../map/solid-grid';
 import { solidUnder } from '../map/walk';
+import { findLedge } from '../physics/player-physics';
+import { CarFleet } from '../renderer/car-fleet';
 import type { PerfProfile } from '../renderer/perf-config';
 import { ReactiveVisuals } from '../renderer/reactive-visuals';
 import { SecretVisuals } from '../renderer/secret-visuals';
 import { Life } from '../renderer/life';
+import type * as THREE from '../three';
 import type { MansionHudState } from '../types';
 import type { ShotPath } from '../weapons/shot-path';
 import type { BombEvent } from './bomb-event';
 import { Dares, type DareWorld, type KillFacts } from './dares';
 import { BY_NOBODY, BY_PLAYER, type Host, type Rank } from './host';
 import { Reactive } from './reactive';
+import { Vehicles, type Pedals } from './vehicles';
 import { Secrets } from './secrets';
 import { Stopwatch } from './stopwatch';
 
@@ -58,6 +62,10 @@ export class Mansion {
   readonly dares: Dares;
   readonly visuals: ReactiveVisuals;
   readonly secrets: Secrets;
+  readonly vehicles: Vehicles;
+  readonly fleet: CarFleet;
+  /** Feet and hands of whoever drives; the engine writes them every step. */
+  readonly pedals: Pedals = { gas: 0, steer: 0, hand: false };
   private readonly secretVisuals: SecretVisuals;
   private readonly life: Life;
   private birdsDown = 0;
@@ -88,6 +96,9 @@ export class Mansion {
     this.visuals.group.add(this.secretVisuals.group);
     this.life = new Life(host, profile, () => host.bots.map((b) => b.name));
     this.visuals.group.add(this.life.group);
+    this.vehicles = new Vehicles(host, (box, x, z) => this.reactive.ram(box, x, z));
+    this.fleet = new CarFleet(this.vehicles, this.visuals, host.sound, profile, opt.reducedFx);
+    this.visuals.group.add(this.fleet.group);
     this.dares = new Dares((title) => {
       host.sound.reward();
       opt.refillGrenades();
@@ -138,6 +149,11 @@ export class Mansion {
     };
   }
 
+  /** Characters and models that must be there before the first fight. */
+  prepare(): Promise<void> {
+    return this.fleet.prepare();
+  }
+
   onSiren(): void {
     this.phase = 'siren';
     this.reactive.siren();
@@ -151,6 +167,7 @@ export class Mansion {
     this.reactive.setStage();
     if (stage > 0) this.stopwatch.setPhase('after');
     this.visuals.setStage();
+    this.vehicles.setStage();
     this.campers.clear();
   }
 
@@ -161,13 +178,14 @@ export class Mansion {
   onKill(k: KillFacts): void {
     const p = this.host.body.pos;
     const on = solidUnder(solidsNear(SOLIDS, p.x, p.z), p.x, p.z, 0.32, p.y)?.name ?? '';
-    const a = this.reactive.alarm;
-    this.dares.onKill(k, this.dareWorld(), p, on, a && { x: a.x, z: a.z, mine: a.by === BY_PLAYER });
+    this.dares.onKill(k, this.dareWorld(), on);
   }
 
   onDeath(who: number, x: number, y: number, z: number): void {
     this.stopwatch.onDeath(who, x, y, z);
-    if (who === BY_PLAYER) this.reactive.letGo();
+    if (who !== BY_PLAYER) return;
+    this.reactive.letGo();
+    this.vehicles.leave();
   }
 
   onSpawn(): void {
@@ -181,6 +199,7 @@ export class Mansion {
   /** Any explosion a person could have set off. */
   onBlast(x: number, y: number, z: number, by: number): void {
     this.reactive.onBlast(x, y, z, by);
+    this.vehicles.onBlast(x, y, z, by);
     this.life.flock.blast(x, y, z);
   }
 
@@ -199,6 +218,7 @@ export class Mansion {
 
   onShot(path: ShotPath, ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, end: number, damage: number, by: number): void {
     this.reactive.onShot(path, ox, oy, oz, dx, dy, dz, end, damage, by);
+    this.vehicles.onShot(path, end, damage, by);
     this.stopwatch.shotAt(ox, oy, oz, dx, dy, dz, end);
     if (this.life.onShot(ox, oy, oz, dx, dy, dz, end) && by === BY_PLAYER && this.birdsDown++ === 0) this.say(4, 'NICE SHOT', 'That pigeon did nothing to you');
     if (by === BY_PLAYER) this.secrets.onShot(ox, oy, oz, dx, dy, dz, end, by, this.bomb);
@@ -213,6 +233,7 @@ export class Mansion {
     this.bomb = bomb;
     this.secrets.update(dt, bomb, this.opt.scoped());
     this.reactive.update(dt, bomb.phase === 'party');
+    this.vehicles.update(dt, this.pedals);
     const taken = this.stopwatch.update(dt);
     if (taken) {
       this.dares.onTakeStopwatch(this.phase);
@@ -311,6 +332,40 @@ export class Mansion {
     return this.reactive.mistBlocks(ax, ay, az, bx, by, bz);
   }
 
+  /** What the use key does here. */
+  prompt(): MansionHudState['prompt'] {
+    if (!this.host.alive || this.vehicles.driving) return null;
+    return this.reactive.prompt() ?? (this.vehicles.reachable() ? 'drive' : null);
+  }
+
+  /** The use key. */
+  use(): void {
+    const v = this.vehicles;
+    if (v.driving) {
+      if (v.driving.seated > 0.6) v.leave();
+      return;
+    }
+    if (this.reactive.prompt()) {
+      this.reactive.use(false);
+      return;
+    }
+    const car = v.reachable();
+    if (car) v.enter(car);
+  }
+
+  private ledge(): MansionHudState['ledge'] {
+    const { body, alive, yaw } = this.host;
+    if (!alive || this.vehicles.driving || !body.grounded || body.climb) return null;
+    const found = findLedge(body, -Math.sin(yaw), -Math.cos(yaw), SOLIDS);
+    return found && (found.kind === 'over' ? 'over' : 'up');
+  }
+
+  private carState(): MansionHudState['car'] {
+    const v = this.vehicles.driving;
+    if (!v) return null;
+    return { name: v.spec.label, kmh: this.vehicles.kmh(), health: Math.max(0, Math.ceil((v.health / v.spec.health) * 100)), inside: this.vehicles.inside, burning: v.fuse >= 0 };
+  }
+
   hud(stopwatchOut: boolean): MansionHudState {
     const s = this.stopwatch;
     const d = this.dares.current;
@@ -323,19 +378,22 @@ export class Mansion {
       daresDone: this.dares.done,
       breath: Math.max(0, this.breath / BREATH),
       underwater: this.underwater,
-      prompt: this.host.alive ? this.reactive.prompt() : null,
+      prompt: this.prompt(),
+      ledge: this.ledge(),
+      car: this.carState(),
       stopwatch: s.heldByPlayer || s.hanging > 0 ? { out: stopwatchOut, bolts: s.bolts, hanging: s.hanging } : null,
       powerCut: this.reactive.powerCut > 0,
       camping: this.campingNow,
     };
   }
 
-  draw(dt: number): void {
+  draw(dt: number, alpha: number, camera: THREE.Camera, frustum: THREE.Frustum): void {
     this.stopwatch.draw(this.host.time);
     const b = this.bomb;
     const wind = !b ? 0.35 : b.phase === 'party' ? 0.35 : b.phase === 'siren' ? 1.1 - b.countdown / 40 : b.slipT >= 0 ? 1.2 : 0;
     this.life.update(dt, this.host.time, ACTIVE_MAP.stage, wind);
     if (this.bomb) this.secretVisuals.update(this.bomb, ACTIVE_MAP.stage, this.bomb.rewinding);
+    this.fleet.update(dt, alpha, this.host.time, camera, frustum);
     this.visuals.update(dt, this.host.time);
   }
 
@@ -349,6 +407,8 @@ export class Mansion {
     this.dares.reset();
     this.visuals.setStage();
     this.visuals.reset();
+    this.vehicles.reset();
+    this.fleet.reset();
     this.line = this.waiting = null;
     this.lastEventAt = -99;
     this.campers.clear();
@@ -364,6 +424,8 @@ export class Mansion {
     this.secrets.reset();
     this.secretVisuals.dispose();
     this.life.dispose();
+    this.vehicles.dispose();
+    this.fleet.dispose();
     this.reactive.reset();
     this.stopwatch.dispose();
     this.visuals.dispose();

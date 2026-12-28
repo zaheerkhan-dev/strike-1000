@@ -40,9 +40,10 @@ const LIST: Dare[] = [
   { id: 'tightrope', title: 'TIGHTROPE', detail: 'Get a kill standing on the floating path', open: (w) => w.phase === 'after' && w.slip < 3 },
   { id: 'lowtide', title: 'LOW TIDE', detail: 'Go from the beach to the crater without dying', open: (w) => w.phase === 'after' },
   { id: 'door', title: 'WRONG DOOR', detail: 'Get a kill through a car door or a crate', open: () => true },
-  { id: 'awake', title: 'RUDE AWAKENING', detail: 'Set off a car alarm, then get a kill beside it', open: () => true },
+  { id: 'hitrun', title: 'HIT AND RUN', detail: 'Run someone over with a car', open: (w) => w.phase !== 'siren' },
+  { id: 'knock', title: 'KNOCK KNOCK', detail: 'Kick a door in on someone', open: (w) => w.phase === 'party' },
 ];
-const BOXY = /saloon|Taxi|vintage car|sports car|^Parked|Pickup|crate|van$|truck|bus/i;
+const BOXY = /saloon|Taxi|vintage car|sports car|^Drive |Pickup|crate|van$|truck|bus/i;
 
 export class Dares {
   current: Dare | null = null;
@@ -104,7 +105,7 @@ export class Dares {
     if (phase === 'siren') this.greedy = true;
   }
 
-  onKill(k: KillFacts, w: DareWorld, feet: { x: number; y: number; z: number }, standingOn: string, alarm: { x: number; z: number; mine: boolean } | null): void {
+  onKill(k: KillFacts, w: DareWorld, standingOn: string): void {
     switch (this.current?.id) {
       case 'cannonball':
         if (!k.grounded && this.fromBalcony) this.finish('cannonball');
@@ -121,8 +122,11 @@ export class Dares {
       case 'door':
         if (k.through.some((n) => BOXY.test(n))) this.finish('door');
         break;
-      case 'awake':
-        if (alarm?.mine && (Math.hypot(k.victim.x - alarm.x, k.victim.z - alarm.z) < 6 || Math.hypot(feet.x - alarm.x, feet.z - alarm.z) < 6)) this.finish('awake');
+      case 'hitrun':
+        if (k.label === 'RUN OVER') this.finish('hitrun');
+        break;
+      case 'knock':
+        if (k.label === 'DOOR') this.finish('knock');
         break;
     }
   }

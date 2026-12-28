@@ -1644,7 +1644,8 @@ export class BotModel {
     return m;
   }
 
-  constructor(team: Team, initialWeapon: WeaponId = team === 'CT' ? 2 : 1) {
+  /** `look`: which of the team's outfits this one wears. */
+  constructor(team: Team, initialWeapon: WeaponId = team === 'CT' ? 2 : 1, look = 0) {
     const mats = ensureMaterials();
     const tm = mats.teams[team];
     const geos = getTeamGeos(team);
@@ -1741,7 +1742,7 @@ export class BotModel {
     this.captureRigBase();
 
     // Stream high-detail rigged PBR character & GLB weapon asynchronously (instant procedural fallback)
-    const pChar = loadSkinnedCharacter(team).then((cached) => {
+    const pChar = loadSkinnedCharacter(team, look).then((cached) => {
       if (this.disposed || !cached) return;
       this.skinned = new SkinnedBotRig(cached);
       this.root.add(this.skinned.root);

@@ -16,6 +16,7 @@ import {
   getOutfitItem,
   type CharacterLoadout,
   type OutfitItemDef,
+  type Dye,
 } from './character-catalog';
 import { buildRaiderGear } from './raider-gear';
 
@@ -242,8 +243,11 @@ function applySafeOperatorSkinWrap(mat: THREE.MeshStandardMaterial): void {
 }
 
 /** Average brightness of a cloth texture, so a dye lands at its own colour whatever the cloth was. */
+const lightOf = new WeakMap<object, number>();
 function averageLight(map: THREE.Texture | null): number {
   if (!map?.image) return 1;
+  const known = lightOf.get(map.image as object);
+  if (known !== undefined) return known;
   const canvas = document.createElement('canvas');
   canvas.width = canvas.height = 32;
   const c = canvas.getContext('2d', { willReadFrequently: true })!;
@@ -258,12 +262,48 @@ function averageLight(map: THREE.Texture | null): number {
     sum += l;
     n++;
   }
-  return n > 0 ? Math.max(0.004, sum / n) : 1;
+  const light = n > 0 ? Math.max(0.004, sum / n) : 1;
+  lightOf.set(map.image as object, light);
+  return light;
 }
 
+const PRINTS: Record<Exclude<Dye, number>['print'], number> = { plaid: 1, camo: 2, stripe: 3, yoke: 4 };
+const PRINT_GLSL = /* glsl */ `
+float blot(vec3 p) {
+  return sin(p.x * 1.7 + sin(p.y * 2.3 + p.z)) + sin(p.y * 1.9 + sin(p.z * 2.1 - p.x * 1.3)) + sin(p.z * 1.6 + sin(p.x * 2.6 + p.y * 1.1));
+}
+float band(float at, float width) {
+  float f = abs(fract(at) - 0.5) * 2.0;
+  float w = fwidth(at) * 2.0 + 0.02;
+  return smoothstep(width + w, width - w, f);
+}
+vec3 printed() {
+  if (uPrint < 0.5) return uDye;
+  float round_ = vCut.x + vCut.z * 0.8;
+  if (uPrint < 1.5) {
+    // Two sets of bands that darken where they cross, with a thin bright thread.
+    float cross_ = (band(vCut.y * 13.0, 0.42) + band(round_ * 13.0, 0.42)) * 0.5;
+    float thread = max(band(vCut.y * 13.0 + 0.5, 0.07), band(round_ * 13.0 + 0.5, 0.07));
+    return mix(mix(uDye, uDyeB, cross_), uDyeC, thread * 0.75);
+  }
+  if (uPrint < 2.5) {
+    float n = blot(vCut * 17.0);
+    float m = blot(vCut.zxy * 24.0 + 7.0);
+    vec3 c = mix(uDye, uDyeB, smoothstep(0.35, 0.5, n));
+    return mix(c, uDyeC, smoothstep(0.95, 1.1, m) * 0.9);
+  }
+  if (uPrint < 3.5) return mix(uDye, uDyeB, band(vCut.y * 16.0, 0.45));
+  // Shoulders in one cloth, body in the other, with piping between.
+  float edge = vCut.y - 1.32;
+  float w = fwidth(edge) + 0.001;
+  return mix(mix(uDye, uDyeB, smoothstep(-w, w, edge)), uDyeC * 1.3, smoothstep(0.006 + w, 0.006, abs(edge)) * 0.6);
+}`;
+
 /** The same cloth in another colour: hue from the dye, light and shade from the original. */
-function dyed(source: THREE.MeshStandardMaterial, hex: number): THREE.MeshStandardMaterial {
+function dyed(source: THREE.MeshStandardMaterial, cloth: Dye): THREE.MeshStandardMaterial {
   const mat = source.clone();
+  const print = typeof cloth === 'number' ? null : cloth;
+  const hex = typeof cloth === 'number' ? cloth : cloth.a;
   if (!source.map) {
     // Plain parts are glass, rims and rubber. Only the glass takes the colour.
     if (source.roughness < 0.2) mat.color.setHex(hex);
@@ -272,14 +312,24 @@ function dyed(source: THREE.MeshStandardMaterial, hex: number): THREE.MeshStanda
   }
   const light = averageLight(source.map) * (source.color.r * 0.3 + source.color.g * 0.59 + source.color.b * 0.11);
   const dye = { value: new THREE.Color(hex) };
+  const second = { value: new THREE.Color(print?.b ?? hex) };
+  const third = { value: new THREE.Color(print?.c ?? print?.b ?? hex) };
+  const kind = { value: print ? PRINTS[print.print] : 0 };
   const gain = { value: 1 / light };
-  mat.customProgramCacheKey = () => 'strike1000-dyed-cloth-v1';
+  mat.customProgramCacheKey = () => 'strike1000-dyed-cloth-v2';
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uDye = dye;
     shader.uniforms.uDyeGain = gain;
+    shader.uniforms.uDyeB = second;
+    shader.uniforms.uDyeC = third;
+    shader.uniforms.uPrint = kind;
+    // Prints are laid on in the tailor's pose, so they stay put while the body moves.
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vCut;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvCut = position;');
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', '#include <common>\nuniform vec3 uDye;\nuniform float uDyeGain;')
-      .replace('#include <map_fragment>', '#include <map_fragment>\ndiffuseColor.rgb = uDye * clamp(pow(dot(diffuseColor.rgb, vec3(.3, .59, .11)) * uDyeGain, .7), .22, 1.9);');
+      .replace('#include <common>', `#include <common>\nvarying vec3 vCut;\nuniform vec3 uDye;\nuniform vec3 uDyeB;\nuniform vec3 uDyeC;\nuniform float uPrint;\nuniform float uDyeGain;\n${PRINT_GLSL}`)
+      .replace('#include <map_fragment>', '#include <map_fragment>\ndiffuseColor.rgb = printed() * clamp(pow(dot(diffuseColor.rgb, vec3(.3, .59, .11)) * uDyeGain, .7), .22, 1.9);');
   };
   trackedMats.add(mat);
   return mat;
@@ -304,7 +354,7 @@ async function loadVariant(def: OutfitItemDef): Promise<SlotAssetTemplate> {
 async function buildGear(def: OutfitItemDef): Promise<SlotAssetTemplate> {
   const base = await loadBaseOperatorTemplate();
   const groups = new Map<string, SlotMeshSpec[]>();
-  buildRaiderGear(base.jointNames).forEach((meshes, groupName) => {
+  buildRaiderGear(base.jointNames, def.built!).forEach((meshes, groupName) => {
     groups.set(groupName, meshes.map((templateMesh) => {
       const mat = templateMesh.material as THREE.MeshStandardMaterial;
       trackedGeos.add(templateMesh.geometry);

@@ -6,7 +6,10 @@
  * `src/game/map/spread.ts` is shifted with the ground it stands on. Things keep
  * their shape; only the open country is stretched to meet them.
  *
- *   node scripts/map/spread.mjs      (a file that is already spread is left alone)
+ * Run it again after changing `OUT_X`: files that were spread before only move the
+ * difference. A file that already agrees is left alone.
+ *
+ *   node scripts/map/spread.mjs
  */
 import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -15,9 +18,15 @@ import { build } from 'esbuild';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const bundled = await build({ entryPoints: [`${root}src/game/map/spread.ts`], bundle: true, format: 'esm', write: false });
-const { spreadX, spreadZ, hangsByHouse } = await import(`data:text/javascript,${encodeURIComponent(bundled.outputFiles[0].text)}`);
+const { CUT_X, OUT_X, spreadX, spreadZ, hangsByHouse } = await import(`data:text/javascript,${encodeURIComponent(bundled.outputFiles[0].text)}`);
 /** name -> [x0, x1, y0, y1, z0, z1][] in the first plan */
 const boxes = JSON.parse(readFileSync(new URL('./obstacle-boxes.json', import.meta.url), 'utf8'));
+
+/** `OUT_X` of files that were spread before the number was kept in them. */
+const FIRST_OUT_X = 26;
+
+/** The move still to be made by a file already spread by `was`. Zero means it is in the first plan. */
+const further = (was) => (was ? { x: (x) => (Math.abs(x) > CUT_X + was ? x + Math.sign(x) * (OUT_X - was) : x), z: (z) => z } : { x: spreadX, z: spreadZ });
 
 /** Anything bigger than this that crosses a cut is ground or wall, not a thing. */
 const THING = 5;
@@ -57,7 +66,8 @@ function pieces(pos, idx) {
   return Int32Array.from({ length: n }, (_, i) => find(i));
 }
 
-function moveScenery(name, pos, idx) {
+function moveScenery(name, pos, idx, was) {
+  const go = further(was);
   const piece = pieces(pos, idx);
   const bounds = new Map();
   for (let i = 0; i < piece.length; i++) {
@@ -74,13 +84,13 @@ function moveScenery(name, pos, idx) {
     const [x0, x1, y0, y1, z0, z1] = bounds.get(piece[i]);
     const cx = (x0 + x1) / 2;
     const cz = (z0 + z1) / 2;
-    if (hangsByHouse(cx, (y0 + y1) / 2, cz)) continue;
+    if (!was && hangsByHouse(cx, (y0 + y1) / 2, cz)) continue;
     // The little walls at the ends of the old north garden are gone.
-    if (Math.abs(cx) > 18.2 && Math.abs(cx) < 19.4 && z0 > -26.4 && z1 < -22.1 && y1 > 0.1 && y1 < 3.2) drop.add(piece[i]);
+    if (!was && Math.abs(cx) > 18.2 && Math.abs(cx) < 19.4 && z0 > -26.4 && z1 < -22.1 && y1 > 0.1 && y1 < 3.2) drop.add(piece[i]);
     const x = x1 - x0 < THING ? cx : pos[i * 3];
     const z = z1 - z0 < THING ? cz : pos[i * 3 + 2];
-    shift[i * 2] = spreadX(x) - x;
-    shift[i * 2 + 1] = spreadZ(z) - z;
+    shift[i * 2] = go.x(x) - x;
+    shift[i * 2 + 1] = go.z(z) - z;
   }
   const country = name.startsWith('outland');
   let gone = 0;
@@ -99,17 +109,21 @@ function moveScenery(name, pos, idx) {
   return gone;
 }
 
-function moveObstacle(name, pos, origin) {
+function moveObstacle(name, pos, origin, was) {
   const list = boxes[name];
   if (!list) throw new Error(`no boxes for ${name}`);
-  const shifts = boxShifts(list);
+  const all = boxShifts(list);
+  // Where each box stands in this file now, and what it has still to go.
+  const done = all.map(([dx, dz]) => (was ? [Math.sign(dx) * was, dz] : [0, 0]));
+  const shifts = all.map(([dx, dz], k) => [dx - done[k][0], dz - done[k][1]]);
   for (let i = 0; i < pos.length; i += 3) {
     const x = pos[i] + origin[0];
     const z = pos[i + 2] + origin[2];
     let best = 0;
     let least = Infinity;
     list.forEach((b, k) => {
-      const d = Math.hypot(Math.max(b[0] - x, 0, x - b[1]), Math.max(b[4] - z, 0, z - b[5]));
+      const [dx, dz] = done[k];
+      const d = Math.hypot(Math.max(b[0] + dx - x, 0, x - b[1] - dx), Math.max(b[4] + dz - z, 0, z - b[5] - dz));
       if (d < least) [least, best] = [d, k];
     });
     pos[i] += shifts[best][0];
@@ -123,7 +137,8 @@ for (const file of ['props', 'obstacles', 'vehicles', 'indoors', 'arch', 'scatte
   const buf = raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength);
   const headLen = new DataView(buf).getUint32(0, true);
   const head = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 4, headLen)));
-  if (head.spread) {
+  const was = head.spread ? (head.outX ?? FIRST_OUT_X) : 0;
+  if (was === OUT_X) {
     console.log(`${file}: already spread`);
     continue;
   }
@@ -137,8 +152,8 @@ for (const file of ['props', 'obstacles', 'vehicles', 'indoors', 'arch', 'scatte
     if (!obstacle && !/^((arch|wreck|scatter|outland)\d+|always|party|ruin)$/.test(name)) continue;
     const [unit, ...mid] = head.at[name];
     const pos = Float64Array.from(packed.subarray(v0 * 3, (v0 + verts) * 3), (v, i) => (v * unit) / 1000 + mid[i % 3]);
-    if (obstacle) moveObstacle(name.slice(2), pos, origin);
-    else gone += moveScenery(name, pos, indices.subarray(i0, i0 + count));
+    if (obstacle) moveObstacle(name.slice(2), pos, origin, was);
+    else gone += moveScenery(name, pos, indices.subarray(i0, i0 + count), was);
     const lo = [0, 1, 2].map((k) => pos.reduce((m, v, i) => (i % 3 === k ? Math.min(m, v) : m), Infinity));
     const hi = [0, 1, 2].map((k) => pos.reduce((m, v, i) => (i % 3 === k ? Math.max(m, v) : m), -Infinity));
     const c = lo.map((v, k) => (v + hi[k]) / 2);
@@ -148,6 +163,7 @@ for (const file of ['props', 'obstacles', 'vehicles', 'indoors', 'arch', 'scatte
     moved++;
   }
   head.spread = true;
+  head.outX = OUT_X;
   let text = JSON.stringify(head);
   while ((4 + Buffer.byteLength(text)) % 4) text += ' ';
   const start = Buffer.alloc(4);

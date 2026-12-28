@@ -18,6 +18,7 @@ import {
 import { DEFAULT_CT_LOADOUT, type CharacterLoadout } from './character-catalog';
 import { sampleGrenade, createGrenadeSample } from './grenade-timeline';
 import type { GrenadeParts } from './grenade-models';
+import type { Reach } from './body-acts';
 import { GUIDE, RELEASE, resolveGrip } from './hand-grips';
 import { HandRig } from './hand-rig';
 import { createReloadSample, sampleReload } from './reload-timeline';
@@ -113,6 +114,11 @@ const vMag = new THREE.Vector3();
 const vScale = new THREE.Vector3();
 const vFit = new THREE.Vector3();
 const vShift = new THREE.Vector3();
+const mReach = new THREE.Matrix4();
+const vReach = new THREE.Vector3();
+const vHold = new THREE.Vector3();
+const qHold = new THREE.Quaternion();
+const qReach = new THREE.Quaternion();
 
 /** Grenades are held out to the sides: both forearms come in from the lower corners. */
 const GRENADE_POLE_L = new THREE.Vector3(-0.75, -0.75, 0.12);
@@ -142,6 +148,8 @@ export class FirstPersonArmsRig {
   private mountedGloves: MountedSlot | null = null;
   private loadoutEpoch = 0;
   private triggerT = 0;
+  /** Hands wanted elsewhere: a door handle, a ledge. Set by whoever runs the acts. */
+  reach: { left: Reach; right: Reach } | null = null;
   private disposed = false;
 
   private constructor(
@@ -340,6 +348,19 @@ export class FirstPersonArmsRig {
     mRootInv.copy(this.root.matrix).invert();
   }
 
+  /** Bend `mTarget` (arm space) from what the hand holds toward where it is wanted. */
+  private toward(r: Reach | undefined): THREE.Matrix4 {
+    if (!r || r.k <= 0) return mTarget;
+    mTarget.decompose(vHold, qHold, vScale);
+    mReach.multiplyMatrices(mRootInv, r.hand).decompose(vReach, qReach, vShift);
+    return mTarget.compose(vHold.lerp(vReach, r.k), qHold.slerp(qReach, r.k), vScale);
+  }
+
+  /** Open the fingers of a hand that has left its grip. */
+  private loosen(hand: HandRig, held: readonly number[], r: Reach | undefined): void {
+    if (r && r.k > 0) hand.poseFingers(held, RELEASE.fingers, r.k * (0.35 + 0.65 * r.open));
+  }
+
   /** Press the trigger once. */
   triggerFirePulse(): void {
     this.triggerT = TRIGGER_PULSE_SEC;
@@ -362,8 +383,10 @@ export class FirstPersonArmsRig {
     mObject.makeScale(VM_SCALE, VM_SCALE, VM_SCALE).premultiply(group.matrix).premultiply(mRootInv);
 
     const right = resolveGrip(weaponId, 'right', this.gloved);
-    this.handR.solve(mTarget.multiplyMatrices(mObject, right.hand), POLE_R, 'extend', WEAPON_MAX_WRIST_BEND, WEAPON_WRIST_BIAS);
+    mTarget.multiplyMatrices(mObject, right.hand);
+    this.handR.solve(this.toward(this.reach?.right), POLE_R, 'extend', WEAPON_MAX_WRIST_BEND, WEAPON_WRIST_BIAS);
     this.handR.poseFingers(right.fingers);
+    this.loosen(this.handR, right.fingers, this.reach?.right);
     if (this.triggerT > 0) {
       this.triggerT = Math.max(0, this.triggerT - dt);
       this.handR.squeezeIndex(0.16 * Math.sin((this.triggerT / TRIGGER_PULSE_SEC) * Math.PI));
@@ -371,8 +394,10 @@ export class FirstPersonArmsRig {
 
     const fore = resolveGrip(weaponId, 'support', this.gloved);
     if (reloadU < 0) {
-      this.handL.solve(mTarget.multiplyMatrices(mObject, fore.hand), POLE_L, 'extend', WEAPON_MAX_WRIST_BEND, WEAPON_WRIST_BIAS);
+      mTarget.multiplyMatrices(mObject, fore.hand);
+      this.handL.solve(this.toward(this.reach?.left), POLE_L, 'extend', WEAPON_MAX_WRIST_BEND, WEAPON_WRIST_BIAS);
       this.handL.poseFingers(fore.fingers);
+      this.loosen(this.handL, fore.fingers, this.reach?.left);
       this.seatMagazine(rig);
       return;
     }
@@ -430,14 +455,17 @@ export class FirstPersonArmsRig {
     root.visible = s.visible;
 
     const right = resolveGrip(kind, 'right', this.gloved);
-    this.handR.solve(mTarget.multiplyMatrices(mRootInv, s.rightHand), GRENADE_POLE_R, 'extend', GRENADE_MAX_WRIST_BEND, GRENADE_WRIST_BIAS);
+    mTarget.multiplyMatrices(mRootInv, s.rightHand);
+    this.handR.solve(this.toward(this.reach?.right), GRENADE_POLE_R, 'extend', GRENADE_MAX_WRIST_BEND, GRENADE_WRIST_BIAS);
     this.handR.poseFingers(right.fingers, RELEASE.fingers, s.open);
 
     const hook = resolveGrip(kind, 'pin', this.gloved);
     const pinch = resolveGrip(kind, 'pull', this.gloved);
-    this.handL.solve(mTarget.multiplyMatrices(mRootInv, s.leftHand), GRENADE_POLE_L, 'extend', GRENADE_MAX_WRIST_BEND, GRENADE_WRIST_BIAS);
+    mTarget.multiplyMatrices(mRootInv, s.leftHand);
+    this.handL.solve(this.toward(this.reach?.left), GRENADE_POLE_L, 'extend', GRENADE_MAX_WRIST_BEND, GRENADE_WRIST_BIAS);
     if (s.guide > 0) this.handL.poseFingers(pinch.fingers, GUIDE.fingers, s.guide);
     else this.handL.poseFingers(hook.fingers, pinch.fingers, s.pinch);
+    this.loosen(this.handL, hook.fingers, this.reach?.left);
 
     pullPinRing.visible = s.ringVisible;
     seatPart(pullPinRing, parts.pinRestPos, s.ring);

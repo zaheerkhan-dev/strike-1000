@@ -9,7 +9,7 @@
 export const CUT_X = 18.45;
 export const CUT_NORTH = -23;
 export const CUT_SOUTH = 15.3;
-export const OUT_X = 26;
+export const OUT_X = 32;
 export const OUT_NORTH = 22;
 export const OUT_SOUTH = 14;
 

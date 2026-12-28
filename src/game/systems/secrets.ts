@@ -193,7 +193,7 @@ export class Secrets {
     this.opening = true;
     if (this.case) setSunk(this.case, true);
     const n = this.host.near(RED_BOOK.x, RED_BOOK.z);
-    this.host.sound.door(false, n.dist, n.pan);
+    this.host.sound.door('swing', n.dist, n.pan);
   }
 
   reset(): void {

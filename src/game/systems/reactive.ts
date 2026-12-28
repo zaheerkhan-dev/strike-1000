@@ -1,6 +1,6 @@
 /**
  * Things in the mansion that react: doors, the chandelier, the fireworks
- * truck, car alarms, gas bottles, sprinklers, the zip line, glass and fire.
+ * truck, gas bottles, sprinklers, the zip line, glass and fire.
  *
  * Rules live here, looks live in `reactive-visuals.ts`. Anything solid that
  * comes and goes is one of the map's own boxes, pushed underground when it is
@@ -10,17 +10,18 @@ import type { Bot } from '../ai/bot-controller';
 import { ACTIVE_MAP, SOLIDS } from '../map/active-map';
 import { isSunk, setSunk, type Spot3 } from '../map/map-def';
 import { CHANDELIER, FIRE_RADIUS, LIFT, ZIP } from '../map/map-long-second';
-import { solidsNear } from '../map/solid-grid';
-import { solidUnder } from '../map/walk';
 import type { AABB } from '../types';
 import { NO_HIT, rayAABB } from '../weapons/ballistics';
 import type { ShotPath } from '../weapons/shot-path';
 import { BY_NOBODY, BY_PLAYER, type Host } from './host';
+import { DRIVE_NAME } from './vehicle-specs';
 
 const QUIET = 0.6;
 const KICK = 0.15;
 const DOOR_REACH = 2;
 const AUTO_CLOSE = 10;
+/** Standing right behind a door that is kicked in hurts. */
+const DOOR_HIT = 45;
 
 export interface Door {
   solid: AABB;
@@ -36,7 +37,16 @@ export interface Door {
   shutIn: number;
   /** Which way it swings: away from whoever opened it. */
   swing: 1 | -1;
+  /** Seconds until it starts to move: a hand has to get to the handle first. */
+  wait: number;
+  kicked: boolean;
+  by: number;
+  /** Seconds since a boot threw it open. */
+  since: number;
 }
+
+/** What the player's own hand or foot is doing to a door. */
+export type DoorAct = 'open' | 'shut' | 'kick';
 
 export interface Bottles {
   solid: AABB;
@@ -52,7 +62,6 @@ export interface Bottles {
 const TRUCK = 'Fireworks truck, jackknifed';
 /** Seconds the floor burns where gas bottles went up. */
 export const BOTTLE_FIRE = 11;
-const CARS = /saloon|Taxi|vintage car|sports car|Pickup|^Parked /;
 const TRUCK_TOP = { x: 2, y: LIFT + 3.3, z: -52.2 };
 /** Where the evening's planned fireworks go up: over the sea. */
 const SEA_SHOW = { x: 0, y: 0.5, z: 52 };
@@ -78,6 +87,13 @@ const ZIP_HANG = 2;
 const SHOWS = ['sprinklers', 'fireworks', 'power'] as const;
 const SHOW_EVERY = 55;
 
+/** Radians a door's first leaf has swung; a kicked one shudders against its stop. */
+export function doorTurn(d: Door): number {
+  const ease = d.open * d.open * (3 - 2 * d.open);
+  const shudder = d.since < 1.2 && d.open > 0.9 ? Math.sin(d.since * 26) * Math.exp(-5 * d.since) * 0.16 : 0;
+  return (ease * 1.62 - Math.abs(shudder)) * d.swing * (d.alongX ? -1 : 1);
+}
+
 export class Reactive {
   doors: Door[] = [];
   bottles: Bottles[] = [];
@@ -98,7 +114,6 @@ export class Reactive {
   private mistT = 0;
   private hissWait = 0;
   powerCut = 0;
-  alarm: { x: number; y: number; z: number; t: number; beat: number; by: number } | null = null;
   /** 0..1 along the zip line while the player rides, else -1. */
   zip = -1;
   private zipGrab = 0;
@@ -111,6 +126,10 @@ export class Reactive {
   onRocket: ((x: number, y: number, z: number, burstY: number) => void) | null = null;
   onGlass: ((pane: AABB) => void) | null = null;
   onBottles: ((x: number, z: number) => void) | null = null;
+  /** The boot has just landed. */
+  onKicked: ((d: Door) => void) | null = null;
+  /** The player reaches for a door; answers how long until it should move. */
+  onDoorAct: ((d: Door, act: DoorAct) => number) | null = null;
 
   constructor(private host: Host) {
     this.adopt();
@@ -126,6 +145,7 @@ export class Reactive {
         this.doors.push({
           solid: s, x: (s.minX + s.maxX) / 2, y: isSunk(s) ? s.minY + 100 : s.minY, z: (s.minZ + s.maxZ) / 2,
           alongX: s.maxX - s.minX > s.maxZ - s.minZ, open: isSunk(s) ? 1 : 0, want: isSunk(s) ? 1 : 0, speed: 0, shutIn: 0, swing: 1,
+          wait: 0, kicked: false, by: BY_NOBODY, since: 99,
         });
       } else if (s.name === 'Gas bottles') {
         const x = (s.minX + s.maxX) / 2;
@@ -150,7 +170,7 @@ export class Reactive {
   siren(): void {
     this.sirens = true;
     this.powerCut = 0;
-    for (const d of this.doors) this.openDoor(d, false, 1, true);
+    for (const d of this.doors) this.openDoor(d, false, 1, { silent: true });
   }
 
   reset(): void {
@@ -171,7 +191,6 @@ export class Reactive {
     this.truckSpent = false;
     this.mist = this.mistT = 0;
     this.powerCut = 0;
-    this.alarm = null;
     this.zip = -1;
     this.showIn = SHOW_EVERY + 30;
     this.showN = 0;
@@ -180,16 +199,77 @@ export class Reactive {
 
   /* --------------------------------------------------------------- doors */
 
-  private openDoor(d: Door, kicked: boolean, swing: 1 | -1, silent = false): void {
+  private openDoor(d: Door, kicked: boolean, swing: 1 | -1, { silent = false, after = 0, by = BY_NOBODY } = {}): void {
     if (d.want === 1) return;
     d.want = 1;
     d.speed = 1 / (kicked ? KICK : QUIET);
     d.shutIn = AUTO_CLOSE;
     d.swing = swing;
+    d.kicked = kicked;
+    d.wait = after;
+    d.by = by;
     if (silent) return;
-    const s = this.host.near(d.x, d.z);
-    this.host.sound.door(kicked, s.dist, s.pan);
-    this.host.alert(d.x, d.z, kicked ? 0.95 : 0.19, d.y);
+    if (!kicked) {
+      const s = this.host.near(d.x, d.z);
+      this.host.sound.door('open', s.dist, s.pan);
+    }
+    if (after <= 0) this.moves(d);
+  }
+
+  /** The moment a door leaves its frame. */
+  private moves(d: Door): void {
+    d.wait = 0;
+    const h = this.host;
+    const s = h.near(d.x, d.z);
+    h.sound.door(d.kicked ? 'kick' : 'swing', s.dist, s.pan);
+    h.alert(d.x, d.z, d.kicked ? 0.95 : 0.19, d.y);
+    if (!d.kicked) return;
+    d.since = 0;
+    this.onKicked?.(d);
+    if (d.by === BY_PLAYER) h.shake(0.09);
+    // Whoever was leaning on the other side of it.
+    const behind = (p: { x: number; y: number; z: number }): boolean => {
+      const through = (d.alongX ? p.z - d.z : p.x - d.x) * d.swing;
+      return Math.abs(p.y - d.y) < 1.2 && through > -0.1 && through < 1.25 && Math.abs(d.alongX ? p.x - d.x : p.z - d.z) < 0.9;
+    };
+    for (const b of h.bots) if (b.alive && b.id !== d.by && behind(b.pos)) h.hurt(b, DOOR_HIT, 'DOOR', d.by, d.x, d.z, 1);
+    if (h.alive && d.by !== BY_PLAYER && behind(h.body.pos)) h.hurt(null, DOOR_HIT, 'DOOR', d.by, d.x, d.z, 1);
+  }
+
+  /** Where the handle of the first leaf is right now. */
+  handle(d: Door, out: { set: (x: number, y: number, z: number) => unknown }): void {
+    const s = d.solid;
+    const w = d.alongX ? s.maxX - s.minX : s.maxZ - s.minZ;
+    const lever = (w > 1.5 ? w / 2 - 0.015 : w - 0.015) - 0.13;
+    const a = doorTurn(d);
+    // Turned about its hinge at the low end of the opening.
+    const ax = d.alongX ? Math.cos(a) * lever : Math.sin(a) * lever;
+    const az = d.alongX ? -Math.sin(a) * lever : Math.cos(a) * lever;
+    out.set((d.alongX ? d.x - w / 2 : d.x) + ax, d.y + 1.05, (d.alongX ? d.z : d.z - w / 2) + az);
+  }
+
+  /** Something heavy drives into a box. Doors and panes give way; true means it did. */
+  ram(box: AABB, x: number, z: number): boolean {
+    if (box.mat === 'glass') {
+      this.breakGlass(box);
+      return true;
+    }
+    const d = box.name === 'door' ? this.doors.find((q) => q.solid === box) : undefined;
+    if (!d) return false;
+    this.openDoor(d, true, this.sideOf(d, x, z), { by: BY_PLAYER });
+    return true;
+  }
+
+  /** Whole panes a diving body goes through on its way. */
+  smashThrough(x: number, y: number, z: number, r: number, height: number): boolean {
+    let hit = false;
+    for (const s of ACTIVE_MAP.solids) {
+      if (s.mat !== 'glass' || isSunk(s) || DRIVE_NAME.test(s.name ?? '')) continue;
+      if (x + r < s.minX || x - r > s.maxX || z + r < s.minZ || z - r > s.maxZ || y + height < s.minY || y > s.maxY - 0.05) continue;
+      this.breakGlass(s);
+      hit = true;
+    }
+    return hit;
   }
 
   private sideOf(d: Door, x: number, z: number): 1 | -1 {
@@ -226,7 +306,7 @@ export class Reactive {
         for (const b of this.host.bots) {
           if (!b.alive || Math.abs(b.pos.y - d.y) > 1.2 || b.path.length === 0) continue;
           if (Math.hypot(b.pos.x - d.x, b.pos.z - d.z) > 1.7) continue;
-          this.openDoor(d, b.alerted > 0 || b.hasTarget, this.sideOf(d, b.pos.x, b.pos.z));
+          this.openDoor(d, b.alerted > 0 || b.hasTarget, this.sideOf(d, b.pos.x, b.pos.z), { by: b.id });
           break;
         }
       } else if (d.want === 1 && !this.sirens) {
@@ -236,9 +316,19 @@ export class Reactive {
           d.speed = 1 / QUIET;
         }
       }
+      d.since += dt;
+      if (d.wait > 0) {
+        d.wait -= dt;
+        if (d.wait > 0) continue;
+        if (d.want === 1) this.moves(d);
+      }
       const step = d.speed * dt;
       const before = d.open;
       d.open += Math.max(-step, Math.min(step, d.want - d.open));
+      if (before > 0 && d.open === 0) {
+        const s = this.host.near(d.x, d.z);
+        this.host.sound.door('shut', s.dist, s.pan);
+      }
       if (before < 0.5 && d.open >= 0.5) setSunk(d.solid, true);
       if (before >= 0.5 && d.open < 0.5) {
         // Never close on somebody: stop against them and swing back.
@@ -275,12 +365,15 @@ export class Reactive {
     const d = this.facedDoor();
     if (!d) return;
     const { pos } = this.host.body;
-    if (d.want === 0) this.openDoor(d, kick, this.sideOf(d, pos.x, pos.z));
-    else if (!this.sirens && this.clear(d)) {
+    if (d.want === 0) {
+      const after = this.onDoorAct?.(d, kick ? 'kick' : 'open') ?? 0;
+      this.openDoor(d, kick, this.sideOf(d, pos.x, pos.z), { after, by: BY_PLAYER });
+    } else if (!this.sirens && d.wait <= 0 && this.clear(d)) {
+      d.wait = this.onDoorAct?.(d, 'shut') ?? 0;
       d.want = 0;
       d.speed = 1 / QUIET;
       const s = this.host.near(d.x, d.z);
-      this.host.sound.door(false, s.dist, s.pan);
+      this.host.sound.door('swing', s.dist, s.pan);
     }
   }
 
@@ -331,9 +424,10 @@ export class Reactive {
     const hit = (index: number): void => {
       const s = SOLIDS[index];
       if (!s?.name) return;
+      // A car looks after its own windows.
+      if (DRIVE_NAME.test(s.name)) return;
       if (s.mat === 'glass') this.breakGlass(s);
       else if (s.name === TRUCK && s.mat === 'thin') this.hurtTruck(damage);
-      else if (CARS.test(s.name)) this.setAlarm(s, by);
       else if (s.name === 'Gas bottles') this.hurtBottles(s, damage, by);
     };
     for (const p of path.passes) if (p.tIn <= end) hit(p.index);
@@ -356,23 +450,15 @@ export class Reactive {
     const reach = (s: AABB): boolean =>
       Math.hypot(Math.max(s.minX - x, 0, x - s.maxX), Math.max(s.minY - y, 0, y - s.maxY), Math.max(s.minZ - z, 0, z - s.maxZ)) < 3.6;
     for (const s of ACTIVE_MAP.solids) {
-      if (!s.name || isSunk(s)) continue;
-      const mine = s.mat === 'glass' || s.name === TRUCK || s.name === 'Gas bottles' || CARS.test(s.name);
+      if (!s.name || isSunk(s) || DRIVE_NAME.test(s.name)) continue;
+      const mine = s.mat === 'glass' || s.name === TRUCK || s.name === 'Gas bottles';
       if (!mine || !reach(s)) continue;
       if (s.mat === 'glass') this.breakGlass(s);
       else if (s.name === TRUCK) this.hurtTruck(60);
-      else if (s.name === 'Gas bottles') this.hurtBottles(s, 40, by);
-      else this.setAlarm(s, by);
+      else this.hurtBottles(s, 40, by);
     }
-    for (const d of this.doors) if (reach(d.solid)) this.openDoor(d, true, this.sideOf(d, x, z));
+    for (const d of this.doors) if (reach(d.solid)) this.openDoor(d, true, this.sideOf(d, x, z), { by });
     if (ACTIVE_MAP.stage === 0 && this.lampT < 0 && Math.hypot(x - CHANDELIER.x, y - LAMP_Y, z - CHANDELIER.z) < 3.5) this.dropLamp(by);
-  }
-
-  /** The player came down hard on something. */
-  onLand(): void {
-    const { pos } = this.host.body;
-    const s = solidUnder(solidsNear(SOLIDS, pos.x, pos.z), pos.x, pos.z, 0.32, pos.y);
-    if (s?.name && CARS.test(s.name)) this.setAlarm(s, BY_PLAYER);
   }
 
   private breakGlass(s: AABB): void {
@@ -435,17 +521,6 @@ export class Reactive {
     this.host.sound.gasHiss(n.dist, n.pan);
   }
 
-  private setAlarm(s: AABB, by: number): void {
-    if (this.alarm) return;
-    let minX = s.minX;
-    let maxX = s.maxX;
-    for (const o of SOLIDS) if (o.name === s.name) {
-      minX = Math.min(minX, o.minX);
-      maxX = Math.max(maxX, o.maxX);
-    }
-    this.alarm = { x: (minX + maxX) / 2, y: s.minY + 1.5, z: (s.minZ + s.maxZ) / 2, t: 5, beat: 0, by };
-  }
-
   private startMist(): void {
     if (this.mistT > 0) return;
     this.mistT = MIST_SECONDS;
@@ -502,19 +577,6 @@ export class Reactive {
       this.onBottles?.(b.x, b.z);
       h.shake(0.3);
       h.blast(b.x, LIFT + 0.6, b.z, 1.1, b.by);
-    }
-
-    if (this.alarm) {
-      const a = this.alarm;
-      a.t -= dt;
-      a.beat -= dt;
-      if (a.beat <= 0) {
-        a.beat = 0.3;
-        const s = h.near(a.x, a.z);
-        h.sound.carAlarm(s.dist, s.pan, Math.floor(a.t / 0.3) % 2 === 0);
-        if (Math.floor(a.t / 0.3) % 4 === 0) h.alert(a.x, a.z, 1.1, a.y - 1.5);
-      }
-      if (a.t <= 0) this.alarm = null;
     }
 
     if (this.rocketsT > 0) {

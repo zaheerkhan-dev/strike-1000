@@ -7,15 +7,16 @@ import { ACTIVE_MAP } from '../map/active-map';
 import { isSunk } from '../map/map-def';
 import { CHANDELIER, LIFT, ZIP } from '../map/map-long-second';
 import type { AABB } from '../types';
-import { BOTTLE_FIRE, LAMP_Y, VALVES, type Door, type Reactive } from '../systems/reactive';
+import { BOTTLE_FIRE, doorTurn, LAMP_Y, VALVES, type Door, type Reactive } from '../systems/reactive';
 import { bottleCluster } from './bottle-model';
 import { doorLeaf } from './door-model';
 import { FlameField, type Flame } from './flame-field';
 import type { PerfProfile } from './perf-config';
+import { Puffs } from './puffs';
 import { glowDisc, SparkCloud } from './spark-cloud';
 
 /** Boxes the block builder must leave to this file. */
-export const MOVING = /^(door|chandelier|Gas bottles|secret bookcase)$/;
+export const MOVING = /^(door|chandelier|Gas bottles|secret bookcase|Drive \w+ car \d+)$/;
 
 const ROCKET_COLORS = [0xff5a3c, 0xffd23c, 0x5cd6ff, 0xb98cff, 0x7cff9a, 0xff8ad0];
 const ROCKET_RISE = 0.7;
@@ -32,7 +33,9 @@ interface Flyer {
 
 export class ReactiveVisuals {
   readonly group = new THREE.Group();
-  private sparks = new SparkCloud();
+  /** Shared with the cars and anything else that burns, sparks or kicks up dust. */
+  readonly sparks = new SparkCloud();
+  readonly puffs: Puffs;
   private doors: { door: Door; hinge: THREE.Group }[] = [];
   private stageGroup = new THREE.Group();
   private lamp = new THREE.Group();
@@ -41,11 +44,10 @@ export class ReactiveVisuals {
   private bottles: THREE.Object3D[] = [];
   private mist: THREE.Points;
   private mistMat: THREE.PointsMaterial;
-  private alarm: THREE.Sprite;
   private trolley: THREE.Mesh;
   private rockets: Rocket[] = [];
   private fireGlow: THREE.SpriteMaterial[] = [];
-  private flames = new FlameField();
+  readonly flames = new FlameField();
   private flyers: Flyer[] = [];
   private jet: Flame | null = null;
   private emberWait = 0;
@@ -65,7 +67,8 @@ export class ReactiveVisuals {
 
   constructor(private things: Reactive, private profile: PerfProfile, private reducedFx: () => boolean) {
     this.group.name = 'reactive';
-    this.group.add(this.sparks.points, this.stageGroup, this.lamp, this.flames.group);
+    this.puffs = new Puffs(profile.id === 'turbo' ? 70 : 220);
+    this.group.add(this.puffs.mesh, this.sparks.points, this.stageGroup, this.lamp, this.flames.group);
     this.buildLamp();
     this.chain = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 1, 6), this.brass);
     this.group.add(this.chain);
@@ -80,10 +83,7 @@ export class ReactiveVisuals {
     this.mist.visible = false;
     this.mist.renderOrder = 6;
 
-    this.alarm = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowDisc(), color: 0xffa028, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, fog: false }));
-    this.alarm.scale.setScalar(2.6);
-    this.alarm.visible = false;
-    this.group.add(this.mist, this.alarm);
+    this.group.add(this.mist);
 
     this.trolley = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.07, 0.07), this.red);
     this.buildZip();
@@ -122,7 +122,27 @@ export class ReactiveVisuals {
       }
     };
     things.onBottles = (x, z) => this.blowBottles(x, z);
+    things.onKicked = (d) => this.splinter(d);
     this.setStage();
+  }
+
+  /** A boot has gone through the lock: splinters at the handle, dust off the frame. */
+  private splinter(d: Door): void {
+    const at = new THREE.Vector3();
+    this.things.handle(d, at);
+    const n = this.reducedFx() ? 8 : 26;
+    const out = d.swing * 3;
+    for (let i = 0; i < n; i++) {
+      this.sparks.add(at.x, at.y + (Math.random() - 0.5) * 0.3, at.z, (d.alongX ? 0 : out) + (Math.random() - 0.5) * 3, Math.random() * 2.4, (d.alongX ? out : 0) + (Math.random() - 0.5) * 3, i % 3 ? 0x8a5f38 : 0xffc27a, 0.5 + Math.random() * 0.4, 10);
+    }
+    for (let i = 0; i < 9; i++) {
+      const a = (i / 8 - 0.5) * 1.2;
+      this.puffs.add({
+        x: d.x + (d.alongX ? a : 0), y: d.y + 0.2 + Math.random() * 2, z: d.z + (d.alongX ? 0 : a),
+        vx: (d.alongX ? 0 : out * 0.5) + (Math.random() - 0.5) * 0.5, vy: 0.15, vz: (d.alongX ? out * 0.5 : 0) + (Math.random() - 0.5) * 0.5,
+        size: 0.3, grow: 1.3, seconds: 1.5, color: 0xcabfae, alpha: 0.3, fall: 0.12, drag: 2.4,
+      });
+    }
   }
 
   /** The bottles go off: flame and sparks up, two of them take off, and the floor burns. */
@@ -362,8 +382,7 @@ export class ReactiveVisuals {
   update(dt: number, time: number): void {
     const t = this.things;
     for (const { door, hinge } of this.doors) {
-      const ease = door.open * door.open * (3 - 2 * door.open);
-      const turn = ease * 1.62 * door.swing * (door.alongX ? -1 : 1);
+      const turn = doorTurn(door);
       hinge.children.forEach((leaf, i) => {
         leaf.rotation.y = i === 0 ? turn : -turn;
       });
@@ -387,10 +406,6 @@ export class ReactiveVisuals {
     this.mistMat.opacity = t.mist * 0.34;
     this.mist.position.x = Math.sin(time * 0.35) * 0.5;
 
-    const a = t.alarm;
-    this.alarm.visible = a !== null && Math.floor(a.t / 0.3) % 2 === 0;
-    if (a) this.alarm.position.set(a.x, a.y - 0.6, a.z);
-
     const k = Math.max(0, t.zip);
     this.trolley.position.set(ZIP.from.x + (ZIP.to.x - ZIP.from.x) * k, ZIP.from.y + (ZIP.to.y - ZIP.from.y) * k + 0.06, ZIP.from.z + (ZIP.to.z - ZIP.from.z) * k);
 
@@ -410,6 +425,7 @@ export class ReactiveVisuals {
     this.stepEmbers(dt);
     this.flames.update(dt, time);
     this.sparks.update(dt);
+    this.puffs.update(dt);
   }
 
   splash(x: number, y: number, z: number): void {
@@ -422,6 +438,7 @@ export class ReactiveVisuals {
 
   reset(): void {
     this.sparks.clear();
+    this.puffs.clear();
     this.rockets.length = 0;
     for (const f of this.flyers) this.group.remove(f.mesh);
     this.flyers.length = 0;
@@ -432,10 +449,11 @@ export class ReactiveVisuals {
 
   dispose(): void {
     this.sparks.dispose();
+    this.puffs.dispose();
     this.flames.dispose();
     this.bottleGeo.dispose();
     this.group.traverse((o) => (o as THREE.Mesh).geometry?.dispose());
-    for (const m of [this.wood, this.brass, this.steel, this.red, this.label, this.cylinders, this.doorWood, this.doorBrass, this.char, this.ember, this.soot, this.candles, this.mistMat, this.alarm.material, ...this.fireGlow]) m.dispose();
+    for (const m of [this.wood, this.brass, this.steel, this.red, this.label, this.cylinders, this.doorWood, this.doorBrass, this.char, this.ember, this.soot, this.candles, this.mistMat, ...this.fireGlow]) m.dispose();
     this.group.removeFromParent();
   }
 }

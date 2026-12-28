@@ -18,7 +18,7 @@ import { BLAST, buildBombVisuals } from './bomb-visuals';
 import { blocksGeometry, boxAlbedo, groundKind, splitGround } from './estate-blocks';
 import { buildSky, FIRE_COLOR, MOON_COLOR, skyRadiance, SUN_COLOR, SUN_DIR } from './estate-sky';
 import { stringLights } from './night';
-import { dress, loadKit, regions, wreckCar, type Dressing } from './estate-props';
+import { dress, kitNow, loadKit, regions, wreckCar, type Dressing } from './estate-props';
 import { buildGrass } from './grass';
 import { lightVolumeSteps, type LightVolume } from './light-volume';
 import type { PerfProfile } from './perf-config';
@@ -66,7 +66,7 @@ export function buildEstateScene(
   const glassMat = new THREE.MeshPhysicalMaterial({ color: 0xcfe6ea, transparent: true, opacity: 0.16, roughness: 0.04, depthWrite: false, side: THREE.DoubleSide });
   const curtain = new THREE.MeshPhysicalMaterial({ color: 0x3fb4c0, transparent: true, opacity: 0.5, roughness: 0.08, depthWrite: false, side: THREE.DoubleSide });
   const panes = new Map<THREE.Group, { pane: AABB; mesh: THREE.Mesh }[]>();
-  let kit: Awaited<ReturnType<typeof loadKit>> | null = null;
+  let kit = kitNow();
   const buildStage = (def: MapDef): THREE.Group => {
     const g = new THREE.Group();
     const props: Dressing | null = kit && dress(kit, def, profile);
@@ -232,10 +232,12 @@ export function buildEstateScene(
 
   // The models arrive a moment after the map does; swap them in for the boxes.
   let disposed = false;
+  const early = kit !== null;
   loadKit().then((k) => {
     if (disposed) return;
     kit = k;
-    for (let n = 0; n < stages.length; n++) {
+    // Loaded before the map was built: everything is dressed already.
+    for (let n = 0; n < stages.length && !early; n++) {
       const old = stages[n];
       if (!old) continue;
       group.remove(old);

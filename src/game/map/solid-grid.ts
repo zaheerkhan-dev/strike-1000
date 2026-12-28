@@ -42,14 +42,35 @@ function build(solids: readonly AABB[]): Grid {
   const nx = Math.ceil((maxX + PAD - minX) / CELL);
   const nz = Math.ceil((maxZ + PAD - minZ) / CELL);
   const cells: AABB[][] = Array.from({ length: nx * nz }, () => []);
-  for (const b of solids) {
-    const x0 = Math.max(0, Math.floor((b.minX - PAD - minX) / CELL));
-    const x1 = Math.min(nx - 1, Math.floor((b.maxX + PAD - minX) / CELL));
-    const z0 = Math.max(0, Math.floor((b.minZ - PAD - minZ) / CELL));
-    const z1 = Math.min(nz - 1, Math.floor((b.maxZ + PAD - minZ) / CELL));
-    for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) cells[z * nx + x].push(b);
+  const g = { minX, minZ, nx, nz, cells };
+  for (const b of solids) eachCell(g, b, (cell) => cell.push(b));
+  return g;
+}
+
+function eachCell(g: Grid, b: AABB, visit: (cell: AABB[]) => void): void {
+  const x0 = Math.max(0, Math.floor((b.minX - PAD - g.minX) / CELL));
+  const x1 = Math.min(g.nx - 1, Math.floor((b.maxX + PAD - g.minX) / CELL));
+  const z0 = Math.max(0, Math.floor((b.minZ - PAD - g.minZ) / CELL));
+  const z1 = Math.min(g.nz - 1, Math.floor((b.maxZ + PAD - g.minZ) / CELL));
+  for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) visit(g.cells[z * g.nx + x]);
+}
+
+/** Give one of `solids` a new place. For the few that travel, such as cars; everything else stays filed where it was. */
+export function moveSolid(solids: AABB[], b: AABB, to: Pick<AABB, 'minX' | 'maxX' | 'minY' | 'maxY' | 'minZ' | 'maxZ'>): void {
+  const g = grids.get(solids);
+  if (g) {
+    eachCell(g, b, (cell) => {
+      const i = cell.indexOf(b);
+      if (i >= 0) cell.splice(i, 1);
+    });
   }
-  return { minX, minZ, nx, nz, cells };
+  b.minX = to.minX;
+  b.maxX = to.maxX;
+  b.minY = to.minY;
+  b.maxY = to.maxY;
+  b.minZ = to.minZ;
+  b.maxZ = to.maxZ;
+  if (g) eachCell(g, b, (cell) => cell.push(b));
 }
 
 /** Every solid within `PAD` metres of (x, z), at any height. */

@@ -4,6 +4,7 @@
  * long story sounds and the few interface notes are still shaped live.
  */
 import { Foley, type Play, type Sound } from './foley';
+import { EngineVoice, type EngineState } from './engine-voice';
 import { Music, TUNE, type MusicState } from './music';
 
 const GUNS: Record<number, [Sound, number]> = { 1: ['ak', 0.78], 2: ['m4', 0.7], 3: ['mp5', 0.55], 4: ['deagle', 0.8], 5: ['awp', 0.98] };
@@ -11,6 +12,7 @@ const GUNS: Record<number, [Sound, number]> = { 1: ['ak', 0.78], 2: ['m4', 0.7],
 export class SoundEngine {
   private music: Music | null = null;
   private foley: Foley | null = null;
+  private motor: EngineVoice | null = null;
   private musicVolume = 0.5;
   private ctx: AudioContext | null = null;
   private master: GainNode | null = null;
@@ -83,6 +85,13 @@ export class SoundEngine {
     this.music.setVolume(this.musicVolume);
     this.started = true;
     this.startAmbience();
+  }
+
+  /** Make the sounds ahead of time, `ms` at a go. Returns how far along it is, 1 when done. */
+  prepare(ms: number): number {
+    this.init();
+    this.suspend();
+    return this.foley?.prepare(ms) ?? 1;
   }
 
   suspend(): void {
@@ -411,9 +420,43 @@ export class SoundEngine {
     this.from('glass', 0.62, dist, pan, 8, 42);
   }
 
-  door(kicked: boolean, dist: number, pan: number): void {
-    if (kicked) this.from('kick', 0.8, dist, pan, 7, 32);
-    else this.from('latch', 0.3, dist, pan, 2.5, 11);
+  /** `open`: handle, then hinges. `kick`: the boot landing. `shut`: back into its frame. */
+  door(how: 'open' | 'kick' | 'swing' | 'shut', dist: number, pan: number): void {
+    if (how === 'kick') this.from('kick', 1, dist, pan, 8, 38);
+    else if (how === 'open') this.from('latch', 0.5, dist, pan, 3.5, 14);
+    else if (how === 'swing') this.from('hinge', 0.34, dist, pan, 3.5, 14);
+    else this.from('shut', 0.55, dist, pan, 4, 16);
+  }
+
+  /* --------------------------------------------------------------- cars */
+  carDoor(open: boolean, dist: number, pan: number): void {
+    this.from('carOpen', 0.5, dist, pan, 5, 22);
+    this.from('carShut', 0.6, dist, pan, 5, 24, { delay: open ? 0.52 : 0.34 });
+  }
+
+  carStart(delay: number): void {
+    this.play('carStart', 0.42, 0, { delay });
+  }
+
+  /** `k` 0..1: a scrape or a proper crash. */
+  carCrunch(k: number, dist: number, pan: number): void {
+    this.from('crunch', 0.25 + k * 0.65, dist, pan, 9, 48, { rate: 1.25 - k * 0.45 });
+    if (k > 0.6) this.from('glass', 0.3, dist, pan, 8, 36, { delay: 0.04 });
+  }
+
+  carThump(k: number, dist: number, pan: number): void {
+    this.from('bump', 0.4 + k * 0.5, dist, pan, 8, 34);
+  }
+
+  /** The engine you are sitting behind; null switches it off. Call every step while driving. */
+  carEngine(state: EngineState | null): void {
+    if (!state) {
+      this.motor?.stop();
+      this.motor = null;
+      return;
+    }
+    if (!this.motor && this.ctx && this.worldBus && this.noise) this.motor = new EngineVoice(this.ctx, this.worldBus, this.noise);
+    this.motor?.update(state);
   }
 
   /** A clock tick: the Stopwatch, and the warning for camping. */
@@ -432,10 +475,6 @@ export class SoundEngine {
 
   firework(dist: number, pan: number, burst: boolean): void {
     this.from(burst ? 'shell' : 'rocket', burst ? 0.7 : 0.25, dist, pan, 24, 130, { delay: burst ? 0.65 : 0 });
-  }
-
-  carAlarm(dist: number, pan: number, high: boolean): void {
-    this.from('horn', 0.42, dist, pan, 12, 60, { rate: high ? 1.06 : 0.94 });
   }
 
   gasHiss(dist: number, pan: number): void {

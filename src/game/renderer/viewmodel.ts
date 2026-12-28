@@ -23,7 +23,9 @@ import {
   type GrenadeParts,
 } from './grenade-models';
 import { SKINS } from './skins';
+import { BodyActs } from './body-acts';
 import { FirstPersonArmsRig } from './fp-arms';
+import { FirstPersonLeg } from './fp-leg';
 import { ViewModelRecoilSolver } from './viewmodel-recoil';
 
 interface Build {
@@ -48,6 +50,9 @@ export interface VmState {
   reloading: boolean;
   /** Metres from the camera to the nearest wall ahead (large when clear). */
   wallDist: number;
+  /** The camera in the world and where it looks, for hands that reach into it. */
+  view: THREE.PerspectiveCamera;
+  pitch: number;
 }
 
 /** Approximate front of the held grenade, weapon space (for wall clearance). */
@@ -199,13 +204,18 @@ export class ViewModel {
           return;
         }
         this.fpArms = rig;
+        rig.reach = this.acts;
         void rig.applyLoadout(this.activeLoadout);
         this.attachArms();
       })
       .catch((err: unknown) => {
         console.warn('[viewmodel] First-person arms failed to initialize:', err);
       });
-    this.ready = Promise.all([arms, ...WEAPON_IDS.map((id) => this.installWeapon(id))]).then(() => undefined);
+    this.scene.add(this.leg.root);
+    const leg = this.leg.load().catch((err: unknown) => {
+      console.warn('[viewmodel] The kicking leg failed to load:', err);
+    });
+    this.ready = Promise.all([arms, leg, ...WEAPON_IDS.map((id) => this.installWeapon(id))]).then(() => undefined);
   }
 
   /** Live hot-swap sleeves/gloves/bare-hands whenever player wardrobe loadout changes! */
@@ -259,6 +269,10 @@ export class ViewModel {
       rig.root.visible = false;
     });
   }
+
+  /** Hands on handles and ledges, and the kicking leg. */
+  readonly acts = new BodyActs();
+  private readonly leg = new FirstPersonLeg();
 
   private clock: THREE.Group | null = null;
   private clockHand: THREE.Object3D | null = null;
@@ -553,6 +567,8 @@ export class ViewModel {
   }
 
   update(dt: number, s: VmState): void {
+    this.acts.update(dt, s.view, this.camera);
+    this.leg.update(this.acts.kick, this.acts.kickHit, s.pitch);
     if (this.grenadeMode) {
       this.updateGrenadeView(dt, s);
       return;
@@ -705,9 +721,14 @@ export class ViewModel {
     b.group.position.copy(this.vmAnchor).sub(this.vmTmp);
 
     b.group.visible = !(spec.id === 5 && s.scoped) && this.drawT > 0.02;
+    // Out of the way of busy hands. The shoulders stay where they are.
+    const stow = this.acts.stow;
+    b.group.position.y -= stow * 0.5;
+    b.group.position.x += stow * 0.08;
+    b.group.rotation.x += stow * 0.5;
     if (this.fpArms) {
       this.fpArms.root.visible = b.group.visible;
-      this.vmRest.set(b.base.x + adsX, b.base.y + adsY, b.base.z + adsZ);
+      this.vmRest.set(b.base.x + adsX + stow * 0.08, b.base.y + adsY - stow * 0.5, b.base.z + adsZ);
       this.fpArms.applyWeaponPose(rig, this.vmRest, isReloading && activeReloadP < 1 ? activeReloadP : -1, dt);
     }
 
@@ -799,6 +820,7 @@ export class ViewModel {
 
   dispose(): void {
     this.disposed = true;
+    this.leg.dispose();
     this.parkGrenadeRigs();
     this.fpArms?.dispose();
     this.fpArms = null;

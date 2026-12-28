@@ -368,7 +368,11 @@ export interface MansionHudState {
   breath: number;
   underwater: boolean;
   /** What the use key does here. */
-  prompt: 'door' | 'close' | 'zip' | null;
+  prompt: 'door' | 'close' | 'zip' | 'drive' | null;
+  /** What Space would get you up or over. */
+  ledge: 'up' | 'over' | null;
+  /** The car the player is driving. */
+  car: { name: string; kmh: number; health: number; inside: boolean; burning: boolean } | null;
   /** The player carries the Stopwatch, and has it out. */
   stopwatch: { out: boolean; bolts: number; hanging: number } | null;
   /** No radar while the power is out. */

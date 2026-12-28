@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { GameEngine } from '../game/engine/game-engine';
+import type { GameEngine } from '../game/engine/game-engine';
+import { loadMatch } from '../game/engine/loading';
+import { LoadingScreen } from '../components/LoadingScreen';
 import { MAX_BOTS } from '../game/constants';
 import { DEFAULT_SETTINGS, type CharacterLoadout, type MatchSettings, type OutfitSlotId } from '../game/types';
 import { DEFAULT_CT_LOADOUT, OUTFIT_ITEMS, OUTFIT_SLOTS } from '../game/renderer/character-catalog';
@@ -245,6 +247,8 @@ function GameScreen({
   const lastAppliedRef = useRef<MatchSettings | null>(null);
   const gatePausedRef = useRef(false);
   const [engine, setEngine] = useState<GameEngine | null>(null);
+  /** How far the match has loaded; null once it is ready to play. */
+  const [loading, setLoading] = useState<{ share: number; what: string } | null>({ share: 0, what: '' });
   const [paused, setPaused] = useState(false);
   const [engaged, setEngaged] = useState(false);
   const [result, setResult] = useState<string | null>(null);
@@ -260,23 +264,44 @@ function GameScreen({
     const canvas = canvasRef.current;
     if (!canvas) return;
     let eng: GameEngine | null = null;
-    try {
-      eng = new GameEngine({
+    let left = false;
+    loadMatch(
+      {
         canvas,
         settings: settingsRef.current,
         onPause: () => setPaused(true),
         onMatchOver: (winner) => setResult(winner),
         onFinale: () => setFinale(true),
+      },
+      (share, what) => {
+        if (!left) setLoading({ share, what });
+      },
+      () => left,
+      (built) => {
+        eng = built;
+        lastAppliedRef.current = settingsRef.current;
+      },
+    )
+      .then((ready) => {
+        if (left || !ready) return;
+        engineRef.current = ready;
+        setEngine(ready);
+        // Anything changed in the settings while it loaded.
+        if (lastAppliedRef.current !== settingsRef.current) {
+          lastAppliedRef.current = settingsRef.current;
+          ready.applySettings(settingsRef.current);
+        }
+        ready.start();
+        setLoading(null);
+      })
+      .catch((err: unknown) => {
+        if (left) return;
+        setLoading(null);
+        setError(err instanceof Error ? err.message : 'WebGL initialisation failed');
       });
-      engineRef.current = eng;
-      lastAppliedRef.current = settingsRef.current;
-      setEngine(eng);
-      eng.start();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'WebGL initialisation failed');
-    }
     return () => {
-      if (eng) eng.dispose();
+      left = true;
+      eng?.dispose();
       engineRef.current = null;
       setEngine(null);
     };
@@ -453,8 +478,10 @@ function GameScreen({
         </div>
       )}
 
+      {loading && !error && <LoadingScreen map={settings.map} share={loading.share} what={loading.what} touch={touch} onQuit={onQuit} />}
+
       {/* initial capture prompt */}
-      {!error && !engaged && !result && (
+      {!error && !loading && !engaged && !result && (
         <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-3 bg-[rgba(6,8,12,0.82)] px-4 backdrop-blur-md">
           <button
             type="button"

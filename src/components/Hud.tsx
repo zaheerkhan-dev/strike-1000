@@ -618,7 +618,7 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
       )}
 
       {/* dynamic crosshair */}
-      {!sniperScoped && snap.alive && (
+      {!sniperScoped && snap.alive && !snap.mansion?.car && (
         <div
           className="absolute left-1/2 top-1/2 h-0 w-0 transition-opacity duration-75"
           style={{

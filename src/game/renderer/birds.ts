@@ -5,10 +5,11 @@
  */
 import * as THREE from '../three';
 import { LIFT } from '../map/map-long-second';
-import { SOLIDS } from '../map/active-map';
+import { deepSurface, SOLIDS } from '../map/active-map';
 import { isSunk } from '../map/map-def';
 import { solidsNear } from '../map/solid-grid';
 import type { Host } from '../systems/host';
+import type { AABB } from '../types';
 
 export interface Bird {
   g: THREE.Group;
@@ -28,6 +29,11 @@ const FEATHERS = 90;
 /** Every pigeon is this easy to hit: a little more than its size, so it feels fair. */
 const HIT = 0.26;
 const BACK_AFTER = 40;
+/** Room a body takes up: wings out, and as a falling bundle. */
+const WINGS = 0.34;
+const BUNDLE = 0.1;
+/** Coming home: over the spot first, then down onto it. */
+const APPROACH = 2.6;
 
 export class Flock {
   readonly birds: Bird[] = [];
@@ -128,13 +134,80 @@ export class Flock {
     }
   }
 
-  private floorBelow(p: THREE.Vector3): number {
-    let top = 0;
+  /**
+   * Keep a ball of radius `r` out of everything solid. Whatever it runs into
+   * turns its speed round, keeping `spring` of it. Returns what it met.
+   */
+  private collide(p: THREE.Vector3, v: THREE.Vector3, r: number, spring: number): 'floor' | 'side' | null {
+    let met: 'floor' | 'side' | null = null;
     for (const s of solidsNear(SOLIDS, p.x, p.z)) {
-      if (p.x < s.minX || p.x > s.maxX || p.z < s.minZ || p.z > s.maxZ || s.maxY > p.y + 0.35 || isSunk(s)) continue;
-      top = Math.max(top, s.maxY);
+      if (s.unseen || isSunk(s)) continue;
+      const qx = Math.max(s.minX, Math.min(s.maxX, p.x));
+      const qy = Math.max(s.minY, Math.min(s.maxY, p.y));
+      const qz = Math.max(s.minZ, Math.min(s.maxZ, p.z));
+      let nx = p.x - qx;
+      let ny = p.y - qy;
+      let nz = p.z - qz;
+      let d = Math.hypot(nx, ny, nz);
+      if (d >= r) continue;
+      if (d < 1e-5) {
+        // Already inside: out by the nearest face, never through the bottom.
+        const out = [p.x - s.minX, s.maxX - p.x, p.z - s.minZ, s.maxZ - p.z, s.maxY - p.y];
+        const k = out.indexOf(Math.min(...out));
+        nx = k === 0 ? -1 : k === 1 ? 1 : 0;
+        nz = k === 2 ? -1 : k === 3 ? 1 : 0;
+        ny = k === 4 ? 1 : 0;
+        d = -out[k];
+      } else {
+        nx /= d;
+        ny /= d;
+        nz /= d;
+      }
+      p.x += nx * (r - d);
+      p.y += ny * (r - d);
+      p.z += nz * (r - d);
+      const into = v.x * nx + v.y * ny + v.z * nz;
+      if (into < 0) {
+        v.x -= nx * into * (1 + spring);
+        v.y -= ny * into * (1 + spring);
+        v.z -= nz * into * (1 + spring);
+      }
+      met = ny > 0.7 ? 'floor' : (met ?? 'side');
     }
-    return top;
+    if (p.y < r) {
+      p.y = r;
+      v.y = Math.abs(v.y) * spring;
+      met = 'floor';
+    }
+    return met;
+  }
+
+  /** Anything solid at this point, with room for wings? */
+  private blocked(x: number, y: number, z: number): AABB | null {
+    for (const s of solidsNear(SOLIDS, x, z)) {
+      if (s.unseen || isSunk(s) || x + WINGS < s.minX || x - WINGS > s.maxX || z + WINGS < s.minZ || z - WINGS > s.maxZ || y + WINGS < s.minY || y - WINGS > s.maxY) continue;
+      return s;
+    }
+    return null;
+  }
+
+  /** Look a wingbeat or two ahead and go over, or round, what is there. */
+  private steer(b: Bird, dt: number): void {
+    const p = b.g.position;
+    const { v } = b;
+    const flat = Math.hypot(v.x, v.z);
+    if (flat < 0.5) return;
+    for (const ahead of [0.16, 0.34, 0.55]) {
+      const wall = this.blocked(p.x + v.x * ahead, p.y + v.y * ahead, p.z + v.z * ahead);
+      if (!wall) continue;
+      const push = 26 * dt * (1.15 - ahead);
+      if (wall.maxY - p.y < 5) v.y += push * 1.5;
+      // Along the wall on whichever side it already leans.
+      const side = v.x * (p.z - (wall.minZ + wall.maxZ) / 2) - v.z * (p.x - (wall.minX + wall.maxX) / 2) > 0 ? 1 : -1;
+      v.x += (-v.z / flat) * push * side;
+      v.z += (v.x / flat) * push * side;
+      return;
+    }
   }
 
   update(dt: number, time: number): void {
@@ -161,7 +234,14 @@ export class Flock {
         // Up, round over the house a few times, then home.
         const landing = b.t > 15;
         const a = b.t * 0.55 * b.turn + b.home.z;
-        const goal = this.at.position.set(b.home.x + (landing ? 0 : Math.cos(a) * b.ring), landing ? b.home.y : b.home.y + 6 + Math.sin(b.t * 0.7 + b.home.x) * 1.4, b.home.z + (landing ? 0 : Math.sin(a) * b.ring));
+        const over = Math.hypot(b.home.x - p.x, b.home.z - p.z);
+        const goal = this.at.position.set(
+          b.home.x + (landing ? 0 : Math.cos(a) * b.ring),
+          landing ? b.home.y + (over > 0.7 ? Math.min(APPROACH, 0.4 + over * 0.7) : 0) : b.home.y + 6 + Math.sin(b.t * 0.7 + b.home.x) * 1.4,
+          b.home.z + (landing ? 0 : Math.sin(a) * b.ring),
+        );
+        // Cannot find the way down: another turn round the house.
+        if (b.t > 32) b.t = 4;
         const far = goal.distanceTo(p);
         if (landing && far < 0.35) {
           b.state = 'sitting';
@@ -176,7 +256,10 @@ export class Flock {
         b.v.x += (((goal.x - p.x) / (far || 1)) * speed - b.v.x) * k;
         b.v.y += (((goal.y - p.y) / (far || 1)) * speed - b.v.y) * k;
         b.v.z += (((goal.z - p.z) / (far || 1)) * speed - b.v.z) * k;
+        const settling = landing && over < 0.7;
+        if (!settling) this.steer(b, dt);
         p.addScaledVector(b.v, dt);
+        this.collide(p, b.v, settling ? 0.1 : WINGS * 0.7, 0.1);
         b.g.rotation.set(-Math.atan2(b.v.y, 8) * 0.8, Math.atan2(b.v.x, b.v.z), -0.35 * b.turn);
         // Beat hard going up, glide now and then going round.
         const glide = b.v.y < 0.4 && Math.sin(b.t * 1.3 + b.home.z) > 0.35;
@@ -186,19 +269,32 @@ export class Flock {
       } else if (b.state === 'falling') {
         b.v.y -= 11 * dt;
         b.v.multiplyScalar(Math.exp(-0.45 * dt));
-        p.addScaledVector(b.v, dt);
+        const fast = -b.v.y;
+        // Small steps, so it can never be past a wall before the wall is noticed.
+        const steps = Math.max(1, Math.ceil((b.v.length() * dt) / (BUNDLE * 0.8)));
+        let met: 'floor' | 'side' | null = null;
+        for (let n = 0; n < steps && met !== 'floor'; n++) {
+          p.addScaledVector(b.v, dt / steps);
+          met = this.collide(p, b.v, BUNDLE, 0.24) ?? met;
+        }
+        const surface = deepSurface(p.x, p.y, p.z);
+        const afloat = surface !== undefined && p.y < surface;
+        if (met === 'side') {
+          b.spin.multiplyScalar(-0.6);
+          this.puff(p.x, p.y, p.z, 4);
+        }
         b.g.rotation.x += b.spin.x * dt;
         b.g.rotation.y += b.spin.y * dt;
         b.g.rotation.z += b.spin.z * dt;
         b.wings[0].rotation.z = Math.sin(time * 31) * 0.5 + 0.3;
         b.wings[1].rotation.z = Math.cos(time * 27) * 0.5 - 0.3;
         if (Math.random() < dt * 5) this.puff(p.x, p.y, p.z, 1);
-        const floor = this.floorBelow(p);
-        if (p.y > floor + 0.09 || b.v.y > 0) continue;
-        p.y = floor + 0.09;
-        if (b.v.y < -3.2) {
-          // One small bounce.
-          b.v.set(b.v.x * 0.35, -b.v.y * 0.22, b.v.z * 0.35);
+        if (afloat) p.y = surface - 0.02;
+        else if (met !== 'floor') continue;
+        else if (fast > 2.4) {
+          // It hits, hops once and rolls over.
+          b.v.x *= 0.45;
+          b.v.z *= 0.45;
           b.spin.multiplyScalar(0.4);
           this.puff(p.x, p.y, p.z, 5);
           const s = h.near(p.x, p.z);
@@ -211,8 +307,9 @@ export class Flock {
         b.wings[0].rotation.z = 0.35;
         b.wings[1].rotation.z = -0.1;
       } else if (b.t > BACK_AFTER) {
-        // Another pigeon takes the empty place, flying in from outside.
+        // Another pigeon takes the empty place, flying in from outside, high over everything.
         p.set(b.home.x + Math.cos(b.t) * 40, b.home.y + 16, b.home.z + Math.sin(b.t) * 40);
+        b.v.set(0, 0, 0);
         b.state = 'flying';
         b.t = 6;
       }

@@ -64,6 +64,7 @@ import { BLAST } from '../renderer/bomb-visuals';
 import { groundKind } from '../renderer/estate-blocks';
 import { BY_NOBODY, type Host } from '../systems/host';
 import { Mansion } from '../systems/mansion';
+import { HANDLE_AT, KICK_AT } from '../renderer/body-acts';
 import { BombEvent, FINALE_SECONDS, REWIND_AT, SLIP_WARNING, type BombCue, type MatchProgress } from '../systems/bomb-event';
 import { buildEstateScene, SKY_COLOR, SKY_FOG } from '../renderer/estate-scene';
 import { assertMapValid } from '../map/map-validate';
@@ -86,7 +87,7 @@ import type {
   SillyMode,
 } from '../types';
 import { BotController, createBot, WADE_SPEED, type Bot, type BotWorld } from '../ai/bot-controller';
-import { createBody, horizSpeed, stepPlayer, unstuck, type MoveInput, type PlayerBody } from '../physics/player-physics';
+import { CLIMB_TIME, createBody, horizSpeed, stepPlayer, unstuck, type MoveInput, type PlayerBody } from '../physics/player-physics';
 import {
   applyTextureAnisotropy,
   buildTextures,
@@ -101,7 +102,9 @@ import { edgeLight } from '../renderer/night';
 import { setCharacterAnisotropy } from '../renderer/character-assets';
 import { buildArenaEnvMap } from '../renderer/env-map';
 import { EffectsPool } from '../renderer/effects-pool';
-import { disposeGrenadeTemplates } from '../renderer/grenade-models';
+import { disposeGrenadeTemplates, preloadAllGrenadeModels } from '../renderer/grenade-models';
+import { loadWorldWeaponGlb } from '../renderer/skinned-bot';
+import { breathe, together, type Report } from './loading-steps';
 import { disposeSharedNoiseLut } from '../renderer/noise-lut';
 import {
   DynamicResolutionGovernor,
@@ -442,6 +445,8 @@ export class GameEngine {
   private storyLine: { title: string; detail: string; until: number } | null = null;
   /** The mansion's own rules and toys; null on other maps. */
   private mansion: Mansion | null = null;
+  /** Seconds since the player last looked around; behind the wheel the view then settles on the road. */
+  private lookIdle = 0;
   /** The Stopwatch is in the player's hands instead of a gun. */
   private stopwatchOut = false;
   private shotPath = newPath();
@@ -510,6 +515,8 @@ export class GameEngine {
     scoped: false,
     reloading: false,
     wallDist: 99,
+    view: new THREE.PerspectiveCamera(),
+    pitch: 0,
   };
   private brazierLightScratch = { x: 0, y: 0, z: 0, intensity: 0 };
   private botPoseScratch: BotPose = {
@@ -761,6 +768,12 @@ export class GameEngine {
       },
     }, this.perfProfile);
     this.scene.add(m.visuals.group);
+    m.reactive.onDoorAct = (d, act) => {
+      this.scoped = 0;
+      this.pendingRescope = 0;
+      this.viewmodel.acts.start(act, { at: (out) => m.reactive.handle(d, out) });
+      return act === 'kick' ? KICK_AT : HANDLE_AT;
+    };
     return m;
   }
 
@@ -1014,7 +1027,7 @@ export class GameEngine {
       const s = ffa ? ALL_SPAWNS[ffaSlots[idx % ffaSlots.length]] : CT_SPAWNS[ctSlots[i % ctSlots.length]];
       const bot = createBot(idx, 'CT', s.x, s.z, s.yaw, i, forcedWeapon, s.y);
       bot.spawnProtect = 0.8;
-      const model = new BotModel('CT', bot.weapon);
+      const model = new BotModel('CT', bot.weapon, i + 1);
       model.apply({
         x: s.x, y: s.y, z: s.z, yaw: s.yaw, pitch: 0, crouch: 0, move: 0,
         phase: 0, dead: false, deathT: 0, firing: 0, weapon: bot.weapon,
@@ -1028,7 +1041,7 @@ export class GameEngine {
       const s = ffa ? ALL_SPAWNS[ffaSlots[idx % ffaSlots.length]] : T_SPAWNS[tSlots[i % tSlots.length]];
       const bot = createBot(idx, 'T', s.x, s.z, s.yaw, i, forcedWeapon, s.y);
       bot.spawnProtect = 0.8;
-      const model = new BotModel('T', bot.weapon);
+      const model = new BotModel('T', bot.weapon, i);
       model.apply({
         x: s.x, y: s.y, z: s.z, yaw: s.yaw, pitch: 0, crouch: 0, move: 0,
         phase: 0, dead: false, deathT: 0, firing: 0, weapon: bot.weapon,
@@ -1097,6 +1110,10 @@ export class GameEngine {
       return;
     }
     if (e.code === 'KeyE') this.useThing();
+    if (this.driving()) {
+      if (e.code === 'KeyV') this.toggleCarView();
+      return;
+    }
     if (e.code === 'KeyF') this.kickOrStopwatch();
     if (e.code === 'Space') {
       this.jumpQueued = true;
@@ -1132,15 +1149,37 @@ export class GameEngine {
     this.watchId = mates[(i + 1) % mates.length].id;
   }
 
-  /** Open or close a door quietly, or grab the zip line. */
+  /** Open or close a door quietly, grab the zip line, or get in and out of a car. */
   useThing(): void {
-    if (this.paused || !this.alive || this.body.climb) return;
-    this.mansion?.reactive.use(false);
+    if (this.paused || !this.alive || this.body.climb || this.finaleWinner || !this.mansion) return;
+    const was = this.driving();
+    this.mansion.use();
+    if (was || !this.driving()) return;
+    // Both hands on the wheel from here.
+    this.scoped = 0;
+    this.pendingRescope = 0;
+    this.zoomHeld = this.rmbHeld = this.fireHeld = false;
+    this.grenadePriming = false;
+    this.grenadePrimeT = 0;
+    this.reloadTimer = 0;
+    this.viewmodel.cancelReload();
+    this.viewmodel.acts.stop();
+    this.lookIdle = 9;
+  }
+
+  private driving(): boolean {
+    return !!this.mansion?.vehicles.driving;
+  }
+
+  /** Over the roof, or out through the windscreen. */
+  toggleCarView(): void {
+    const v = this.mansion?.vehicles;
+    if (v?.driving) v.inside = !v.inside;
   }
 
   /** At a shut door this kicks it in; anywhere else it swaps to the Stopwatch and back. */
   kickOrStopwatch(): void {
-    if (this.paused || !this.alive || !this.mansion) return;
+    if (this.paused || !this.alive || !this.mansion || this.driving() || this.body.climb) return;
     if (this.mansion.reactive.prompt() === 'door') {
       this.mansion.reactive.use(true);
       return;
@@ -1173,7 +1212,7 @@ export class GameEngine {
 
   /** Hands full or head under water: no shooting, no throwing. */
   private handsBusy(): boolean {
-    return this.body.climb !== null || (this.mansion !== null && (this.mansion.underwater || this.mansion.reactive.zip >= 0));
+    return this.body.climb !== null || (this.mansion !== null && (this.mansion.underwater || this.mansion.reactive.zip >= 0 || this.driving()));
   }
 
   private fireBolt(): void {
@@ -3047,6 +3086,7 @@ export class GameEngine {
 
   /** The match is decided: controls off, and the blast finishes in one last shot. */
   private startFinale(winner: string): void {
+    this.mansion?.vehicles.leave();
     this.finaleWinner = winner;
     this.roundState = 'MATCH_OVER';
     this.roundBanner = '';
@@ -3304,7 +3344,9 @@ export class GameEngine {
       this.baseYaw -= this.mouseDx * sens;
       this.basePitch -= this.mouseDy * sens;
       this.basePitch = Math.max(-PITCH_LIMIT, Math.min(PITCH_LIMIT, this.basePitch));
+      this.lookIdle += dt;
       if (this.mouseDx !== 0 || this.mouseDy !== 0) {
+        this.lookIdle = 0;
         this.viewmodel.addSway(
           Math.max(-36, Math.min(36, -this.mouseDx * 0.45)),
           Math.max(-36, Math.min(36, this.mouseDy * 0.45)),
@@ -3400,7 +3442,14 @@ export class GameEngine {
     }
 
     /* movement */
-    if (this.alive && !this.finaleWinner && this.mansion?.reactive.ride(dt, this.jumpQueued)) {
+    if (this.alive && !this.finaleWinner && this.mansion && this.driving()) {
+      const on = (code: string): number => (this.keys.has(code) ? 1 : 0);
+      const { pedals } = this.mansion;
+      pedals.gas = this.touchMoveActive ? this.touchMoveY : on('KeyW') - on('KeyS');
+      pedals.steer = this.touchMoveActive ? this.touchMoveX : on('KeyD') - on('KeyA');
+      pedals.hand = this.keys.has('Space') || this.touchCrouch;
+      this.jumpQueued = false;
+    } else if (this.alive && !this.finaleWinner && this.mansion?.reactive.ride(dt, this.jumpQueued)) {
       this.jumpQueued = false;
     } else if (this.alive && !this.finaleWinner) {
       let forward = (this.keys.has('KeyW') ? 1 : 0) - (this.keys.has('KeyS') ? 1 : 0);
@@ -3442,6 +3491,7 @@ export class GameEngine {
       mi.maxSpeed = spec.maxSpeed;
       const pos = this.body.pos;
       mi.agile = ACTIVE_MAP.lively;
+      mi.grab = this.keys.has('Space');
       mi.surface = deepSurface(pos.x, pos.y, pos.z);
       if (this.body.swimming) {
         // Jump rises, crouch dives, and swimming forward follows your eyes.
@@ -3464,7 +3514,16 @@ export class GameEngine {
       }
       this.jumpQueued = false;
       if (!wasSliding && this.body.slideT > 0) this.sound.slide();
-      if (!wasClimbing && this.body.climb) this.sound.climb();
+      const { climb } = this.body;
+      if (!wasClimbing && climb) {
+        this.sound.climb();
+        this.viewmodel.acts.start('climb', {
+          at: (out) => out.set(climb.edge.x, climb.edge.y, climb.edge.z),
+          sideX: -climb.nz, sideZ: climb.nx, seconds: CLIMB_TIME[climb.kind] + 0.14,
+        });
+      }
+      // Glass does not stop anyone who jumps at it.
+      if (this.mansion && (climb || !this.body.grounded) && this.mansion.reactive.smashThrough(pos.x, pos.y, pos.z, PLAYER_RADIUS + 0.14, this.body.height)) this.vibrate(20);
       if (this.body.slideT > 0 || this.handsBusy()) {
         this.scoped = 0;
         this.pendingRescope = 0;
@@ -3502,7 +3561,6 @@ export class GameEngine {
         const landAmt = Math.min(1, this.body.landedSpeed / 7.5);
         this.sound.land(landAmt);
         this.viewmodel.addLandingDip(this.body.landedSpeed);
-        if (this.body.landedSpeed > 3) this.mansion?.reactive.onLand();
         if (this.body.landedSpeed > 3.6 && !crouch) {
           this.bots.alertBots(this.body.pos.x, this.body.pos.z, this.world, 'CT', 0.5, this.body.pos.y);
         }
@@ -3604,6 +3662,7 @@ export class GameEngine {
     this.updateMatch(dt);
     if (this.mansion && this.bomb && !this.finaleWinner) {
       if (this.mansion.update(dt, this.bomb, this.story() !== null)) this.drawStopwatch();
+      this.steerView(dt);
       this.world.avoid = this.mansion.stopwatch.hangingSpots();
       this.grenades.windOn = this.bomb.phase === 'party' || this.bomb.phase === 'siren';
       if (this.stopwatchOut && !this.mansion.stopwatch.heldByPlayer && this.mansion.stopwatch.hanging === 0) this.switchWeapon(this.weaponId);
@@ -3665,6 +3724,18 @@ export class GameEngine {
   }
 
   /** Over the shoulder of the teammate being watched. */
+  /** The player's view turns with the car, and settles on the road when they stop looking about. */
+  private steerView(dt: number): void {
+    const car = this.mansion?.vehicles.driving;
+    if (!car) return;
+    const wrap = (a: number): number => Math.atan2(Math.sin(a), Math.cos(a));
+    this.baseYaw += wrap(car.yaw - car.was.yaw);
+    if (this.lookIdle < 1.1) return;
+    const k = 1 - Math.exp(-2.8 * dt);
+    this.baseYaw += wrap(car.yaw - this.baseYaw) * k;
+    this.basePitch += (-0.03 - this.basePitch) * k;
+  }
+
   private watchCamera(): void {
     const b = this.alive || !this.isRoundMode() ? undefined : this.botById(this.watchId);
     if (!b?.alive || this.deathCamT < 1) return;
@@ -3744,6 +3815,11 @@ export class GameEngine {
     );
     this.camera.rotation.z =
       deathEase * 0.42 + (this.alive ? this.hurtPunchRoll + this.flashSwayRoll : 0);
+    if (this.alive && !this.settings.calmHud) {
+      this.camera.rotation.x += this.viewmodel.acts.nod;
+      this.camera.rotation.z += this.viewmodel.acts.tilt;
+    }
+    this.mansion?.fleet.view(this.camera, a, dt, this.baseYaw, this.basePitch);
 
     if (this.quake > 0.004) {
       const t = this.time * 31;
@@ -3755,7 +3831,7 @@ export class GameEngine {
     else if (this.finaleWinner) this.finaleCamera();
     else this.watchCamera();
 
-    const targetFov = this.finaleWinner ? 62 : this.effectiveFov();
+    const targetFov = this.finaleWinner ? 62 : this.driving() ? Math.max(68, this.settings.baseFov - 6) + (this.mansion?.vehicles.kmh() ?? 0) * 0.09 : this.effectiveFov();
     this.currentFov += (targetFov - this.currentFov) * (1 - Math.exp(-22 * dt));
     if (Math.abs(this.currentFov - this.camera.fov) > 0.01) {
       this.camera.fov = this.currentFov;
@@ -3826,6 +3902,8 @@ export class GameEngine {
     vm.swayY = 0;
     vm.scoped = this.scoped > 0;
     vm.reloading = this.reloadTimer > 0;
+    vm.view = this.camera;
+    vm.pitch = this.basePitch;
     // Hands on a ledge, the rope or swimming under water: the gun goes down.
     vm.wallDist = this.handsBusy() ? Math.min(wallDist, 0.06) : wallDist;
     if (this.stopwatchOut) this.viewmodel.spinClock(this.time * 0.9);
@@ -3923,7 +4001,7 @@ export class GameEngine {
     }
 
     if (this.bomb) this.staticScene.staged?.update(this.bomb, dt);
-    this.mansion?.draw(dt);
+    this.mansion?.draw(dt, a, this.camera, this.frustum);
     if (this.night) {
       this.staticScene.night?.((this.mansion?.reactive.rocketsT ?? 0) > 0, this.time, dt);
     }
@@ -3951,7 +4029,7 @@ export class GameEngine {
     // Keep the 3D viewmodel visible during non-AWP ADS; only hide for AWP sniper scope mask.
     let vmCalls = 0;
     let vmTris = 0;
-    if (!(this.activeGrenade === null && this.weaponId === 5 && this.scoped > 0) && this.alive && !this.finaleWinner) {
+    if (!(this.activeGrenade === null && this.weaponId === 5 && this.scoped > 0) && this.alive && !this.finaleWinner && !this.driving()) {
       this.renderer.clearDepth();
       this.renderer.render(this.viewmodel.scene, this.viewmodel.camera);
       vmCalls = this.renderer.info.render.calls;
@@ -4314,6 +4392,102 @@ export class GameEngine {
   }
 
   /* --------------------------------------------------------------- api */
+  /**
+   * Everything a match will ever need, before it starts: characters, guns,
+   * later stages of the map, sounds, shaders and textures. Nothing is left to
+   * load, compile or upload while somebody is playing.
+   */
+  async prepare(report: Report): Promise<void> {
+    const gone = (): boolean => this.disposed;
+    const guns: WeaponId[] = [1, 2, 3, 4, 5];
+    await together([
+      this.viewmodel.ready,
+      ...[...this.botModels.values()].map((m) => m.ready),
+      ...guns.map((id) => loadWorldWeaponGlb(id)),
+      preloadAllGrenadeModels(),
+      this.mansion?.prepare(),
+    ], (k) => report(k * 0.42, 'Getting everyone dressed'));
+
+    // The house after the bomb, and the routes the bots take through it.
+    let turns = 0;
+    while (!gone() && this.bomb && !this.stagesReady) {
+      this.prepareMap(14);
+      report(0.42 + 0.26 * (1 - Math.exp(-++turns / 90)), 'Building the mansion');
+      await breathe();
+    }
+    for (let k = 0; !gone() && k < 1;) {
+      k = this.sound.prepare(14);
+      report(0.68 + 0.1 * k, 'Tuning the sound');
+      await breathe();
+    }
+    if (gone()) return;
+    report(0.79, 'Lighting the party');
+    await breathe();
+    await this.prepareGraphics((k) => report(0.79 + 0.21 * k, 'Lighting the party'));
+  }
+
+  /** Compile every shader, then put every texture and mesh on the graphics card. */
+  private async prepareGraphics(report: (share: number) => void): Promise<void> {
+    const r = this.renderer;
+    try {
+      this.warmUp();
+      await together([r.compileAsync(this.scene, this.camera), r.compileAsync(this.viewmodel.scene, this.viewmodel.camera)], (k) => report(k * 0.4), 12);
+      const maps = new Set<THREE.Texture>();
+      for (const scene of [this.scene, this.viewmodel.scene]) {
+        scene.traverse((o) => {
+          const { material } = o as THREE.Mesh;
+          for (const m of Array.isArray(material) ? material : material ? [material] : []) {
+            for (const v of Object.values(m)) if ((v as THREE.Texture | null)?.isTexture && !(v as THREE.Texture & { isRenderTargetTexture?: boolean }).isRenderTargetTexture) maps.add(v as THREE.Texture);
+          }
+        });
+      }
+      let done = 0;
+      let from = performance.now();
+      for (const t of maps) {
+        if (this.disposed) return;
+        if (t.image) r.initTexture(t);
+        done++;
+        if (performance.now() - from < 14) continue;
+        report(0.4 + 0.35 * (done / maps.size));
+        await breathe();
+        from = performance.now();
+      }
+      if (this.disposed) return;
+      this.drawEverythingOnce();
+    } catch (err) {
+      console.warn('[loading] Could not warm up the graphics:', err);
+    }
+    report(1);
+  }
+
+  /** One tiny frame with nothing hidden or culled, so no mesh is uploaded for the first time in a fight. */
+  private drawEverythingOnce(): void {
+    const target = new THREE.WebGLRenderTarget(16, 16);
+    const changed: [THREE.Object3D, boolean, boolean][] = [];
+    const lit = new Set<THREE.Object3D>();
+    this.scene.traverse((o) => {
+      // Showing a hidden light would mean new shaders for everything.
+      if ((o as THREE.Light).isLight) for (let p: THREE.Object3D | null = o; p; p = p.parent) lit.add(p);
+    });
+    const open = (o: THREE.Object3D): void => {
+      // Later stages of the map stay off the card until the flash that hides the swap.
+      if (!o.visible && (o.parent === this.staticScene.group || lit.has(o))) return;
+      changed.push([o, o.visible, o.frustumCulled]);
+      o.visible = true;
+      o.frustumCulled = false;
+      for (const c of o.children) open(c);
+    };
+    for (const o of this.scene.children) open(o);
+    this.renderer.setRenderTarget(target);
+    this.renderer.render(this.scene, this.camera);
+    this.renderer.setRenderTarget(null);
+    for (const [o, visible, culled] of changed) {
+      o.visible = visible;
+      o.frustumCulled = culled;
+    }
+    target.dispose();
+  }
+
   /** Boots the render loop. Simulation stays paused until resume() (user gesture). */
   start(): void {
     if (this.running) return;

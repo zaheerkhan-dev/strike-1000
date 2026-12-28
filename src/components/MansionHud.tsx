@@ -62,12 +62,14 @@ function Key({ children }: { children: string }) {
   return <span className="rounded-[3px] bg-[rgba(255,255,255,0.16)] px-1.5 py-[1px] font-mono-t text-[11px] font-semibold text-white">{children}</span>;
 }
 
-const USES = { door: 'Open', close: 'Close', zip: 'Zip line' } as const;
+const USES = { door: 'Open', close: 'Close', zip: 'Zip line', drive: 'Drive' } as const;
+const LEDGES = { up: 'Climb', over: 'Jump over' } as const;
 
 export function MansionHud({ snap, engine, compact }: { snap: HudSnapshot; engine: GameEngine; compact: boolean }) {
   const m = snap.mansion;
   if (!m) return null;
   const use = m.prompt;
+  const { car, ledge } = m;
   const tap = (fn: () => void) => ({ onPointerDown: (e: React.PointerEvent) => { e.stopPropagation(); fn(); } });
   const touchButton = 'pointer-events-auto min-h-[44px] rounded-[6px] border border-[rgba(255,255,255,0.28)] bg-[rgba(9,12,17,0.72)] px-4 font-heading text-[13px] font-bold text-white';
   return (
@@ -117,8 +119,36 @@ export function MansionHud({ snap, engine, compact }: { snap: HudSnapshot; engin
         </div>
       )}
 
+      {/* behind the wheel */}
+      {car && snap.alive && (
+        <div className={`absolute left-1/2 flex -translate-x-1/2 flex-col items-center gap-2 whitespace-nowrap text-white ${compact ? 'bottom-[20%]' : 'bottom-[40px]'}`} style={SHADOW}>
+          <div className="flex items-baseline gap-2">
+            <span className={`font-heading font-bold leading-none ${compact ? 'text-[30px]' : 'text-[44px]'}`}>{car.kmh}</span>
+            <span className="text-[13px] font-semibold text-[#d9dee6]">km/h</span>
+          </div>
+          <div className="w-[190px]" role="meter" aria-label="Car health" aria-valuemin={0} aria-valuemax={100} aria-valuenow={car.health}>
+            <div className="hud-bar-track h-[6px]">
+              <div className="hud-bar-fill" style={{ width: `${car.health}%`, backgroundColor: car.health < 30 ? '#f05a4a' : car.health < 55 ? '#ffd166' : '#ffffff' }} />
+            </div>
+          </div>
+          {car.burning && <span className="text-[14px] font-bold text-[#ff8a76]">On fire. Get out!</span>}
+          {compact ? (
+            <div className="flex gap-2">
+              <button type="button" className={touchButton} {...tap(() => engine.useThing())}>Get out</button>
+              <button type="button" className={touchButton} {...tap(() => engine.toggleCarView())}>View</button>
+            </div>
+          ) : (
+            <div className="flex items-center gap-4 text-[13px] font-semibold">
+              <span className="flex items-center gap-1.5"><Key>E</Key>Get out</span>
+              <span className="flex items-center gap-1.5"><Key>Space</Key>Handbrake</span>
+              <span className="flex items-center gap-1.5"><Key>V</Key>{car.inside ? 'Outside view' : 'Driver view'}</span>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* what the use key does here, and the Stopwatch when it is on your belt */}
-      {snap.alive && (use || (m.stopwatch && !m.stopwatch.out)) && (
+      {snap.alive && !car && (use || ledge || (m.stopwatch && !m.stopwatch.out)) && (
         <div className={`absolute left-1/2 flex -translate-x-1/2 items-center gap-3 whitespace-nowrap text-[13px] font-semibold text-white ${compact ? 'bottom-[28%]' : 'bottom-[118px]'}`} style={SHADOW}>
           {compact ? (
             <>
@@ -131,6 +161,7 @@ export function MansionHud({ snap, engine, compact }: { snap: HudSnapshot; engin
           ) : (
             <>
               {use && <span className="flex items-center gap-1.5"><Key>E</Key>{USES[use]}</span>}
+              {ledge && !use && <span className="flex items-center gap-1.5"><Key>Space</Key>{LEDGES[ledge]}</span>}
               {use === 'door' && <span className="flex items-center gap-1.5"><Key>F</Key>Kick in</span>}
               {m.stopwatch && !m.stopwatch.out && m.stopwatch.bolts > 0 && use !== 'door' && (
                 <span className="flex items-center gap-1.5"><Key>F</Key>Stopwatch ({m.stopwatch.bolts})</span>

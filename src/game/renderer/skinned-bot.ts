@@ -17,7 +17,7 @@ import type { Team, WeaponId } from '../types';
 import { getBotWeapon } from './bot-weapons';
 import { loadWeaponWorldLod } from './weapon-models';
 import {
-  getDefaultTeamLoadout,
+  getTeamLook,
   type CharacterLoadout,
 } from './character-catalog';
 import {
@@ -57,21 +57,21 @@ export interface CachedCharacter {
   readonly hipsHeight: number;
 }
 
-const charCache = new Map<Team, CachedCharacter>();
-const charPromises = new Map<Team, Promise<CachedCharacter | null>>();
+/** By loadout: everyone in the same clothes shares one set of assets. */
+const charCache = new Map<CharacterLoadout, CachedCharacter>();
+const charPromises = new Map<CharacterLoadout, Promise<CachedCharacter | null>>();
 const weaponGlbCache = new Map<WeaponId, THREE.Group>();
 const weaponGlbPromises = new Map<WeaponId, Promise<THREE.Group | null>>();
 let botAssetGen = 0;
 
-/** Preload modular team character assets once per match; returns null cleanly if a team has no modular kit yet. */
-export function loadSkinnedCharacter(team: Team): Promise<CachedCharacter | null> {
-  const loadout = getDefaultTeamLoadout(team);
-  if (!loadout) return Promise.resolve(null);
+/** Load one look of a team once per match; null when its files cannot be had. Look 0 of the CT side is the player's own kit. */
+export function loadSkinnedCharacter(team: Team, look = 0): Promise<CachedCharacter | null> {
+  const loadout = getTeamLook(team, look);
 
-  const existing = charCache.get(team);
+  const existing = charCache.get(loadout);
   if (existing) return Promise.resolve(existing);
 
-  let p = charPromises.get(team);
+  let p = charPromises.get(loadout);
   if (!p) {
     const gen = botAssetGen;
     p = (async () => {
@@ -90,15 +90,15 @@ export function loadSkinnedCharacter(team: Team): Promise<CachedCharacter | null
           animations,
           hipsHeight: bundle.base.hipsHeight,
         };
-        charCache.set(team, entry);
+        charCache.set(loadout, entry);
         return entry;
       } catch (err) {
-        if (gen === botAssetGen) charPromises.delete(team);
+        if (gen === botAssetGen) charPromises.delete(loadout);
         console.warn(`[skinned-bot] Failed to load modular ${team} character:`, err);
         return null;
       }
     })();
-    charPromises.set(team, p);
+    charPromises.set(loadout, p);
   }
   return p;
 }

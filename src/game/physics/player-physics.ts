@@ -56,20 +56,46 @@ export interface PlayerBody {
   stoodAt: number;
 }
 
-interface Climb {
-  t: number;
-  from: V3;
+/**
+ * `up`: a push up onto something chest high. `haul`: hanging by the hands
+ * first. `over`: across something thin, a sill or a railing, and down the other side.
+ */
+export type ClimbKind = 'up' | 'haul' | 'over';
+
+export interface Ledge {
+  kind: ClimbKind;
+  /** Where the feet end up. */
   to: V3;
   /** The far side is too low to stand up in, such as a window. */
   low: boolean;
+  /** Direction of travel, and the edge the hands hold. */
+  nx: number;
+  nz: number;
+  edge: V3;
 }
 
-export const CLIMB_TIME = 0.45;
+export interface Climb extends Ledge {
+  t: number;
+  from: V3;
+}
+
+export const CLIMB_TIME: Record<ClimbKind, number> = { up: 0.45, haul: 0.8, over: 0.52 };
 /** Ledges above a jump and within reach of the arms, in metres above the feet. */
 const CLIMB_MIN = 0.95;
-const CLIMB_MAX = 1.55;
-/** A swimmer is already hanging at the edge, so the reach is longer. */
+/** Above this the arms have to pull the whole body up. */
+const HAUL_FROM = 1.55;
+const CLIMB_MAX = 2.3;
+/** Caught out of a jump: this far over the feet, and never this far over the floor jumped from. */
+const GRAB_MAX = 1.95;
+const GRAB_TOP = 2.9;
+/** A swimmer is already hanging at the edge. */
 const CLIMB_MAX_SWIM = 2.15;
+/** The far side has to be this much lower to count as going over, and no further than this away. */
+const OVER_DROP = 0.45;
+const OVER_DEPTHS = [0.8, 1.05, 1.3, 1.55];
+const OVER_SPEED = 3.4;
+/** No going over the walls round the map. */
+const OVER_WALL_MAX = 1.6;
 
 export const SLIDE_TIME = 0.7;
 const SLIDE_COOLDOWN = 1.5;
@@ -118,6 +144,8 @@ export interface MoveInput {
   maxSpeed: number;
   /** Climbing and sliding are allowed on this map. */
   agile?: boolean;
+  /** Jump is held down: catch a ledge that comes within reach. */
+  grab?: boolean;
   /** Height of the water surface here, or undefined on dry land. */
   surface?: number;
   /** Where a swimmer is heading up or down, -1..1. */
@@ -252,56 +280,109 @@ function slideOff(body: PlayerBody, b: AABB, solids: AABB[], r: number, h: numbe
   moveAxis(body, dir < 2 ? 'x' : 'z', push, solidsNear(solids, p.x, p.z), r, h);
 }
 
-/** Look for a ledge in front and start pulling up onto it. */
-function tryClimb(body: PlayerBody, input: MoveInput, allSolids: AABB[]): boolean {
-  const wl = Math.hypot(input.wishX, input.wishZ);
-  if (wl < 0.01) return false;
-  const nx = input.wishX / wl;
-  const nz = input.wishZ / wl;
+/** Panes are no obstacle to somebody who has made up their mind. */
+const solidOnly = (near: AABB[]): AABB[] => near.filter((b) => b.mat !== 'glass' || b.name?.startsWith('Drive'));
+
+/** The ledge, sill or railing in front of a body, if it could get up or over it from here. */
+export function findLedge(body: PlayerBody, wishX: number, wishZ: number, allSolids: AABB[]): Ledge | null {
+  const wl = Math.hypot(wishX, wishZ);
+  if (wl < 0.01) return null;
+  const nx = wishX / wl;
+  const nz = wishZ / wl;
   const p = body.pos;
   const r = PLAYER_RADIUS;
-  const highest = body.swimming ? p.y + CLIMB_MAX_SWIM : Math.min(p.y, body.stoodAt) + CLIMB_MAX;
+  const highest = body.swimming ? p.y + CLIMB_MAX_SWIM : body.grounded ? p.y + CLIMB_MAX : Math.min(p.y + GRAB_MAX, body.stoodAt + GRAB_TOP);
+  const lowest = p.y + (body.grounded || body.swimming ? CLIMB_MIN : 0.3);
+  const solidsAt = (x: number, z: number): AABB[] => solidOnly(solidsNear(allSolids, x, z));
   for (const reach of [0.4, 0.62]) {
     const x = p.x + nx * (r + reach);
     const z = p.z + nz * (r + reach);
-    const near = solidsNear(allSolids, x, z);
+    const near = solidsAt(x, z);
     const top = supportTop(near, x, z, 0.05, highest);
-    if (top < p.y + (body.grounded || body.swimming ? CLIMB_MIN : 0.3)) continue;
+    if (top < lowest) continue;
+    // Room to rise straight up before moving in over the edge.
+    if (!bodyFree(solidsAt(p.x, p.z), p.x, p.y + 0.02, p.z, r * 0.9, top - p.y + H_CROUCH)) continue;
+    const edge = { x: p.x + nx * (r + 0.12), y: top, z: p.z + nz * (r + 0.12) };
+    const under = solidUnder(near, x, z, 0.05, top);
+    const over = under?.noStand && top - body.stoodAt > OVER_WALL_MAX ? null : farSide(p, nx, nz, top, reach + r, solidsAt);
+    if (over) return { kind: 'over', to: over, low: true, nx, nz, edge };
     if (solidUnder(near, x, z, r, top)?.noStand) continue;
     const low = !bodyFree(near, x, top, z, r, H_STAND);
     if (low && !bodyFree(near, x, top, z, r, H_CROUCH)) continue;
-    // Room to rise straight up before moving in over the edge.
-    if (!bodyFree(solidsNear(allSolids, p.x, p.z), p.x, p.y + 0.02, p.z, r * 0.9, top - p.y + H_CROUCH)) continue;
-    body.climb = { t: 0, from: { x: p.x, y: p.y, z: p.z }, to: { x, y: top, z }, low };
-    body.slideT = 0;
-    body.grounded = false;
-    body.swimming = false;
-    body.vel.x = body.vel.y = body.vel.z = 0;
-    return true;
+    return { kind: top - p.y > HAUL_FROM ? 'haul' : 'up', to: { x, y: top, z }, low, nx, nz, edge };
   }
-  return false;
+  return null;
 }
 
-function stepClimb(body: PlayerBody, c: Climb, allSolids: AABB[], dt: number): void {
-  c.t += dt / CLIMB_TIME;
-  const k = Math.min(1, c.t);
-  const up = Math.min(1, k / 0.65);
-  const over = Math.max(0, (k - 0.5) / 0.5);
+/** Somewhere past a thin obstacle where a body can drop down. */
+function farSide(p: V3, nx: number, nz: number, top: number, start: number, solidsAt: (x: number, z: number) => AABB[]): V3 | null {
+  const r = PLAYER_RADIUS;
+  for (const depth of [start, ...OVER_DEPTHS.map((d) => d + r)]) {
+    const x = p.x + nx * depth;
+    const z = p.z + nz * depth;
+    const near = solidsAt(x, z);
+    if (!bodyFree(near, x, top + 0.02, z, r * 0.8, H_CROUCH)) return null;
+    if (depth === start || x < BOUNDS_CLAMP.minX || x > BOUNDS_CLAMP.maxX || z < BOUNDS_CLAMP.minZ || z > BOUNDS_CLAMP.maxZ) continue;
+    if (supportTop(near, x, z, r, top + 0.05) < top - OVER_DROP) return { x, y: top + 0.02, z };
+  }
+  return null;
+}
+
+/** Look for a ledge in front and start going up or over it. */
+function tryClimb(body: PlayerBody, input: MoveInput, allSolids: AABB[]): boolean {
+  const ledge = findLedge(body, input.wishX, input.wishZ, allSolids);
+  if (!ledge) return false;
   const p = body.pos;
-  p.y = c.from.y + (c.to.y - c.from.y) * (1 - (1 - up) * (1 - up));
+  body.climb = { ...ledge, t: 0, from: { x: p.x, y: p.y, z: p.z } };
+  body.slideT = 0;
+  body.grounded = false;
+  body.swimming = false;
+  body.vel.x = body.vel.y = body.vel.z = 0;
+  return true;
+}
+
+const ease = (k: number): number => {
+  const t = Math.max(0, Math.min(1, k));
+  return t * t * (3 - 2 * t);
+};
+
+function stepClimb(body: PlayerBody, c: Climb, allSolids: AABB[], dt: number): void {
+  c.t += dt / CLIMB_TIME[c.kind];
+  const k = Math.min(1, c.t);
+  const p = body.pos;
+  let up: number;
+  let over: number;
+  if (c.kind === 'haul') {
+    // Hang a moment, pull, then swing a knee up.
+    up = k < 0.22 ? 0.06 * ease(k / 0.22) : 0.06 + 0.94 * ease((k - 0.22) / 0.55);
+    over = ease((k - 0.62) / 0.38);
+  } else if (c.kind === 'over') {
+    up = ease(k / 0.5);
+    over = ease((k - 0.22) / 0.95) / ease(0.78 / 0.95);
+  } else {
+    const u = Math.min(1, k / 0.65);
+    up = 1 - (1 - u) * (1 - u);
+    over = Math.max(0, (k - 0.5) / 0.5);
+  }
+  p.y = c.from.y + (c.to.y - c.from.y) * up;
   p.x = c.from.x + (c.to.x - c.from.x) * over;
   p.z = c.from.z + (c.to.z - c.from.z) * over;
-  setPosture(body, true, dt);
+  setPosture(body, k > 0.2, dt);
   if (k < 1) return;
   body.climb = null;
   body.jumpCooldown = 0.2;
   // Whatever it was may have moved meanwhile: a door, or the whole house.
-  if (bodyFree(solidsNear(allSolids, p.x, p.z), p.x, p.y, p.z, PLAYER_RADIUS, H_CROUCH)) {
-    body.grounded = true;
-  } else {
+  if (!bodyFree(solidOnly(solidsNear(allSolids, p.x, p.z)), p.x, p.y, p.z, PLAYER_RADIUS * (c.kind === 'over' ? 0.8 : 1), H_CROUCH)) {
     p.x = c.from.x;
     p.y = c.from.y;
     p.z = c.from.z;
+  } else if (c.kind === 'over') {
+    // Out the other side at a run, and falling.
+    body.vel.x = c.nx * OVER_SPEED;
+    body.vel.z = c.nz * OVER_SPEED;
+    body.stoodAt = p.y;
+  } else {
+    body.grounded = true;
   }
 }
 
@@ -382,7 +463,7 @@ export function stepPlayer(
   }
   const depth = input.surface === undefined ? 0 : input.surface - body.pos.y;
   body.swimming = depth > (body.swimming ? STAND_DEPTH : SWIM_DEPTH);
-  if (input.agile && input.jump && tryClimb(body, input, allSolids)) return;
+  if (input.agile && (input.jump || (input.grab && !body.grounded && !body.swimming && v.y < 2.6)) && tryClimb(body, input, allSolids)) return;
   if (body.swimming && input.surface !== undefined) {
     body.slideT = 0;
     stepSwim(body, input, input.surface, solids, dt);
