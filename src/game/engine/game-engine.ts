@@ -102,9 +102,10 @@ import { edgeLight } from '../renderer/night';
 import { setCharacterAnisotropy } from '../renderer/character-assets';
 import { buildArenaEnvMap } from '../renderer/env-map';
 import { EffectsPool } from '../renderer/effects-pool';
-import { disposeGrenadeTemplates, preloadAllGrenadeModels } from '../renderer/grenade-models';
+import { checkFiles } from '../renderer/files';
+import { disposeGrenadeTemplates } from '../renderer/grenade-models';
 import { loadWorldWeaponGlb } from '../renderer/skinned-bot';
-import { breathe, together, type Report } from './loading-steps';
+import { breathe, LoadClock, together, type Report } from './loading-steps';
 import { disposeSharedNoiseLut } from '../renderer/noise-lut';
 import {
   DynamicResolutionGovernor,
@@ -276,7 +277,11 @@ export class GameEngine {
   private health = 100;
   private armor = 100;
   private alive = true;
-  private deathCamT = 0;
+  /** Seconds since the player went down, which way they faced, and where the view turns to. */
+  private deathAge = 0;
+  private deathYaw = 0;
+  private deathView = 0;
+  private readonly deathSpot = new THREE.Vector3();
   private respawnIn = 0;
   private playerKills = 0;
   private playerDeaths = 0;
@@ -434,6 +439,8 @@ export class GameEngine {
   /** Only on maps that change during the match. */
   private bomb: BombEvent | null = null;
   private stagesReady = false;
+  /** Small jobs that can wait until somebody is playing. Each says whether it is finished. */
+  private chores: (() => boolean)[] = [];
   /** Winner of a decided match while its closing shot plays. */
   private finaleWinner = '';
   /** Bots the bomb left no body of, until they respawn. */
@@ -720,7 +727,6 @@ export class GameEngine {
     document.addEventListener('pointerlockchange', this.onPointerLockChange);
     this.viewmodel.setWeapon(this.weaponId, this.silenced);
     this.applyAudioSettings();
-    this.warmUp();
   }
 
   private buildMansion(): Mansion {
@@ -824,18 +830,19 @@ export class GameEngine {
     }
   }
 
-  /** Pre-compile world, volumetric smoke/blast, and viewmodel shaders at boot so
-   *  the first gunshot or grenade detonation never stalls on WebGL shader link. */
+  /** Put the camera where the player stands. */
+  private lookOut(): void {
+    const { pos, eye } = this.body;
+    this.camera.position.set(pos.x, pos.y + eye, pos.z);
+    this.camera.rotation.y = this.baseYaw;
+    this.camera.updateMatrixWorld();
+  }
+
+  /** Compile what is left, volumetric smoke and blasts above all, so that the first
+   *  grenade never stalls on it. Nearly everything has been done by now. */
   private warmUp(): void {
     try {
       const restoreGrenades = this.grenades.prepareShaderWarmup();
-      this.camera.position.set(
-        this.body.pos.x,
-        this.body.pos.y + this.body.eye,
-        this.body.pos.z,
-      );
-      this.camera.rotation.y = this.baseYaw;
-      this.camera.updateMatrixWorld();
       this.renderer.compile(this.scene, this.camera);
       this.renderer.compile(this.viewmodel.scene, this.viewmodel.camera);
       restoreGrenades();
@@ -970,7 +977,7 @@ export class GameEngine {
     this.health = 100;
     this.armor = 100;
     this.alive = true;
-    this.deathCamT = 0;
+    this.deathAge = 0;
     this.respawnIn = 0;
     /* Bots get 0.8 s of spawn protection on every spawn; the player got 0 s on a
        round start, so for the first 0.8 s of every round they could be shot but
@@ -3119,8 +3126,6 @@ export class GameEngine {
   /** Bomb first: the house is already gone when the match opens. */
   private applySilly(): void {
     if (this.silly !== 'bomb-first') return;
-    while (!prepareStages(50));
-    while (this.staticScene.staged?.prepare());
     this.changeStage(4);
     this.spawnPlayer(true);
     this.buildBots();
@@ -3723,7 +3728,6 @@ export class GameEngine {
     }
   }
 
-  /** Over the shoulder of the teammate being watched. */
   /** The player's view turns with the car, and settles on the road when they stop looking about. */
   private steerView(dt: number): void {
     const car = this.mansion?.vehicles.driving;
@@ -3736,9 +3740,101 @@ export class GameEngine {
     this.basePitch += (-0.03 - this.basePitch) * k;
   }
 
+  /**
+   * Going down: the player's own body falls, and the view drops with it, slips out
+   * and settles over it, looking past it at whoever did this. It never goes under
+   * a floor, under water or behind a wall.
+   */
+  private fallDown(dt: number, px: number, py: number, pz: number, eye: number): void {
+    const body = this.stand;
+    if (this.alive || this.replay || this.finaleWinner) {
+      this.deathAge = 0;
+      if (body && !this.replay) body.group.visible = false;
+      return;
+    }
+    const first = this.deathAge === 0;
+    if (first) {
+      this.deathYaw = this.deathView = this.baseYaw;
+      body?.reset();
+    }
+    // Nothing is left of anybody the bomb caught.
+    if (body && this.deathCard?.by !== BLAST_REF) {
+      const pose = this.botPoseScratch;
+      Object.assign(pose, {
+        x: px, y: py, z: pz, yaw: this.deathYaw, pitch: 0, crouch: Math.max(0, Math.min(1, (1.62 - eye) / 0.5)), move: 0, phase: 0,
+        speed: horizSpeed(this.body.vel), velX: this.body.vel.x, velZ: this.body.vel.z, aiming: false, weapon: this.weaponId,
+        reloading: false, reloadProgress: 0, hitFlinch: 0, blinded: 0,
+        dead: false, deathT: 0, deathFromX: this.playerFell.fromX, deathFromZ: this.playerFell.fromZ, deathHeadshot: this.playerFell.head,
+        deathZone: this.playerFell.head ? 'head' : 'chest', deathImpulse: 2.4, deathLift: 0.4, deathHitOffset: 0,
+        deathKickX: 0, deathKickY: 0, deathKickZ: 0, firing: 0, dt, skipDetail: false,
+        camDist: 2, farDetailDist: this.perfProfile.botDetailDist,
+      } satisfies BotPose);
+      // Standing for an instant, so that the fall starts from how they stood.
+      if (first) body.apply(pose);
+      pose.dead = true;
+      pose.deathT = this.deathAge;
+      body.apply(pose);
+    }
+    this.deathAge += Math.max(dt, 1e-3);
+    const age = this.deathAge;
+    const ease = (v: number): number => {
+      const t = Math.max(0, Math.min(1, v));
+      return t * t * (3 - 2 * t);
+    };
+    const wrap = (v: number): number => Math.atan2(Math.sin(v), Math.cos(v));
+    const ground = (x: number, z: number, under: number): number => supportTop(solidsNear(SOLIDS, x, z), x, z, 0.12, under);
+
+    /* Where the body lies, and the lowest the view may go there. */
+    const floor = ground(px, pz, py + 0.35);
+    const lowest = Math.max(floor, deepSurface(px, py + 0.1, pz) ?? -Infinity) + 0.35;
+    const spot = this.deathSpot;
+    if (first) spot.set(px, lowest, pz);
+    if (body && !first && body.getCorpseCenter(this.corpsePosScratch) && this.corpsePosScratch.distanceTo(spot) < 6) {
+      const c = this.corpsePosScratch;
+      const k = 1 - Math.exp(-7 * dt);
+      spot.x += (c.x - spot.x) * k;
+      spot.y += (Math.max(lowest, c.y + 0.2) - spot.y) * k;
+      spot.z += (c.z - spot.z) * k;
+    }
+
+    /* Turn towards the killer; the mouse still looks about. */
+    const killer = this.deathCard ? this.botById(this.deathCard.by) : undefined;
+    if (killer && age > 0.3) {
+      const to = Math.atan2(spot.x - killer.pos.x, spot.z - killer.pos.z);
+      this.deathView += wrap(to - this.deathView) * (1 - Math.exp(-3.2 * dt));
+    }
+    const view = this.deathView + wrap(this.baseYaw - this.deathYaw);
+
+    /* Up and back from the body, as far as the walls and ceiling allow. */
+    let dx = Math.sin(view) * 2.7 + Math.cos(view) * 0.45;
+    let dy = 1.55;
+    let dz = Math.cos(view) * 2.7 - Math.sin(view) * 0.45;
+    const long = Math.hypot(dx, dy, dz);
+    dx /= long;
+    dy /= long;
+    dz /= long;
+    const hit = raycastSolids(spot.x, spot.y + 0.2, spot.z, dx, dy, dz, long + 0.25, SOLIDS, this.scratchNormal);
+    const reach = Math.max(0.3, Math.min(long, (hit.surface === 'none' ? long + 0.25 : hit.t) - 0.25));
+
+    const out = ease((age - 0.18) / 0.85);
+    const drop = ease(age / 0.42);
+    const cam = this.camera;
+    const headY = py + eye + (Math.min(py + eye, lowest + 0.25) - py - eye) * drop;
+    const x = px + (spot.x + dx * reach - px) * out;
+    const z = pz + (spot.z + dz * reach - pz) * out;
+    let y = headY + (spot.y + 0.2 + dy * reach - headY) * out;
+    y = Math.max(y, ground(x, z, y + 0.3) + 0.3);
+    cam.position.set(x, y, z);
+    const down = Math.atan2(spot.y + 0.35 - y, Math.max(0.6, Math.hypot(spot.x - x, spot.z - z))) * 0.72;
+    cam.rotation.y = this.baseYaw + wrap(view - this.baseYaw) * out;
+    cam.rotation.x += (down - cam.rotation.x) * out;
+    cam.rotation.z = this.settings.calmHud ? 0 : 0.34 * drop * (1 - out);
+  }
+
+  /** Over the shoulder of the teammate being watched. */
   private watchCamera(): void {
     const b = this.alive || !this.isRoundMode() ? undefined : this.botById(this.watchId);
-    if (!b?.alive || this.deathCamT < 1) return;
+    if (!b?.alive || this.deathAge < 2.6) return;
     const eye = b.viewY + b.eye + 0.35;
     const bx = Math.sin(b.yaw);
     const bz = Math.cos(b.yaw);
@@ -3797,14 +3893,7 @@ export class GameEngine {
     this.stepLift *= Math.exp(-13 * dt);
     const py = this.prevPos.y + (this.body.pos.y - this.prevPos.y) * a + this.stepLift;
     const pz = this.prevPos.z + (this.body.pos.z - this.prevPos.z) * a;
-    if (this.alive) {
-      this.deathCamT = 0;
-    } else {
-      this.deathCamT = Math.min(1, this.deathCamT + dt * 2.8);
-    }
-    const deathEase = 1 - Math.pow(1 - this.deathCamT, 3);
-    const deathDrop = deathEase * 1.15;
-    this.camera.position.set(px, Math.max(0.24, py + eye - deathDrop), pz);
+    this.camera.position.set(px, py + eye, pz);
     this.camera.rotation.y = this.baseYaw + this.recoilYaw;
     this.camera.rotation.x = Math.max(
       -PITCH_LIMIT,
@@ -3813,12 +3902,12 @@ export class GameEngine {
         this.basePitch + this.recoilPitch + (this.alive ? this.hurtPunchPitch + this.flashSwayPitch : 0),
       ),
     );
-    this.camera.rotation.z =
-      deathEase * 0.42 + (this.alive ? this.hurtPunchRoll + this.flashSwayRoll : 0);
+    this.camera.rotation.z = this.alive ? this.hurtPunchRoll + this.flashSwayRoll : 0;
     if (this.alive && !this.settings.calmHud) {
       this.camera.rotation.x += this.viewmodel.acts.nod;
       this.camera.rotation.z += this.viewmodel.acts.tilt;
     }
+    this.fallDown(dt, px, py, pz, eye);
     this.mansion?.fleet.view(this.camera, a, dt, this.baseYaw, this.basePitch);
 
     if (this.quake > 0.004) {
@@ -4017,7 +4106,7 @@ export class GameEngine {
         if (this.night && this.stand) edgeLight(this.stand.group, true);
       }
     }
-    this.staticScene.update(this.time, dt, this.frustum, this.camera.position.x, this.camera.position.z, this.camFwd.x, this.camFwd.z);
+    this.staticScene.update(this.time, dt, this.frustum, this.camera.position.x, this.camera.position.z, this.camFwd.x, this.camFwd.z, this.camera.position.y);
     this.grenades.cullPickups(this.frustum, px, pz, Math.min(20, this.perfProfile.brazierMaxDist));
     this.grenades.syncVisuals();
     this.effects.update(dt);
@@ -4113,6 +4202,14 @@ export class GameEngine {
     this.plays.kill(this.time, by, extra, why);
   }
 
+  /** The player's own body, for the replay and for when they fall. */
+  private buildStand(): void {
+    if (this.stand) return;
+    this.stand = new BotModel('CT', this.weaponId);
+    this.stand.group.visible = false;
+    this.scene.add(this.stand.group);
+  }
+
   private startReplay(): boolean {
     const clip = this.plays.finish();
     if (!clip || !this.bomb) return false;
@@ -4121,8 +4218,8 @@ export class GameEngine {
     this.replayStage = ACTIVE_MAP.stage;
     this.bomb.rewinding = false;
     this.botModels.forEach((m) => m.reset());
-    this.stand = new BotModel('CT', this.weaponId);
-    this.scene.add(this.stand.group);
+    this.buildStand();
+    this.stand?.reset();
     this.replayYaw = clip.frames[0].actors.find((a) => a.id === clip.star)?.yaw ?? 0;
     this.quake = 0;
     window.addEventListener('keydown', this.skipReplay);
@@ -4203,11 +4300,8 @@ export class GameEngine {
     if (!this.replay) return;
     this.replay = null;
     this.video.stop();
-    if (this.stand) {
-      this.scene.remove(this.stand.group);
-      this.stand.dispose();
-      this.stand = null;
-    }
+    this.stand?.reset();
+    if (this.stand) this.stand.group.visible = false;
     this.botModels.forEach((m) => m.reset());
     setMapStage(this.replayStage);
     this.staticScene.staged?.setStage(this.replayStage);
@@ -4341,7 +4435,8 @@ export class GameEngine {
     if (dt <= 0) return;
 
     if (this.paused) {
-      this.prepareMap(8);
+      this.doChores(5);
+      this.prepareMap(7);
       if (this.pausedWarmFrames > 0) {
         this.pausedWarmFrames--;
         this.pausedRenderDirty = false;
@@ -4381,111 +4476,178 @@ export class GameEngine {
     this.alpha = this.accumulator / FIXED_DT;
 
     this.render(dt);
-    this.prepareMap(1.5);
+    this.doChores(1);
+    // Once the siren is up there is no more time to lose.
+    this.prepareMap(this.bomb?.phase === 'party' ? 1.2 : 4);
   };
 
   /** Build the map's later stages in spare moments, long before the bomb needs them. */
   private prepareMap(budgetMs: number): void {
     if (this.stagesReady || !this.bomb) return;
-    if (this.staticScene.staged?.prepare()) return;
-    this.stagesReady = prepareStages(budgetMs);
+    const until = performance.now() + budgetMs;
+    while (this.staticScene.staged?.prepare()) if (performance.now() >= until) return;
+    this.stagesReady = prepareStages(Math.max(0.5, until - performance.now()));
+  }
+
+  /** Get on with whatever can wait: shaders and textures of things nobody has seen yet, and sounds. */
+  private doChores(budgetMs: number): void {
+    const until = performance.now() + budgetMs;
+    while (this.chores.length > 0 && performance.now() < until) if (this.chores[0]()) this.chores.shift();
   }
 
   /* --------------------------------------------------------------- api */
   /**
-   * Everything a match will ever need, before it starts: characters, guns,
-   * later stages of the map, sounds, shaders and textures. Nothing is left to
-   * load, compile or upload while somebody is playing.
+   * Waits for what the first minute of a match needs, and nothing else. The rest
+   * is done bit by bit once somebody is playing: see `chores` and `prepareMap`.
    */
   async prepare(report: Report): Promise<void> {
-    const gone = (): boolean => this.disposed;
+    const clock = new LoadClock();
     const guns: WeaponId[] = [1, 2, 3, 4, 5];
-    await together([
-      this.viewmodel.ready,
-      ...[...this.botModels.values()].map((m) => m.ready),
-      ...guns.map((id) => loadWorldWeaponGlb(id)),
-      preloadAllGrenadeModels(),
-      this.mansion?.prepare(),
-    ], (k) => report(k * 0.42, 'Getting everyone dressed'));
-
-    // The house after the bomb, and the routes the bots take through it.
-    let turns = 0;
-    while (!gone() && this.bomb && !this.stagesReady) {
-      this.prepareMap(14);
-      report(0.42 + 0.26 * (1 - Math.exp(-++turns / 90)), 'Building the mansion');
-      await breathe();
-    }
-    for (let k = 0; !gone() && k < 1;) {
-      k = this.sound.prepare(14);
-      report(0.68 + 0.1 * k, 'Tuning the sound');
-      await breathe();
-    }
-    if (gone()) return;
-    report(0.79, 'Lighting the party');
+    const people = [...this.botModels.values()].map((m) => m.ready);
+    const parts = [
+      clock.time('map', this.staticScene.ready?.()),
+      clock.time('your gun', this.viewmodel.ready),
+      clock.time('guns', Promise.all(guns.map((id) => loadWorldWeaponGlb(id)))),
+      clock.time('cars', this.mansion?.prepare()),
+    ];
+    void clock.time('characters', Promise.all(people));
+    await together([...parts, ...people], (k) => report(k * 0.7, 'Setting up the party'), 15);
+    if (this.disposed) return;
+    report(0.71, 'Lighting the party');
     await breathe();
-    await this.prepareGraphics((k) => report(0.79 + 0.21 * k, 'Lighting the party'));
-  }
-
-  /** Compile every shader, then put every texture and mesh on the graphics card. */
-  private async prepareGraphics(report: (share: number) => void): Promise<void> {
-    const r = this.renderer;
     try {
-      this.warmUp();
-      await together([r.compileAsync(this.scene, this.camera), r.compileAsync(this.viewmodel.scene, this.viewmodel.camera)], (k) => report(k * 0.4), 12);
-      const maps = new Set<THREE.Texture>();
-      for (const scene of [this.scene, this.viewmodel.scene]) {
-        scene.traverse((o) => {
-          const { material } = o as THREE.Mesh;
-          for (const m of Array.isArray(material) ? material : material ? [material] : []) {
-            for (const v of Object.values(m)) if ((v as THREE.Texture | null)?.isTexture && !(v as THREE.Texture & { isRenderTargetTexture?: boolean }).isRenderTargetTexture) maps.add(v as THREE.Texture);
-          }
-        });
-      }
-      let done = 0;
-      let from = performance.now();
-      for (const t of maps) {
-        if (this.disposed) return;
-        if (t.image) r.initTexture(t);
-        done++;
-        if (performance.now() - from < 14) continue;
-        report(0.4 + 0.35 * (done / maps.size));
-        await breathe();
-        from = performance.now();
-      }
-      if (this.disposed) return;
-      this.drawEverythingOnce();
+      await this.prepareGraphics(clock, (k) => report(0.71 + 0.29 * k, 'Lighting the party'));
     } catch (err) {
       console.warn('[loading] Could not warm up the graphics:', err);
     }
-    report(1);
+    this.chores.unshift(() => {
+      this.buildStand();
+      return true;
+    });
+    this.chores.push(
+      () => this.sound.prepare(2) >= 1,
+      () => {
+        this.warmUp();
+        return true;
+      },
+      () => {
+        void checkFiles();
+        return true;
+      },
+    );
+    clock.done();
+    report(1, 'Ready');
   }
 
-  /** One tiny frame with nothing hidden or culled, so no mesh is uploaded for the first time in a fight. */
-  private drawEverythingOnce(): void {
-    const target = new THREE.WebGLRenderTarget(16, 16);
-    const changed: [THREE.Object3D, boolean, boolean][] = [];
-    const lit = new Set<THREE.Object3D>();
-    this.scene.traverse((o) => {
-      // Showing a hidden light would mean new shaders for everything.
-      if ((o as THREE.Light).isLight) for (let p: THREE.Object3D | null = o; p; p = p.parent) lit.add(p);
-    });
-    const open = (o: THREE.Object3D): void => {
-      // Later stages of the map stay off the card until the flash that hides the swap.
-      if (!o.visible && (o.parent === this.staticScene.group || lit.has(o))) return;
-      changed.push([o, o.visible, o.frustumCulled]);
-      o.visible = true;
-      o.frustumCulled = false;
-      for (const c of o.children) open(c);
+  /** Shaders, textures and meshes of what is on show now. Those of everything else become chores. */
+  private async prepareGraphics(clock: LoadClock, report: (share: number) => void): Promise<void> {
+    const r = this.renderer;
+    this.lookOut();
+    const shown: THREE.Mesh[] = [];
+    const known = new Set<string>();
+    const shaders: Promise<unknown>[] = [];
+    const textures = new Set<THREE.Texture>();
+    let from = performance.now();
+    const gather = async (scene: THREE.Scene, camera: THREE.Camera): Promise<void> => {
+      const first: THREE.Mesh[] = [];
+      const visit = (o: THREE.Object3D, seen: boolean): void => {
+        const on = seen && o.visible;
+        const mesh = o as THREE.Mesh;
+        if (mesh.material) {
+          if (on && scene === this.scene) shown.push(mesh);
+          for (const m of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
+            const kind = `${m.uuid},${(o as THREE.SkinnedMesh).isSkinnedMesh},${(o as THREE.InstancedMesh).isInstancedMesh}`;
+            if (known.has(kind) && !on) continue;
+            const maps = Object.values(m).filter((v) => (v as THREE.Texture | null)?.isTexture && !(v as { isRenderTargetTexture?: boolean }).isRenderTargetTexture) as THREE.Texture[];
+            if (on) maps.forEach((t) => textures.add(t));
+            if (known.has(kind)) continue;
+            known.add(kind);
+            if (on) {
+              first.push(mesh);
+              continue;
+            }
+            this.chores.push(() => {
+              r.compile(mesh, camera, scene);
+              return true;
+            });
+            for (const t of maps) {
+              this.chores.push(() => {
+                if (t.image) r.initTexture(t);
+                return true;
+              });
+            }
+          }
+        }
+        for (const c of o.children) visit(c, on);
+      };
+      visit(scene, true);
+      for (const mesh of first) {
+        shaders.push(r.compileAsync(mesh, camera, scene));
+        if (performance.now() - from < 14) continue;
+        await breathe();
+        from = performance.now();
+      }
     };
-    for (const o of this.scene.children) open(o);
-    this.renderer.setRenderTarget(target);
-    this.renderer.render(this.scene, this.camera);
-    this.renderer.setRenderTarget(null);
-    for (const [o, visible, culled] of changed) {
-      o.visible = visible;
-      o.frustumCulled = culled;
+    await gather(this.scene, this.camera);
+    await gather(this.viewmodel.scene, this.viewmodel.camera);
+    if (this.disposed) return;
+    // The graphics driver does these on its own threads while the pictures go up.
+    const compiled = clock.time('shaders', Promise.all(shaders));
+    const until = performance.now() + 2500;
+    const pictures = performance.now();
+    let done = 0;
+    for (const t of textures) {
+      if (this.disposed) return;
+      if (t.image && performance.now() < until) r.initTexture(t);
+      done++;
+      if (performance.now() - from < 14) continue;
+      report(0.35 * (done / textures.size));
+      await breathe();
+      from = performance.now();
     }
-    target.dispose();
+    clock.note('textures', pictures);
+    await together([compiled], () => report(0.65), 10);
+    if (this.disposed) return;
+    const meshes = performance.now();
+    await this.sendMeshes(shown, performance.now() + 2500, (k) => report(0.65 + 0.35 * k));
+    clock.note('meshes', meshes);
+  }
+
+  /**
+   * Draw everything on show once, a few meshes at a time and into one corner of
+   * the still hidden canvas, so that turning round never uploads anything. It has
+   * to be the canvas: drawing into a texture would compile every shader again.
+   */
+  private async sendMeshes(todo: THREE.Mesh[], until: number, report: (share: number) => void): Promise<void> {
+    const r = this.renderer;
+    const LAYER = 31;
+    const eye = this.camera.clone();
+    eye.layers.set(LAYER);
+    this.scene.traverse((o) => {
+      if ((o as THREE.Light).isLight) o.layers.enable(LAYER);
+    });
+    const whole = r.getViewport(new THREE.Vector4());
+    for (let i = 0; i < todo.length && !this.disposed && performance.now() < until;) {
+      const batch: [THREE.Mesh, boolean][] = [];
+      for (let weight = 0; i < todo.length && weight < 200000; i++) {
+        const mesh = todo[i];
+        weight += 2000 + (mesh.geometry.index?.count ?? mesh.geometry.attributes.position?.count ?? 0);
+        batch.push([mesh, mesh.frustumCulled]);
+        mesh.layers.enable(LAYER);
+        mesh.frustumCulled = false;
+      }
+      r.shadowMap.autoUpdate = false;
+      r.setViewport(0, 0, 16, 16);
+      r.render(this.scene, eye);
+      r.setViewport(whole);
+      r.shadowMap.autoUpdate = true;
+      for (const [mesh, culled] of batch) {
+        mesh.layers.disable(LAYER);
+        mesh.frustumCulled = culled;
+      }
+      report(i / todo.length);
+      await breathe();
+    }
   }
 
   /** Boots the render loop. Simulation stays paused until resume() (user gesture). */
@@ -5095,6 +5257,8 @@ export class GameEngine {
     this.canvas.removeEventListener('contextmenu', this.onContextMenu);
     if (document.pointerLockElement === this.canvas) document.exitPointerLock();
 
+    this.stand?.dispose();
+    this.stand = null;
     this.botModels.forEach((m) => m.dispose());
     this.botModels.clear();
     disposeBotMaterials();

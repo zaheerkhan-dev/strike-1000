@@ -128,18 +128,8 @@ export function boxAlbedo(b: AABB): THREE.Color {
 
 /* -------------------------------------------------------------- geometry */
 
-/** A model from the prop kit, already placed in the world. */
-export interface PropMesh {
-  position: Float32Array;
-  normal: Float32Array;
-  /** Linear RGB. */
-  color: Float32Array;
-  surf: Float32Array;
-  index: Uint32Array;
-}
-
 /** Far from any edge: no wear and no rounding. */
-const FLAT = 9;
+export const FLAT = 9;
 
 interface Side {
   /** axis of the normal, then the two axes the texture runs along */
@@ -154,8 +144,18 @@ const SIDES: Side[] = [
   { n: 2, s: 1, u: 0, v: 1 }, { n: 2, s: -1, u: 0, v: 1 },
 ];
 
-export function blocksGeometry(boxes: AABB[], solids: AABB[], props: PropMesh[], glass = false): THREE.BufferGeometry {
-  const vertsIn = props.reduce((n, p) => n + p.position.length / 3, boxes.length * 24);
+/** The boxes as one mesh. */
+export function blocksGeometry(boxes: AABB[], solids: AABB[], glass = false): THREE.BufferGeometry {
+  const steps = blocksSteps(boxes, solids, glass);
+  for (;;) {
+    const r = steps.next();
+    if (r.done) return r.value;
+  }
+}
+
+/** The same, a few boxes at a time, for building while somebody is playing. */
+export function* blocksSteps(boxes: AABB[], solids: AABB[], glass = false): Generator<undefined, THREE.BufferGeometry> {
+  const vertsIn = boxes.length * 24;
   const position = new Float32Array(vertsIn * 3);
   const normal = new Float32Array(vertsIn * 3);
   const color = new Float32Array(vertsIn * 3);
@@ -174,7 +174,9 @@ export function blocksGeometry(boxes: AABB[], solids: AABB[], props: PropMesh[],
     }
     return false;
   };
+  let made = 0;
   for (const b of boxes) {
+    if (++made % 12 === 0) yield;
     lo[0] = b.minX; lo[1] = b.minY; lo[2] = b.minZ;
     hi[0] = b.maxX; hi[1] = b.maxY; hi[2] = b.maxZ;
     for (const f of SIDES) {
@@ -230,15 +232,6 @@ export function blocksGeometry(boxes: AABB[], solids: AABB[], props: PropMesh[],
       if (right) index.push(first, first + 1, first + 3, first, first + 3, first + 2);
       else index.push(first, first + 3, first + 1, first, first + 2, first + 3);
     }
-  }
-  for (const m of props) {
-    position.set(m.position, k * 3);
-    normal.set(m.normal, k * 3);
-    color.set(m.color, k * 3);
-    surf.set(m.surf, k);
-    edge.fill(FLAT, k * 4, (k + m.surf.length) * 4);
-    for (let i = 0; i < m.index.length; i++) index.push(m.index[i] + k);
-    k += m.surf.length;
   }
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.BufferAttribute(position.subarray(0, k * 3), 3));

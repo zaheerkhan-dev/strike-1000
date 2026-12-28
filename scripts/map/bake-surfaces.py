@@ -413,6 +413,12 @@ def main(out):
         im = Image.fromarray(sheet)
         im.save(out / f'{name}.webp', quality=q, method=5)
         print(name, (out / f'{name}.webp').stat().st_size // 1024, 'KB')
+        # A half-size copy for slower machines. Each picture shrinks by itself, so none bleeds into the next.
+        half = Image.new('RGB', (COLS * N // 2, rows * N // 2))
+        for y in range(0, rows * N, N):
+            for x in range(0, COLS * N, N):
+                half.paste(im.crop((x, y, x + N, y + N)).resize((N // 2, N // 2), Image.LANCZOS), (x // 2, y // 2))
+        half.save(out / f'{name}-half.webp', quality=q + 4, method=5)
 
 
 if __name__ == '__main__':

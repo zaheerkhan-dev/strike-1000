@@ -296,7 +296,6 @@ export class Foley {
   private last = new Map<Sound, number>();
   private playing = 0;
   private room: ConvolverNode;
-  private stopped = false;
 
   constructor(private ctx: AudioContext, private out: AudioNode) {
     this.room = ctx.createConvolver();
@@ -304,23 +303,9 @@ export class Foley {
     const back = ctx.createGain();
     back.gain.value = 0.55;
     this.room.connect(back).connect(out);
-    this.warmUp();
   }
 
-  /** Works through the list in the gaps between frames; anything asked for early is made on the spot. */
-  private warmUp(): void {
-    const names = Object.keys(RECIPES) as Sound[];
-    const next = (): void => {
-      if (this.stopped) return;
-      const name = names.find((n) => (this.takes.get(n)?.length ?? 0) < TAKES);
-      if (!name) return;
-      this.make(name);
-      setTimeout(next, 30);
-    };
-    setTimeout(next, 200);
-  }
-
-  /** Make takes for up to `ms`. Returns the share of all takes that exist. */
+  /** Make takes for up to `ms`, ahead of time; anything asked for early is made on the spot. Returns the share of all takes that exist. */
   prepare(ms: number): number {
     const names = Object.keys(RECIPES) as Sound[];
     const until = performance.now() + ms;
@@ -411,7 +396,6 @@ export class Foley {
   }
 
   dispose(): void {
-    this.stopped = true;
     this.room.disconnect();
     this.takes.clear();
   }

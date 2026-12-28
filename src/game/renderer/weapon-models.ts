@@ -15,6 +15,7 @@
 import * as THREE from '../three';
 import type { SkinId, WeaponId } from '../types';
 import { VM_SCALE, WEAPON_3D_CONFIGS } from '../weapons/weapon-3d-config';
+import { getFile } from './files';
 import { SKINS } from './skins';
 import { addWeaponDetails } from './weapon-detail-geo';
 
@@ -233,14 +234,6 @@ async function getLoader() {
   return gltfLoaderPromise;
 }
 
-async function fetchBinaryBuffer(url: string): Promise<ArrayBuffer> {
-  const res = await fetch(url);
-  if (!res.ok) {
-    throw new Error(`Failed to fetch weapon model "${url}" (HTTP ${res.status})`);
-  }
-  return res.arrayBuffer();
-}
-
 function loadImage(url: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const img = new Image();
@@ -286,7 +279,7 @@ function getRedDotTexture(): THREE.CanvasTexture {
 }
 
 async function parseGeometryGlb(id: WeaponId, url: string): Promise<ParsedGlbParts> {
-  const [loader, buf] = await Promise.all([getLoader(), fetchBinaryBuffer(url)]);
+  const [loader, buf] = await Promise.all([getLoader(), getFile(url)]);
   const gltf = await new Promise<{ scene: THREE.Group }>((resolve, reject) => {
     loader.parse(buf, '', resolve, reject);
   });

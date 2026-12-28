@@ -64,6 +64,10 @@ const hitRadiusFor = (discipline: number): number => 0.3 + (1 - discipline) * 1.
 /** Hysteresis so brake/strafe does not oscillate every tick. */
 const GATE_HYSTERESIS = 1.35;
 
+/** Running flat out, as a share of a bot's ordinary speed, and the most anyone manages, in m/s. */
+const RUN = 1.36;
+const RUN_TOP = 5.5;
+
 /** Metres of personal space a body tries to keep from its neighbours. */
 const AVOID_RANGE = 1.45;
 /** How hard another body bends the desired heading. */
@@ -270,6 +274,11 @@ export interface Bot {
   assists: number;
   damage: number;
   stepDist: number;
+  /** Running flat out, and how much breath is left for it, 0..1. */
+  running: boolean;
+  breath: number;
+  /** In no hurry on this trip: walks it. */
+  stroll: boolean;
   spawnProtect: number;
   alerted: number;
   /* ---- shared ballistics state (mirrors the player's) ---- */
@@ -538,6 +547,9 @@ export function createBot(
     assists: 0,
     damage: 0,
     stepDist: 0,
+    running: false,
+    breath: 1,
+    stroll: false,
     spawnProtect: 1.2,
     alerted: 0,
     recoilPitch: 0,
@@ -639,7 +651,7 @@ export class BotController {
         const b = WAYPOINTS[this.scratchPath[i]];
         walk += Math.hypot(a.x - b.x, a.z - b.z, (a.y ?? 0) - (b.y ?? 0));
       }
-      walk /= this.params.moveSpeed * 0.88;
+      walk /= Math.min(RUN_TOP, this.params.moveSpeed * RUN) * 0.92;
       bot.leaveAt = Math.random() < 0.2 ? walk * 0.95 : walk * 1.5 + 1 + Math.random() * 4;
     }
     return world.bombIn <= bot.leaveAt;
@@ -940,6 +952,7 @@ export class BotController {
   }
 
   private pickPatrolGoal(bot: Bot): void {
+    bot.stroll = Math.random() < 0.2;
     const spot = this.worldRef?.hotspot;
     if (ACTIVE_MAP.lively && spot) {
       const roll = Math.random();
@@ -988,6 +1001,26 @@ export class BotController {
   }
 
   /* ------------------------------------------------------------- movement */
+  /**
+   * How fast to cover the ground now, in m/s: flat out when there is far to go or
+   * no time to lose, a jog between, and a careful walk close to trouble.
+   */
+  private pace(bot: Bot, dt: number, hurry: boolean): number {
+    const full = this.params.moveSpeed;
+    const end = bot.path.length > 0 ? WAYPOINTS[bot.path[bot.path.length - 1]] : null;
+    const left = end ? Math.hypot(end.x - bot.pos.x, end.z - bot.pos.z) : 0;
+    const searching = bot.state === 'FLANK';
+    // Nobody runs round the last corner before a fight, or with an enemy in view.
+    const reason = !bot.hasTarget && !bot.stroll && left > (searching ? 11 : 7);
+    bot.running = hurry || (reason && (bot.running ? bot.breath > 0 : bot.breath > 0.45));
+    if (bot.running) bot.breath = Math.max(0, bot.breath - dt / 9);
+    else return full * (searching && left < 6 && !hurry ? 0.55 : bot.stroll && !searching ? 0.45 : 0.88);
+    // Turn first, then run: nobody sprints sideways.
+    const node = WAYPOINTS[bot.path[Math.min(bot.pathIdx, bot.path.length - 1)]];
+    const off = node ? angDelta(bot.yaw, Math.atan2(bot.pos.x - node.x, bot.pos.z - node.z)) : 0;
+    return Math.min(RUN_TOP, full * RUN) * (0.55 + 0.45 * Math.max(0, Math.cos(off)));
+  }
+
   private moveTowards(bot: Bot, tx: number, tz: number, wanted: number, dt: number): boolean {
     const speed = isWet(bot.pos.x, bot.pos.y, bot.pos.z) ? wanted * WADE_SPEED : wanted;
     const dx = tx - bot.pos.x;
@@ -1754,7 +1787,8 @@ export class BotController {
       }
 
       /* The bomb outranks the fight: run, still shooting at whoever is in view. */
-      if (this.mustRun(bot, world)) {
+      const fleeing = this.mustRun(bot, world);
+      if (fleeing) {
         const heading = bot.path.length > 0 ? bot.path[bot.path.length - 1] : -1;
         if (bot.state !== 'FLANK' || heading < 0 || isAvoided(heading)) {
           bot.stateT = 0;
@@ -1766,6 +1800,7 @@ export class BotController {
       /* ----------------------------------------------------------- movement */
       const speed = p.moveSpeed;
       bot.crouchWanted = false;
+      if (bot.state !== 'PATROL' && bot.state !== 'FLANK') bot.running = false;
 
       /* Fell in the pool: nothing else matters until out, by the wide stair. */
       if (deepSurface(bot.pos.x, bot.pos.y, bot.pos.z) !== undefined && bot.pos.z < 12.4) {
@@ -1789,7 +1824,7 @@ export class BotController {
           }
           if (bot.path.length > 0) {
             const node = WAYPOINTS[bot.path[Math.min(bot.pathIdx, bot.path.length - 1)]];
-            const arrived = this.moveTowards(bot, node.x, node.z, speed * 0.88, dt);
+            const arrived = this.moveTowards(bot, node.x, node.z, this.pace(bot, dt, fleeing), dt);
             if (arrived) {
               bot.pathIdx++;
               if (bot.pathIdx >= bot.path.length) {
@@ -1888,7 +1923,9 @@ export class BotController {
             }
             if (bot.path.length > 0) {
               const wp = WAYPOINTS[bot.path[Math.min(bot.pathIdx, bot.path.length - 1)]];
-              const arrived = this.moveTowards(bot, wp.x, wp.z, speed * 0.96, dt);
+              // Hurt and in the open: get there as fast as legs allow.
+              bot.running = true;
+              const arrived = this.moveTowards(bot, wp.x, wp.z, Math.min(RUN_TOP, speed * RUN), dt);
               if (arrived) bot.pathIdx++;
             } else {
               bot.crouchWanted = true;
@@ -1957,7 +1994,8 @@ export class BotController {
       }
 
       /* footstep audio */
-      if (bot.stepDist > 2.0) {
+      if (!bot.running) bot.breath = Math.min(1, bot.breath + dt / 5);
+      if (bot.stepDist > (bot.running ? 1.6 : 2.0)) {
         bot.stepDist = 0;
         world.botStep(bot);
       }

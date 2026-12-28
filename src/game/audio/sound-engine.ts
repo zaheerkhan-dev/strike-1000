@@ -89,8 +89,10 @@ export class SoundEngine {
 
   /** Make the sounds ahead of time, `ms` at a go. Returns how far along it is, 1 when done. */
   prepare(ms: number): number {
-    this.init();
-    this.suspend();
+    if (!this.started) {
+      this.init();
+      this.suspend();
+    }
     return this.foley?.prepare(ms) ?? 1;
   }
 

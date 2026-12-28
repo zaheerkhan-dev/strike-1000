@@ -9,7 +9,10 @@
  */
 import * as THREE from '../three';
 import { LIFT } from '../map/map-long-second';
+import { getFile } from './files';
+import { lightJobs } from './light-jobs';
 import { bindVolume, VOLUME_GLSL, volumeUniforms, type LightVolume } from './light-volume';
+import type { Remote } from './off-thread';
 import type { PerfProfile } from './perf-config';
 
 /** Layer numbers, in the order `scripts/map/bake-surfaces.py` paints them. */
@@ -30,7 +33,6 @@ const LAYERS: [size: number, average: number][] = [
   [1.8, 0xa85d3e], [3.6, 0xa59478], [1.6, 0x4a4c51], [2.8, 0xd4bd8a], [2.4, 0xe8e3da], [2, 0xae9669],
   [1.6, 0xf2f2f2], [0.5, 0xe2e2e2], [1.1, 0xb5a190], [1.1, 0x35521f], [2.4, 0x96928a],
 ];
-const N = 1024;
 
 /** Tileable soft noise in four independent channels, shared by wind, water and dirt. */
 export function noiseTexture(): THREE.DataTexture {
@@ -77,8 +79,25 @@ export function noiseTexture(): THREE.DataTexture {
   return t;
 }
 
-/** A texture array that starts as flat colours and fills in once the sheet arrives. */
-function layerArray(url: string, size: number, anisotropy: number, srgb: boolean, flat: (i: number) => number): THREE.DataArrayTexture {
+const fine = (profile: PerfProfile): boolean => profile.id === 'ultra' || profile.id === 'high';
+
+/** The two sheets this machine will use. Slower ones download half-size copies. */
+export const surfaceFiles = (profile: PerfProfile): [color: string, detail: string] => {
+  const base = `${import.meta.env.BASE_URL}textures/estate/surfaces-`;
+  const cut = fine(profile) ? '' : '-half';
+  return [`${base}color${cut}.webp`, `${base}detail${cut}.webp`];
+};
+
+/** A texture array that starts as flat colours, and a promise of it filled in from its sheet. */
+function layerArray(
+  jobs: Remote<ReturnType<typeof lightJobs>>,
+  gone: () => boolean,
+  url: string,
+  size: number,
+  anisotropy: number,
+  srgb: boolean,
+  flat: (i: number) => number,
+): [THREE.DataArrayTexture, Promise<void>] {
   const count = LAYERS.length;
   const start = new Uint8Array(count * 4);
   for (let i = 0; i < count; i++) {
@@ -93,39 +112,24 @@ function layerArray(url: string, size: number, anisotropy: number, srgb: boolean
   t.generateMipmaps = true;
   t.anisotropy = anisotropy;
   t.needsUpdate = true;
-  let gone = false;
-  t.addEventListener('dispose', () => {
-    gone = true;
-  });
   const load = async (): Promise<void> => {
-    const res = await fetch(url);
-    if (!res.ok) throw new Error(`${url}: ${res.status}`);
-    const sheet = await createImageBitmap(await res.blob(), { colorSpaceConversion: 'none' });
-    const data = new Uint8Array(size * size * 4 * count);
-    const canvas = document.createElement('canvas');
-    canvas.width = canvas.height = size;
-    const ctx = canvas.getContext('2d', { willReadFrequently: true });
-    if (!ctx) return;
-    ctx.imageSmoothingQuality = 'high';
-    for (let i = 0; i < count; i++) {
-      ctx.drawImage(sheet, (i % 2) * N, (i >> 1) * N, N, N, 0, 0, size, size);
-      data.set(ctx.getImageData(0, 0, size, size).data, i * size * size * 4);
-    }
-    sheet.close();
-    if (gone) return;
+    const file = await getFile(url);
+    // A browser that cannot draw over there can still do it here.
+    const data = await jobs.layers(file, count, size).catch(() => lightJobs().layers(file, count, size));
+    if (gone()) return;
     // Its storage was sized for the stand-in, so let go of that first.
     t.dispose();
-    gone = false;
     t.image = { data, width: size, height: size, depth: count };
     t.needsUpdate = true;
   };
-  load().catch((err) => console.warn('[surfaces]', err));
-  return t;
+  return [t, load().catch((err) => console.warn('[surfaces]', err))];
 }
 
 export interface Surfaces {
   material: THREE.MeshStandardMaterial;
   noise: THREE.DataTexture;
+  /** Resolves once the real pictures are in. */
+  ready: Promise<unknown>;
   /** Shared with grass and water, so all three agree on wind, time and fire. */
   uniforms: Record<string, THREE.IUniform>;
   setVolume: (v: LightVolume) => void;
@@ -362,12 +366,14 @@ if (aSurf > 14.5 && aSurf < 15.5) {
   transformed += vec3(-.25 * gust + shake * .5, shake * .3, -.7 * gust) * loose * .07;
 }`;
 
-export function buildSurfaces(profile: PerfProfile, maxAnisotropy: number, pool: THREE.Vector4, blast: { x: number; z: number }): Surfaces {
-  const size = profile.id === 'ultra' || profile.id === 'high' ? 1024 : 512;
+export function buildSurfaces(jobs: Remote<ReturnType<typeof lightJobs>>, profile: PerfProfile, maxAnisotropy: number, pool: THREE.Vector4, blast: { x: number; z: number }): Surfaces {
+  let disposed = false;
+  const gone = (): boolean => disposed;
+  const size = fine(profile) ? 1024 : 512;
   const anisotropy = Math.min(maxAnisotropy, profile.id === 'turbo' ? 2 : profile.id === 'balanced' ? 4 : 8);
-  const base = `${import.meta.env.BASE_URL}textures/estate/`;
-  const color = layerArray(`${base}surfaces-color.webp`, size, anisotropy, true, (i) => LAYERS[i][1]);
-  const detail = layerArray(`${base}surfaces-detail.webp`, size, anisotropy, false, () => 0x8080c0);
+  const [colorUrl, detailUrl] = surfaceFiles(profile);
+  const [color, colorIn] = layerArray(jobs, gone, colorUrl, size, anisotropy, true, (i) => LAYERS[i][1]);
+  const [detail, detailIn] = layerArray(jobs, gone, detailUrl, size, anisotropy, false, () => 0x8080c0);
   const noise = noiseTexture();
   const uniforms: Record<string, THREE.IUniform> = {
     ...volumeUniforms(),
@@ -410,8 +416,10 @@ export function buildSurfaces(profile: PerfProfile, maxAnisotropy: number, pool:
     material,
     noise,
     uniforms,
+    ready: Promise.all([colorIn, detailIn]),
     setVolume: (v) => bindVolume(uniforms, v),
     dispose: () => {
+      disposed = true;
       material.dispose();
       color.dispose();
       detail.dispose();

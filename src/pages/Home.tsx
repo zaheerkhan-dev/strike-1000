@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { GameEngine } from '../game/engine/game-engine';
+import { loadEarly } from '../game/engine/early';
 import { loadMatch } from '../game/engine/loading';
 import { LoadingScreen } from '../components/LoadingScreen';
 import { MAX_BOTS } from '../game/constants';
@@ -166,6 +167,13 @@ export default function Home() {
       /* storage may be unavailable */
     }
   }, [settings, touchOverride]);
+
+  // Download while they are still choosing, so that pressing play is quick.
+  const { map, graphics, botCount } = settings;
+  useEffect(() => {
+    if (phase !== 'lobby') return undefined;
+    return loadEarly({ ...DEFAULT_SETTINGS, map, graphics, botCount });
+  }, [phase, map, graphics, botCount]);
 
   const saveLayoutAndClose = (next: TouchLayout): void => {
     setLayout(persistLayout(next));

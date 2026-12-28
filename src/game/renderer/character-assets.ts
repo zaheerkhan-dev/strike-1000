@@ -18,6 +18,7 @@ import {
   type OutfitItemDef,
   type Dye,
 } from './character-catalog';
+import { getFile } from './files';
 import { buildRaiderGear } from './raider-gear';
 
 const GLTF_LOADER_URL = 'https://esm.sh/three@0.188.0/examples/jsm/loaders/GLTFLoader.js';
@@ -128,16 +129,8 @@ async function getLoader() {
   return gltfLoaderPromise;
 }
 
-async function fetchBinaryBuffer(url: string): Promise<ArrayBuffer> {
-  const res = await fetch(url);
-  if (!res.ok) {
-    throw new Error(`Failed to fetch binary asset "${url}" (HTTP ${res.status})`);
-  }
-  return res.arrayBuffer();
-}
-
 async function parseGltfFromUrl(url: string): Promise<ParsedGltf> {
-  const [loader, buf] = await Promise.all([getLoader(), fetchBinaryBuffer(url)]);
+  const [loader, buf] = await Promise.all([getLoader(), getFile(url)]);
   return new Promise<ParsedGltf>((resolve, reject) => {
     loader.parse(buf, '', (gltf) => resolve(gltf), reject);
   });

@@ -105,7 +105,7 @@ function boxesToGeometry(boxes: AABB[], uvScale: number): THREE.BufferGeometry {
 
 /** Extra controls of maps that change during the match. */
 export interface StagedScene {
-  /** Build a later stage ahead of time. Returns true if there was work to do. */
+  /** Do one small slice of building the later stages. Returns true while there is more. */
   prepare: () => boolean;
   /** Show the active map stage: its blocks, light and sky. */
   setStage: (stage: number) => void;
@@ -117,6 +117,8 @@ export interface StaticScene {
   night?: (fireworks: boolean, time: number, dt: number) => void;
   group: THREE.Group;
   staged?: StagedScene;
+  /** Resolves once everything the first picture needs is there. */
+  ready?: () => Promise<void>;
   walls: Pick<DestructibleWallSystem, 'onCellBroken'>;
   update: (
     time: number,
@@ -126,6 +128,7 @@ export interface StaticScene {
     camZ?: number,
     camFwdX?: number,
     camFwdZ?: number,
+    camY?: number,
   ) => void;
   setProfile: (profile: PerfProfile) => void;
   triggerBlastLight: (

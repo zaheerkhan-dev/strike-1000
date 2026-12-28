@@ -1,9 +1,9 @@
 /**
  * The outdoor map as you see it: the estate, its garden, pool, sea and sky.
  *
- * Each stage of the map is one merged mesh plus one for glass. Shape comes from
- * the map's solids, with modelled props on top; look comes from `surfaces.ts`;
- * soft light from `light-volume.ts`. One big light throws the hard shadows,
+ * Each stage of the map is one mesh of plain walls and floors, one for each pane
+ * of glass, and the models `scenery.ts` puts on top. Look comes from
+ * `surfaces.ts`; soft light from `light-volume.ts`. One big light throws the hard shadows,
  * redrawn only when something changes.
  *
  * That one light is the sun until the bomb goes off, and then the fireball. It
@@ -15,16 +15,18 @@ import { ACTIVE_MAP, getMapDef, MAP_META, PICKUPS, SOLIDS } from '../map/active-
 import { isSunk, setSunk, type MapDef } from '../map/map-def';
 import { LIFT, WATER_WALLS } from '../map/map-long-second';
 import { BLAST, buildBombVisuals } from './bomb-visuals';
-import { blocksGeometry, boxAlbedo, groundKind, splitGround } from './estate-blocks';
+import { blocksGeometry, blocksSteps, boxAlbedo, groundKind, splitGround } from './estate-blocks';
 import { buildSky, FIRE_COLOR, MOON_COLOR, skyRadiance, SUN_COLOR, SUN_DIR } from './estate-sky';
 import { stringLights } from './night';
-import { dress, kitNow, loadKit, regions, wreckCar, type Dressing } from './estate-props';
 import { buildGrass } from './grass';
-import { lightVolumeSteps, type LightVolume } from './light-volume';
+import { lightJobs } from './light-jobs';
+import { makeVolume, type LightVolume } from './light-volume';
+import { offThread } from './off-thread';
 import type { PerfProfile } from './perf-config';
 import { PickupSystem } from './pickup-system';
 import { MOVING } from './reactive-visuals';
 import type { StaticScene } from './scene-builder';
+import { Scenery } from './scenery';
 import { buildSurfaces } from './surfaces';
 import type { TextureSet } from './textures';
 import type { AABB } from '../types';
@@ -52,7 +54,8 @@ export function buildEstateScene(
   const group = new THREE.Group();
   group.name = 'arena';
   const b = MAP_META.bounds;
-  const surfaces = buildSurfaces(profile, renderer.capabilities.getMaxAnisotropy(), POOL, BLAST);
+  const sums = offThread(lightJobs);
+  const surfaces = buildSurfaces(sums.jobs, profile, renderer.capabilities.getMaxAnisotropy(), POOL, BLAST);
   const { uniforms } = surfaces;
   const water = buildWater(surfaces);
   const grass = buildGrass(profile, surfaces, groundKind);
@@ -66,29 +69,30 @@ export function buildEstateScene(
   const glassMat = new THREE.MeshPhysicalMaterial({ color: 0xcfe6ea, transparent: true, opacity: 0.16, roughness: 0.04, depthWrite: false, side: THREE.DoubleSide });
   const curtain = new THREE.MeshPhysicalMaterial({ color: 0x3fb4c0, transparent: true, opacity: 0.5, roughness: 0.08, depthWrite: false, side: THREE.DoubleSide });
   const panes = new Map<THREE.Group, { pane: AABB; mesh: THREE.Mesh }[]>();
-  let kit = kitNow();
-  const buildStage = (def: MapDef): THREE.Group => {
+  const scenery = new Scenery(renderer, surfaces.material, profile, () => {
+    key.shadow.needsUpdate = true;
+  });
+  group.add(scenery.group);
+  /** Boxes that models stand in for, stage by stage. */
+  const replaced: Set<AABB>[] = [];
+  const buildStage = function* (n: number, def: MapDef): Generator<undefined, THREE.Group> {
     const g = new THREE.Group();
-    const props: Dressing | null = kit && dress(kit, def, profile);
-    const drawn = def.solids.filter((s) => !s.unseen && !props?.replaced.has(s) && !MOVING.test(s.name ?? ''));
+    const models = (replaced[n] = scenery.plan(n, def));
+    yield;
+    const drawn = def.solids.filter((s) => !s.unseen && !models.has(s) && !MOVING.test(s.name ?? ''));
     const opaque = drawn.filter((s) => s.mat !== 'glass').flatMap((s) => (s.name === 'ground' ? splitGround(s) : [s]));
-    const blocks = new THREE.Mesh(blocksGeometry(opaque, def.solids, []), surfaces.material);
+    const blocks = new THREE.Mesh(yield* blocksSteps(opaque, def.solids), surfaces.material);
     blocks.castShadow = true;
     blocks.receiveShadow = true;
     g.add(blocks);
-    for (const list of regions(props?.props ?? [])) {
-      const mesh = new THREE.Mesh(blocksGeometry([], [], list), surfaces.material);
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
-      g.add(mesh);
-    }
+    yield;
     const glass = drawn.filter((s) => s.mat === 'glass');
     const list: { pane: AABB; mesh: THREE.Mesh }[] = [];
     for (const pane of glass) {
       // Drawn where it belongs even if it is already broken and pushed away.
       const gone = isSunk(pane);
       if (gone) setSunk(pane, false);
-      const mesh = new THREE.Mesh(blocksGeometry([pane], def.solids, [], true), glassMat);
+      const mesh = new THREE.Mesh(blocksGeometry([pane], def.solids, true), glassMat);
       if (gone) setSunk(pane, true);
       mesh.renderOrder = 4;
       g.add(mesh);
@@ -119,13 +123,32 @@ export function buildEstateScene(
     return g;
   };
   const stages: THREE.Group[] = [];
-  const stageGroup = (n: number): THREE.Group => (stages[n] ??= buildStage(getMapDef(ACTIVE_MAP.id, n)));
-  let shown = stageGroup(ACTIVE_MAP.stage);
-  shown.visible = true;
+  let building: { n: number; steps: Generator<undefined, THREE.Group> } | null = null;
+  /** Do one slice of a stage; true once it stands. */
+  const stepStage = (n: number): boolean => {
+    if (stages[n]) return true;
+    if (building?.n !== n) building = { n, steps: buildStage(n, getMapDef(ACTIVE_MAP.id, n)) };
+    const r = building.steps.next();
+    if (!r.done) return false;
+    stages[n] = r.value;
+    building = null;
+    return true;
+  };
+  const showStage = (n: number): void => {
+    while (!stepStage(n));
+    if (shown) shown.visible = false;
+    shown = stages[n];
+    shown.visible = true;
+    shownStage = n;
+    scenery.show(n);
+  };
+  let shown: THREE.Group | null = null;
+  let shownStage = 0;
+  showStage(ACTIVE_MAP.stage);
 
   /* -------------------------------------------------- base floor and sea */
   const baseBox = { minX: b.minX, maxX: b.maxX, minY: -0.2, maxY: 0, minZ: b.minZ, maxZ: b.maxZ, kind: 'stone' as const, name: 'beach' };
-  const base = new THREE.Mesh(blocksGeometry([baseBox], [baseBox], []), surfaces.material);
+  const base = new THREE.Mesh(blocksGeometry([baseBox], [baseBox]), surfaces.material);
   base.receiveShadow = true;
   group.add(base);
   const sea = new THREE.Mesh(new THREE.PlaneGeometry(2400, 2400).rotateX(-Math.PI / 2), water.sea);
@@ -142,32 +165,47 @@ export function buildEstateScene(
   key.shadow.mapSize.setScalar(profile.id === 'turbo' ? 1024 : profile.id === 'balanced' ? 2048 : 4096);
   key.shadow.autoUpdate = false;
 
-  /** Soft light for the party and for the ruin. The ruin's is made ahead of time. */
+  /** Soft light for the party and for the ruin, worked out away from the game. */
   const volumes: (LightVolume | undefined)[] = [];
-  const volumeSteps: (Generator<undefined, LightVolume> | undefined)[] = [];
-  const startVolume = (burning: boolean): Generator<undefined, LightVolume> => lightVolumeSteps(
-    getMapDef(ACTIVE_MAP.id, burning ? 1 : 0).solids,
-    boxAlbedo,
-    {
-      sky: (x, y, z, out) => skyRadiance(burning, x, y, z, out, night),
-      from: burning ? new THREE.Vector3(BLAST.x, LIFT + 15.5, BLAST.z) : SUN_DIR,
-      near: burning,
-      color: (burning ? FIRE_COLOR : night ? MOON_COLOR : SUN_COLOR).clone().multiplyScalar(burning ? FIRE_LIGHT : night ? MOON_LIGHT : SUN_LIGHT).toArray() as [number, number, number],
-    },
-    { minX: b.minX, maxX: b.maxX, minZ: b.minZ, maxZ: b.maxZ, maxY: 13.6 },
-    profile.id === 'turbo' || profile.id === 'balanced' ? 1 : 0.5,
-  );
-  /** Do one slice of the work; true once the volume is ready. */
-  const stepVolume = (i: number): boolean => {
-    if (volumes[i]) return true;
-    const steps = (volumeSteps[i] ??= startVolume(i === 1));
-    const r = steps.next();
-    if (!r.done) return false;
-    volumes[i] = r.value;
-    r.value.probes.visible = false;
-    group.add(r.value.probes);
-    return true;
+  let disposed = false;
+  let mood = 0;
+  const useVolume = (): void => {
+    // Until the right one is done, the other is better than none.
+    const now = volumes[mood] ?? volumes[1 - mood];
+    if (now) surfaces.setVolume(now);
+    for (const v of volumes) if (v) v.probes.visible = v === now;
   };
+  const askVolume = async (i: number, cell: number): Promise<void> => {
+    const burning = i === 1;
+    const v = await makeVolume(
+      sums.jobs,
+      getMapDef(ACTIVE_MAP.id, i).solids,
+      boxAlbedo,
+      {
+        sky: (x, y, z, out) => skyRadiance(burning, x, y, z, out, night),
+        from: burning ? new THREE.Vector3(BLAST.x, LIFT + 15.5, BLAST.z) : SUN_DIR,
+        near: burning,
+        color: (burning ? FIRE_COLOR : night ? MOON_COLOR : SUN_COLOR).clone().multiplyScalar(burning ? FIRE_LIGHT : night ? MOON_LIGHT : SUN_LIGHT).toArray() as [number, number, number],
+      },
+      { minX: b.minX, maxX: b.maxX, minZ: b.minZ, maxZ: b.maxZ, maxY: 13.6 },
+      cell,
+    );
+    if (disposed) {
+      v.dispose();
+      return;
+    }
+    const old = volumes[i];
+    volumes[i] = v;
+    group.add(v.probes);
+    useVolume();
+    if (!old) return;
+    group.remove(old.probes);
+    old.dispose();
+  };
+  /** A rough version first: an eighth of the work, and good enough to start in. */
+  const rough: (Promise<void> | undefined)[] = [];
+  const askRough = (i: number): Promise<void> => (rough[i] ??= askVolume(i, 1));
+  void askRough(ACTIVE_MAP.stage > 0 ? 1 : 0).catch(() => undefined);
 
   /** Point the one big light, daylight or firelight, and redraw its shadows. */
   const setMood = (burning: boolean): void => {
@@ -201,12 +239,8 @@ export function buildEstateScene(
     cam.updateProjectionMatrix();
     key.shadow.needsUpdate = true;
     const i = burning ? 1 : 0;
-    while (!stepVolume(i));
-    const volume = volumes[i];
-    if (volume) surfaces.setVolume(volume);
-    volumes.forEach((v, n) => {
-      if (v) v.probes.visible = n === i;
-    });
+    mood = i;
+    useVolume();
     uniforms.uBurn.value = i;
     uniforms.uWater.value = ACTIVE_MAP.wet.length > 0 ? ACTIVE_MAP.wet[0].maxY : 0;
     uniforms.uSkyLevel.value = burning ? 0.5 : 1.5;
@@ -230,29 +264,42 @@ export function buildEstateScene(
   const bomb = ACTIVE_MAP.lastStage > 0 ? buildBombVisuals(profile, getMapDef(ACTIVE_MAP.id, 2).solids, SUN_DIR) : null;
   if (bomb) group.add(bomb.group);
 
-  // The models arrive a moment after the map does; swap them in for the boxes.
-  let disposed = false;
-  const early = kit !== null;
-  loadKit().then((k) => {
-    if (disposed) return;
-    kit = k;
-    // Loaded before the map was built: everything is dressed already.
-    for (let n = 0; n < stages.length && !early; n++) {
-      const old = stages[n];
-      if (!old) continue;
-      group.remove(old);
-      panes.delete(old);
-      old.traverse((o) => (o as THREE.Mesh).geometry?.dispose());
-      delete stages[n];
-      if (old === shown) {
-        shown = stageGroup(n);
-        shown.visible = true;
-      }
+  /** Bring in a stage's models. If they cannot be had, its plain boxes are drawn instead. */
+  const loadModels = async (n: number): Promise<void> => {
+    try {
+      await scenery.load(n);
+    } catch (err) {
+      console.warn('[scenery]', err);
+      const boxes = [...(replaced[n] ?? [])].filter((s) => !s.unseen);
+      if (disposed || boxes.length === 0) return;
+      const mesh = new THREE.Mesh(blocksGeometry(boxes, getMapDef(ACTIVE_MAP.id, n).solids), surfaces.material);
+      mesh.castShadow = mesh.receiveShadow = true;
+      stages[n].add(mesh);
+      replaced[n].clear();
     }
-    const car = wreckCar(k);
-    if (car) bomb?.setCar(blocksGeometry([], [], [car]), surfaces.material);
     key.shadow.needsUpdate = true;
-  }).catch((err) => console.warn('[props]', err));
+  };
+  void loadModels(shownStage);
+
+  /** The last of it, once every stage stands: the bomb's car, finer light, and firelight. */
+  let rest: Promise<void> | null = null;
+  const finishLater = async (): Promise<void> => {
+    try {
+      const car = await scenery.car();
+      if (disposed) car.dispose();
+      else bomb?.setCar(car, surfaces.material);
+      void scenery.finish();
+      const fine = profile.id === 'ultra' || profile.id === 'high';
+      await askRough(1);
+      if (fine) {
+        await askVolume(0, 0.5);
+        await askVolume(1, 0.5);
+      }
+      sums.stop();
+    } catch (err) {
+      console.warn('[scenery]', err);
+    }
+  };
 
   const burst = new THREE.PointLight(0xff9438, 0, 18, 1.7);
   group.add(burst);
@@ -273,6 +320,11 @@ export function buildEstateScene(
   let sweep = 0;
   return {
     group,
+    ready: async () => {
+      const n = shownStage;
+      await Promise.all([loadModels(n), surfaces.ready, askRough(n > 0 ? 1 : 0)]);
+      scenery.play();
+    },
     night: night
       ? (fireworks: boolean, time: number, dt: number) => {
           // Fireworks light the whole garden, changing colour with each burst.
@@ -287,16 +339,15 @@ export function buildEstateScene(
           prepare: () => {
             for (let n = 0; n <= ACTIVE_MAP.lastStage; n++) {
               if (stages[n]) continue;
-              stageGroup(n);
+              if (stepStage(n)) void loadModels(n);
               return true;
             }
-            return !stepVolume(1);
+            if (!rest) rest = finishLater();
+            return false;
           },
           setStage: (stage) => {
             const burning = stage > 0;
-            shown.visible = false;
-            shown = stageGroup(stage);
-            shown.visible = true;
+            showStage(stage);
             setMood(burning);
             if (!burning) bomb.reset();
             pickups.relocate(PICKUPS, SOLIDS);
@@ -321,11 +372,12 @@ export function buildEstateScene(
         }
       : undefined,
     walls: {},
-    update: (time, dt, _frustum, camX, camZ, fwdX, fwdZ) => {
+    update: (time, dt, frustum, camX, camZ, fwdX, fwdZ, camY) => {
       const step = dt ?? Math.max(0, Math.min(0.05, time - prevTime));
       prevTime = time;
       pickups.update(step);
-      for (const { pane, mesh } of panes.get(shown) ?? []) mesh.visible = !isSunk(pane);
+      if (shown) for (const { pane, mesh } of panes.get(shown) ?? []) mesh.visible = !isSunk(pane);
+      scenery.update(camX ?? 0, camY ?? 0, camZ ?? 0, frustum);
       uniforms.uTime.value += step * flow;
       const w = uniforms.uWind;
       w.value += (wind - w.value) * Math.min(1, step * 6);
@@ -375,6 +427,8 @@ export function buildEstateScene(
       pickups.dispose();
       bomb?.dispose();
       for (const v of volumes) v?.dispose();
+      sums.stop();
+      scenery.dispose();
       surfaces.dispose();
       water.dispose();
       grass.dispose();

@@ -1551,6 +1551,8 @@ export class BotModel {
   private disposed = false;
   /** Resolves once the async PBR character & weapon `.glb` assets finish loading (or fallback). */
   readonly ready: Promise<void>;
+  private lastX = 0;
+  private lastZ = 0;
   private animInputScratch: AnimatedPoseInput = {
     dt: 0,
     yaw: 0,
@@ -1953,6 +1955,10 @@ export class BotModel {
   /** Update pose from simulation state. */
   apply(p: BotPose): void {
     this.syncWeapon(p.weapon);
+    const moveX = p.x - this.lastX;
+    const moveZ = p.z - this.lastZ;
+    this.lastX = p.x;
+    this.lastZ = p.z;
     /* The ragdoll and the dropped rifle solve in world space, so a body's group
        drops back to y = 0 once the ragdoll has been seeded from the live pose. */
     this.group.position.set(p.x, p.dead && this.rag.ready ? 0 : (p.y ?? 0), p.z);
@@ -2009,6 +2015,9 @@ export class BotModel {
       ai.hitFlinch = p.hitFlinch ?? 0;
       ai.blinded = p.blinded ?? 0;
       ai.farDetail = isFar;
+      ai.moveX = moveX;
+      ai.moveZ = moveZ;
+      ai.aiming = p.aiming === true;
 
       this.skinned.applyAnimated(ai);
       this.prevYaw = p.yaw;

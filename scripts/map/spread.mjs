@@ -2,7 +2,8 @@
  * Moves the modelled scenery out to where the big map wants it.
  *
  * `build-props.py` still models everything in the first, close-together plan.
- * This is the last step after it: whatever stood beyond the cuts in
+ * `pack-kit.mjs` comes after this one, and makes what the game downloads.
+ * Here, whatever stood beyond the cuts in
  * `src/game/map/spread.ts` is shifted with the ground it stands on. Things keep
  * their shape; only the open country is stretched to meet them.
  *
@@ -132,7 +133,7 @@ function moveObstacle(name, pos, origin, was) {
 }
 
 for (const file of ['props', 'obstacles', 'vehicles', 'indoors', 'arch', 'scatter']) {
-  const path = `${root}public/models/estate/${file}.bin`;
+  const path = `${root}scripts/map/kit/${file}.bin`;
   const raw = inflateSync(readFileSync(path));
   const buf = raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength);
   const headLen = new DataView(buf).getUint32(0, true);

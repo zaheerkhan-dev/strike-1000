@@ -11,6 +11,7 @@
  */
 import * as THREE from '../three';
 import type { GrenadeKind } from '../types';
+import { getFile } from './files';
 import { addGrenadeDetails } from './grenade-detail';
 
 const GLTF_LOADER_URL = 'https://esm.sh/three@0.188.0/examples/jsm/loaders/GLTFLoader.js';
@@ -128,15 +129,6 @@ async function getGrenadeGltfLoader() {
   return gltfLoaderPromise;
 }
 
-async function fetchGrenadeGlb(kind: GrenadeKind): Promise<ArrayBuffer> {
-  const url = GRENADE_GLB_URLS[kind];
-  const res = await fetch(url);
-  if (!res.ok) {
-    throw new Error(`Failed to fetch grenade model "${url}" (HTTP ${res.status})`);
-  }
-  return res.arrayBuffer();
-}
-
 /** Tune PBR materials gently so painted bodies and metallic fuzes stay crisp in dim corridors. */
 function calibrateGrenadeMaterials(root: THREE.Object3D): void {
   root.traverse((obj) => {
@@ -172,7 +164,7 @@ export function loadGrenadeTemplate(kind: GrenadeKind): Promise<CachedTemplate |
     try {
       const [loader, buf] = await Promise.all([
         getGrenadeGltfLoader(),
-        fetchGrenadeGlb(kind),
+        getFile(GRENADE_GLB_URLS[kind]),
       ]);
       const gltf = await new Promise<{ scene: THREE.Group }>((resolve, reject) => {
         loader.parse(buf, '', (g: unknown) => resolve(g as { scene: THREE.Group }), reject);

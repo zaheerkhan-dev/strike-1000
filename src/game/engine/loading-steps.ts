@@ -18,3 +18,25 @@ export async function together(jobs: (Promise<unknown> | undefined)[], report: (
   await Promise.race([all, new Promise((late) => (timer = window.setTimeout(late, patience * 1000)))]);
   window.clearTimeout(timer);
 }
+
+/** Notes how long each part of loading took, for the browser's console. */
+export class LoadClock {
+  private readonly from = performance.now();
+  private readonly parts: string[] = [];
+
+  /** Note a part that started at `since`. */
+  note(part: string, since: number): void {
+    this.parts.push(`${part} ${((performance.now() - since) / 1000).toFixed(2)}s`);
+  }
+
+  /** Pass a job through, noting when it ends. */
+  time<T>(part: string, job: Promise<T> | undefined): Promise<T> | undefined {
+    const since = performance.now();
+    job?.then(() => this.note(part, since), () => this.note(`${part} (failed)`, since));
+    return job;
+  }
+
+  done(): void {
+    console.info(`[loading] ready in ${((performance.now() - this.from) / 1000).toFixed(2)}s: ${this.parts.join(', ')}`);
+  }
+}

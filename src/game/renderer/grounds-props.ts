@@ -1,12 +1,12 @@
 /**
  * Models for the lanes round the mansion, built here instead of in the prop kit:
  * the fountain, trees, lamp posts, hay, crates and beach huts. Each comes out as
- * a `PropMesh`, so it joins the same single draw as every wall and wreck.
+ * a `LooseMesh`, so it joins the same single draw as every wall and wreck.
  */
 import * as THREE from '../three';
 import { LIFT } from '../map/map-long-second';
 import type { AABB } from '../types';
-import type { PropMesh } from './estate-blocks';
+import type { LooseMesh } from './kit-jobs';
 import { GLOWING, SHINY, SURF, TURNED } from './surfaces';
 import { olive, palm, type Part } from './trees';
 
@@ -22,7 +22,7 @@ function rng(seed: number): () => number {
   return () => (n = (n * 16807) % 2147483647) / 2147483647;
 }
 
-function fuse(parts: Part[], x: number, y: number, z: number): PropMesh {
+function fuse(parts: Part[], x: number, y: number, z: number): LooseMesh {
   const verts = parts.reduce((n, [g]) => n + g.attributes.position.count, 0);
   const position = new Float32Array(verts * 3);
   const normal = new Float32Array(verts * 3);
@@ -149,21 +149,22 @@ const LAMPS: [number, number][] = [
   [19, -21.8], [24.2, -17], [19, -8], [24.2, 2.6], [36.6, 3.8], [43.8, -21.8], [50.4, -21.8], [6, -28.2], [6, -38.4], [18, -26], [18, -42.8], [24.2, 7], [40, 7.4], [50.4, 7.6], [6.4, 17.4], [6.4, 27.6], [30.4, 28.6], [40, -46],
 ];
 
-/** The model for a box of the outer grounds, or null when the kit or the plain box will do. */
-export function groundsProp(b: AABB, lean: boolean): PropMesh | 'skip' | null {
+/** Makes the model for a box of the outer grounds when called, or null when the kit or the plain box will do. */
+export function groundsProp(b: AABB, lean: boolean): (() => LooseMesh) | 'skip' | null {
   const name = b.name ?? '';
   const w = b.maxX - b.minX;
   const h = b.maxY - b.minY;
   const d = b.maxZ - b.minZ;
   const x = (b.minX + b.maxX) / 2;
   const z = (b.minZ + b.maxZ) / 2;
-  if (name === 'Fountain') return h < 1 ? fuse(fountain(), x, b.minY, z) : 'skip';
-  if (name === 'Orchard trees') return fuse(olive(rng(x * 3.1 + z * 7.7), lean), x, b.minY, z);
-  if (name === 'Palm trunks') return fuse(palm(rng(x * 5.3 + z * 2.9), h, lean), x, b.minY, z);
-  if (name === 'Hay bales') return fuse(hay(w, h, d), x, b.minY, z);
-  if (name === 'Beach huts') return fuse(hut(w, h, d, [0x3f8fa8, 0xc8483a, 0xe0a63a, 0x4b8a5a][Math.floor(Math.abs(x)) % 4]), x, b.minY, z);
-  if (/^(Wine|Bandstand|Delivery|Beach) crates$|^Cottage table$/.test(name)) return fuse(crates(w, h, d), x, b.minY, z);
+  if (name === 'Fountain') return h < 1 ? () => fuse(fountain(), x, b.minY, z) : 'skip';
+  if (name === 'Orchard trees') return () => fuse(olive(rng(x * 3.1 + z * 7.7), lean), x, b.minY, z);
+  if (name === 'Palm trunks') return () => fuse(palm(rng(x * 5.3 + z * 2.9), h, lean), x, b.minY, z);
+  if (name === 'Hay bales') return () => fuse(hay(w, h, d), x, b.minY, z);
+  if (name === 'Beach huts') return () => fuse(hut(w, h, d, [0x3f8fa8, 0xc8483a, 0xe0a63a, 0x4b8a5a][Math.floor(Math.abs(x)) % 4]), x, b.minY, z);
+  if (/^(Wine|Bandstand|Delivery|Beach) crates$|^Cottage table$/.test(name)) return () => fuse(crates(w, h, d), x, b.minY, z);
   return null;
 }
 
-export const groundsLamps = (): PropMesh[] => LAMPS.flatMap(([x, z]) => [fuse(lampPost(), x, LIFT, z), fuse(lampPost(), -x, LIFT, z)]);
+/** Where every lamp stands, and its mesh. */
+export const groundsLamps = (): { x: number; z: number; make: () => LooseMesh }[] => LAMPS.flatMap(([x, z]) => [x, -x].map((side) => ({ x: side, z, make: () => fuse(lampPost(), side, LIFT, z) })));

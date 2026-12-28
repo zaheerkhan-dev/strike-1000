@@ -1,7 +1,8 @@
 /**
  * STRIKE 1000 — Two-layer operator animation controller.
  *
- *   - Lower body: crossfaded locomotion loops, stride-calibrated so boots stay planted.
+ *   - Lower body: crossfaded loops for the hips; while moving, `gait.ts` says where each
+ *     foot goes and the legs are solved to reach it, so boots stay planted at any speed.
  *   - Upper body: independent idle / locomotion / reload / blinded / recoil / flinch clips.
  *   - Aim pitch: distributed over Spine, Spine2 and Head after the mixer.
  *   - Hands: the clip places the weapon; both hands are then solved onto the weapon's own
@@ -13,24 +14,12 @@ import type { WeaponId } from '../types';
 import { WEAPON_3D_CONFIGS } from '../weapons/weapon-3d-config';
 import type { OperatorAnimationPack } from './character-assets';
 import type { ModularOperatorRig } from './character-assembler';
+import { Gait, type FootGoal } from './gait';
 import { resolveGrip, SHIELD_HANDS, type ResolvedGrip } from './hand-grips';
 import { createReloadSample, sampleReload, smoothstep } from './reload-timeline';
 
-/** Calibrated ground travel per full loop cycle (metres) from V9 README. */
-const CYCLE_DISPLACEMENT: Readonly<Record<string, number>> = {
-  Walk_Fwd: 0.81,
-  Walk_Back: 0.69,
-  Strafe_Left: 0.58,
-  Strafe_Right: 0.58,
-  Run_Fwd: 1.29,
-  Run_Back: 1.08,
-  Run_Left: 1.01,
-  Run_Right: 1.01,
-  Crouch_Walk_Fwd: 0.34,
-  Crouch_Walk_Back: 0.34,
-  Crouch_Strafe_Left: 0.29,
-  Crouch_Strafe_Right: 0.29,
-};
+/** Loops that cover ground. */
+const MOVING_LOOP = /Walk|Run|Strafe/;
 
 export interface AnimatedPoseInput {
   dt: number;
@@ -47,6 +36,24 @@ export interface AnimatedPoseInput {
   hitFlinch: number;
   blinded: number;
   farDetail: boolean;
+  /** How far the body has really moved since the last frame, in the world. */
+  moveX?: number;
+  moveZ?: number;
+  /** Has somebody in its sights. */
+  aiming?: boolean;
+}
+
+/** One leg: its bones, and how they stand at rest in the character's space. */
+interface Leg {
+  thigh: THREE.Bone;
+  shin: THREE.Bone;
+  foot: THREE.Bone;
+  thighLen: number;
+  shinLen: number;
+  /** Turns a bone's rest direction into the bone itself: see `legBasis`. */
+  thighRest: THREE.Quaternion;
+  shinRest: THREE.Quaternion;
+  footRest: THREE.Quaternion;
 }
 
 interface ReloadMagHandle {
@@ -76,6 +83,37 @@ const vS = new THREE.Vector3();
 const qA = new THREE.Quaternion();
 const qB = new THREE.Quaternion();
 const vPouch = new THREE.Vector3();
+const vHips = new THREE.Vector3();
+const vJoint = [new THREE.Vector3(), new THREE.Vector3()] as const;
+const vAim = new THREE.Vector3();
+const vKnee = new THREE.Vector3();
+const vPole = new THREE.Vector3();
+const vX = new THREE.Vector3();
+const vY = new THREE.Vector3();
+const vZ = new THREE.Vector3();
+const mLeg = new THREE.Matrix4();
+const qHips = new THREE.Quaternion();
+const qSpine = new THREE.Quaternion();
+const qThigh = new THREE.Quaternion();
+const qShin = new THREE.Quaternion();
+const qFoot = new THREE.Quaternion();
+const qClip = new THREE.Quaternion();
+const qYaw = new THREE.Quaternion();
+const eTurn = new THREE.Euler(0, 0, 0, 'YXZ');
+const UP = new THREE.Vector3(0, 1, 0);
+/** Share of a loop by which the clips run ahead of the gait: when their right foot lands. */
+const CLIP_LEAD = 0.27;
+/** Hips turned a little to the right, behind the rifle. */
+const BLADE = -0.12;
+
+/** A frame with -Y along a leg bone and X across the knee. */
+function legBasis(along: THREE.Vector3, across: THREE.Vector3, out: THREE.Quaternion): THREE.Quaternion {
+  vY.copy(along).negate();
+  vX.copy(across).addScaledVector(vY, -across.dot(vY)).normalize();
+  vZ.crossVectors(vX, vY);
+  return out.setFromRotationMatrix(mLeg.makeBasis(vX, vY, vZ));
+}
+
 const POLE_L = new THREE.Vector3(-0.75, -1, 0.25);
 const POLE_R = new THREE.Vector3(0.85, -0.8, 0.35);
 /** Magazine pouch wrist position relative to the hips, character space (-Z forward). */
@@ -114,6 +152,15 @@ export class OperatorAnimator {
   private prevFiring = 0;
   private prevHitFlinch = 0;
   private suspended = false;
+  readonly gait = new Gait();
+  private readonly legs: readonly [right: Leg, left: Leg] | null;
+  /** Bones changed after the clips, as the clips left them: the mixer only writes what has changed. */
+  private readonly posed: { bone: THREE.Bone; q: THREE.Quaternion }[] = [];
+  private readonly clipHips = new THREE.Vector3();
+  private hipY = 0;
+  private lastYaw: number | null = null;
+  /** 1 = gun held low across the body, for running flat out. */
+  private carry = 0;
   /** Clip-authored weapon socket under the right hand, before the grip is applied. */
   private readonly clipSocket = new THREE.Matrix4();
   private readonly reload = createReloadSample();
@@ -144,6 +191,10 @@ export class OperatorAnimator {
     this.weaponSocket.matrix.copy(this.clipSocket);
     this.rightHand.add(this.weaponSocket);
 
+    // Before any clip has touched the bones.
+    this.legs = this.measureLegs();
+    const changed = [this.hips, this.spineBone, this.spine2Bone, this.headBone, ...(this.legs ?? []).flatMap((l) => [l.thigh, l.shin, l.foot])];
+    for (const bone of changed) if (bone) this.posed.push({ bone, q: new THREE.Quaternion() });
     this.mixer = new THREE.AnimationMixer(operator.root);
 
     // Pre-cache all lower-body & upper-body actions (sharing immutable clips across all bots!)
@@ -165,6 +216,7 @@ export class OperatorAnimator {
     this.mixer.update(0);
     this.operator.handL.saveClipPose();
     this.operator.handR.saveClipPose();
+    this.saveClipPose();
     this.operator.root.updateMatrixWorld(true);
     this.operator.updateKneeCorrectives();
     this.solveHands(2, -1, 1);
@@ -238,12 +290,16 @@ export class OperatorAnimator {
     this.oneShotTime = 0;
     this.prevFiring = 0;
     this.prevHitFlinch = 0;
+    this.gait.reset();
+    this.lastYaw = null;
+    this.carry = 0;
     this.resetReloadMagazines();
     this.switchLower('Idle_Rifle', 0, 1);
     this.switchUpper('Idle_Rifle', 0, 1, false);
     this.mixer.update(0);
     this.operator.handL.saveClipPose();
     this.operator.handR.saveClipPose();
+    this.saveClipPose();
     this.operator.root.updateMatrixWorld(true);
     this.operator.updateKneeCorrectives();
     this.solveHands(2, -1, 1);
@@ -270,7 +326,15 @@ export class OperatorAnimator {
     const crouched = p.crouch > 0.45;
     const blinded = p.blinded > 0.22;
 
-    // 2. Select lower-body locomotion clip & calibrated playback rate (zero foot skate!)
+    // Feet follow the ground really covered, not the speed the body was told to go.
+    const jump = Math.hypot(p.moveX ?? 1e3, p.moveZ ?? 1e3) > 0.6;
+    const mx = jump ? p.velX * dt : p.moveX!;
+    const mz = jump ? p.velZ * dt : p.moveZ!;
+    const turned = this.lastYaw === null ? 0 : Math.atan2(Math.sin(p.yaw - this.lastYaw), Math.cos(p.yaw - this.lastYaw));
+    this.lastYaw = p.yaw;
+    this.gait.step(mx * rx + mz * rz, -(mx * fx + mz * fz), turned, dt, Math.max(0, Math.min(1, p.crouch)));
+
+    // 2. Select lower-body locomotion clip
     let locoClip: string;
     if (crouched) {
       if (horizSpd > 0.28) {
@@ -283,7 +347,7 @@ export class OperatorAnimator {
         locoClip = 'Crouch_Idle';
       }
     } else if (horizSpd > 0.32) {
-      const running = horizSpd > 3.55;
+      const running = horizSpd > 2.7;
       if (Math.abs(latSpd) > Math.abs(fwdSpd) * 1.12) {
         if (running) locoClip = latSpd >= 0 ? 'Run_Right' : 'Run_Left';
         else locoClip = latSpd >= 0 ? 'Strafe_Right' : 'Strafe_Left';
@@ -298,15 +362,9 @@ export class OperatorAnimator {
       locoClip = isPistol ? 'Idle_Pistol' : 'Idle_Rifle';
     }
 
-    let locoScale = 1.0;
-    const cycleDist = CYCLE_DISPLACEMENT[locoClip];
-    if (cycleDist && horizSpd > 0.1) {
-      const clip = this.pack.lowerClips.get(locoClip);
-      if (clip && clip.duration > 0.05) {
-        const naturalSpd = cycleDist / clip.duration;
-        locoScale = Math.max(0.55, Math.min(1.85, horizSpd / naturalSpd));
-      }
-    }
+    // Moving loops are held in step with the feet instead of running on their own clock.
+    const inStep = MOVING_LOOP.test(locoClip);
+    const locoScale = inStep ? 0 : 1;
     this.switchLower(locoClip, 0.15 * fadeScale, locoScale);
 
     // 3. Detect rising-edge one-shot impulses (Hit_Flinch & Fire_Recoil)
@@ -366,12 +424,20 @@ export class OperatorAnimator {
       this.switchUpper(upperClipName, 0.14 * fadeScale, locoScale, false);
     }
 
+    if (inStep) {
+      const at = (this.gait.phase + CLIP_LEAD) % 1;
+      if (this.activeLower) this.activeLower.time = at * this.activeLower.getClip().duration;
+      if (this.activeUpper && upperClipName === locoClip) this.activeUpper.time = at * this.activeUpper.getClip().duration;
+    }
+
     // 5. Step AnimationMixer once (zero alloc!)
+    this.restoreClipPose();
     this.operator.handL.restoreClipPose();
     this.operator.handR.restoreClipPose();
     this.mixer.update(dt);
     this.operator.handL.saveClipPose();
     this.operator.handR.saveClipPose();
+    this.saveClipPose();
 
     // Keep phase-matched locomotion upper synced to lower when running the same loop
     if (!manualReloadTime && this.activeUpper) {
@@ -379,8 +445,15 @@ export class OperatorAnimator {
       upperNormT = uDur > 1e-4 ? (this.activeUpper.time % uDur) / uDur : 0;
     }
 
+    this.plantFeet(dt);
+
     // 6. Apply live vertical aim pitch across Spine / Spine2 / Head (rifle + both hands move rigidly!)
-    const pitch = Math.max(-0.78, Math.min(0.78, p.pitch));
+    // Runners lean into it; flat out, the gun comes down across the body.
+    const busy = p.aiming || p.firing > 0 || p.reloading || blinded || crouched;
+    const flatOut = busy || fwdSpd < (this.carry > 0.3 ? 4.36 : 4.5) ? 0 : 1;
+    this.carry += (flatOut - this.carry) * (dt > 1e-4 ? 1 - Math.exp(-(flatOut ? 7 : 18) * dt) : 1);
+    const lean = this.gait.run * this.gait.weight * (fwdSpd > 0 ? 0.06 + 0.13 * this.carry : -0.03);
+    const pitch = Math.max(-0.78, Math.min(0.78, p.pitch)) * (1 - 0.6 * this.carry) - lean;
     if (Math.abs(pitch) > 0.005) {
       this.applyAdditivePitch(pitch);
     }
@@ -413,6 +486,13 @@ export class OperatorAnimator {
       mWeapon.elements[12] += BLIND_WEAPON_TUCK.x * b;
       mWeapon.elements[13] += BLIND_WEAPON_TUCK.y * b;
       mWeapon.elements[14] += BLIND_WEAPON_TUCK.z * b;
+    }
+    if (this.carry > 0.01) {
+      mWeapon.decompose(vA, qA, vS);
+      qA.premultiply(qB.setFromEuler(eTurn.set(-0.42 * this.carry, 0.66 * this.carry, 0)));
+      vA.y -= 0.045 * this.carry;
+      vA.z += 0.035 * this.carry;
+      mWeapon.compose(vA, qA, vS);
     }
 
     const right = resolveGrip(weapon, 'right', gloved);
@@ -466,6 +546,121 @@ export class OperatorAnimator {
     });
   }
 
+  private saveClipPose(): void {
+    for (const { bone, q } of this.posed) q.copy(bone.quaternion);
+    if (this.hips) this.clipHips.copy(this.hips.position);
+  }
+
+  private restoreClipPose(): void {
+    for (const { bone, q } of this.posed) bone.quaternion.copy(q);
+    this.hips?.position.copy(this.clipHips);
+  }
+
+  /** The legs as the rig was built, standing straight. */
+  private measureLegs(): readonly [Leg, Leg] | null {
+    const { root } = this.operator;
+    root.updateMatrixWorld(true);
+    mRootInv.copy(root.matrixWorld).invert();
+    const spot = (b: THREE.Bone, q: THREE.Quaternion): THREE.Vector3 => {
+      const at = new THREE.Vector3();
+      mTarget.multiplyMatrices(mRootInv, b.matrixWorld).decompose(at, q, vS);
+      return at;
+    };
+    const leg = (side: 'Right' | 'Left'): Leg | null => {
+      const thigh = this.operator.getBone(`${side}UpLeg`);
+      const shin = this.operator.getBone(`${side}Leg`);
+      const foot = this.operator.getBone(`${side}Foot`);
+      if (!thigh || !shin || !foot) return null;
+      const thighRest = new THREE.Quaternion();
+      const shinRest = new THREE.Quaternion();
+      const footRest = new THREE.Quaternion();
+      const hip = spot(thigh, thighRest);
+      const knee = spot(shin, shinRest);
+      const ankle = spot(foot, footRest);
+      const thighLen = hip.distanceTo(knee);
+      const shinLen = knee.distanceTo(ankle);
+      const q = new THREE.Quaternion();
+      thighRest.premultiply(legBasis(vA.subVectors(knee, hip).normalize(), vCharRight, q).invert());
+      shinRest.premultiply(legBasis(vA.subVectors(ankle, knee).normalize(), vCharRight, q).invert());
+      return { thigh, shin, foot, thighLen, shinLen, thighRest, shinRest, footRest };
+    };
+    const right = leg('Right');
+    const left = leg('Left');
+    return right && left ? [right, left] : null;
+  }
+
+  /** Turn the hips the way we are going, and reach for the ground with both legs. */
+  private plantFeet(dt: number): void {
+    const { gait, hips, spineBone, legs } = this;
+    const w = gait.weight;
+    if (!legs || !hips?.parent || !spineBone || (w < 0.01 && Math.abs(gait.twist) < 0.01)) return;
+    const { root } = this.operator;
+    hips.updateWorldMatrix(true, false);
+    mRootInv.copy(root.matrixWorld).invert();
+    mTarget.multiplyMatrices(mRootInv, hips.matrixWorld).decompose(vHips, qHips, vS);
+    qSpine.multiplyQuaternions(qHips, spineBone.quaternion);
+    const facing = eTurn.setFromQuaternion(qHips).y;
+    const turn = w * (gait.heading + BLADE - facing) + (1 - w) * gait.twist;
+    qYaw.setFromAxisAngle(UP, turn);
+    qHips.premultiply(qYaw);
+
+    // The body may not rise further than the legs it stands on can reach.
+    const goals = [gait.right, gait.left] as const;
+    let y = vHips.y + gait.bob;
+    for (let i = 0; i < 2; i++) {
+      const j = vJoint[i].copy(legs[i].thigh.position).applyQuaternion(qHips);
+      const g = goals[i];
+      if (!g.down) continue;
+      const out = Math.hypot(vHips.x + j.x - g.x, vHips.z + j.z - g.z);
+      const long = (legs[i].thighLen + legs[i].shinLen) * 0.985;
+      y = Math.min(y, g.y + Math.sqrt(Math.max(0.05, long * long - out * out)) - j.y);
+    }
+    // Coming from a standstill, start from where the hips are.
+    if (w < 0.1 || Math.abs(this.hipY - vHips.y) > 0.4) this.hipY = vHips.y;
+    this.hipY += (y - this.hipY) * (dt > 1e-4 ? 1 - Math.exp(-24 * dt) : 1);
+    vHips.y += (this.hipY - vHips.y) * w;
+
+    mTarget.multiplyMatrices(mRootInv, hips.parent.matrixWorld);
+    qA.setFromRotationMatrix(mTarget).invert();
+    hips.position.copy(vHips).applyMatrix4(mTarget.invert());
+    hips.quaternion.multiplyQuaternions(qA, qHips);
+    // Chest, arms and gun stay pointed where they were.
+    spineBone.quaternion.copy(qA.copy(qHips).invert()).multiply(qSpine);
+    for (let i = 0; i < 2; i++) this.solveLeg(legs[i], vJoint[i].add(vHips), goals[i], w);
+  }
+
+  private solveLeg(leg: Leg, hip: THREE.Vector3, g: FootGoal, w: number): void {
+    if (w < 0.01) return;
+    const { thigh, shin, foot, thighLen: a, shinLen: b } = leg;
+    vAim.set(g.x, g.y, g.z).sub(hip);
+    const d = Math.max(0.14, Math.min((a + b) * 0.997, vAim.length()));
+    vAim.normalize();
+    // Knees point the way the hips do.
+    vPole.set(-Math.sin(g.yaw), 0, -Math.cos(g.yaw));
+    vPole.addScaledVector(vAim, -vPole.dot(vAim));
+    if (vPole.lengthSq() < 1e-4) vPole.set(0, 1, 0).addScaledVector(vAim, -vAim.y);
+    vPole.normalize();
+    const c = Math.max(-1, Math.min(1, (a * a + d * d - b * b) / (2 * a * d)));
+    vKnee.copy(vAim).multiplyScalar(a * c).addScaledVector(vPole, a * Math.sqrt(1 - c * c));
+    vB.crossVectors(vAim, vPole).normalize();
+    vA.copy(vKnee).divideScalar(a);
+    legBasis(vA, vB, qThigh).multiply(leg.thighRest);
+    vA.copy(vAim).multiplyScalar(d).sub(vKnee).divideScalar(b);
+    legBasis(vA, vB, qShin).multiply(leg.shinRest);
+    qFoot.setFromEuler(eTurn.set(-g.pitch, g.yaw, 0)).multiply(leg.footRest);
+
+    // Ease between the clip's legs and these, joint by joint in the character's space.
+    qClip.multiplyQuaternions(qHips, thigh.quaternion);
+    qA.multiplyQuaternions(qClip, shin.quaternion);
+    qB.multiplyQuaternions(qA, foot.quaternion);
+    qThigh.slerp(qClip, 1 - w);
+    qShin.slerp(qA, 1 - w);
+    qFoot.slerp(qB, 1 - w);
+    thigh.quaternion.copy(qClip.copy(qHips).invert()).multiply(qThigh);
+    shin.quaternion.copy(qThigh.invert()).multiply(qShin);
+    foot.quaternion.copy(qShin.invert()).multiply(qFoot);
+  }
+
   private switchLower(name: string, fadeSec: number, timeScale: number): void {
     const next = this.lowerActions.get(name);
     if (!next) return;
@@ -481,7 +676,7 @@ export class OperatorAnimator {
       // Phase-preserve loop transitions between walk/run/strafe/crouch walks
       const prevDur = prev.getClip().duration;
       const nextDur = next.getClip().duration;
-      if (prevDur > 0.05 && nextDur > 0.05 && CYCLE_DISPLACEMENT[this.activeLowerName] && CYCLE_DISPLACEMENT[name]) {
+      if (prevDur > 0.05 && nextDur > 0.05 && MOVING_LOOP.test(this.activeLowerName) && MOVING_LOOP.test(name)) {
         next.time = ((prev.time % prevDur) / prevDur) * nextDur;
       } else {
         next.time = 0;

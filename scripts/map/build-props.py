@@ -1,6 +1,6 @@
 """Models the outdoor map's props and packs them into one file.
 
-    blender -b -P scripts/map/build-props.py -- public/models/estate/props.bin
+    blender -b -P scripts/map/build-props.py -- scripts/map/kit/props.bin
 
 The obstacles (`o:` names) go beside it in `obstacles.bin`.
 
