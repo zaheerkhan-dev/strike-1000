@@ -5,7 +5,11 @@
  * headshot dink, kill chime, hurt thud, weapon draw, round horn,
  * plus stereo-panned distance-attenuated spatial voices for enemy audio.
  */
+import { Music, TUNE, type MusicState } from './music';
+
 export class SoundEngine {
+  private music: Music | null = null;
+  private musicVolume = 0.5;
   private ctx: AudioContext | null = null;
   private master: GainNode | null = null;
   private compressor: DynamicsCompressorNode | null = null;
@@ -27,6 +31,8 @@ export class SoundEngine {
   private muted = false;
   private started = false;
   private deafCutoffNow = 22000;
+  /** Long story sounds that a restart has to cut short. */
+  private storyVoices = new Set<{ stop: () => void; siren: boolean }>();
 
   init(): void {
     if (this.started) {
@@ -70,6 +76,8 @@ export class SoundEngine {
     const data = buf.getChannelData(0);
     for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
     this.noise = buf;
+    this.music = new Music(ctx, deafFilter, buf);
+    this.music.setVolume(this.musicVolume);
     this.started = true;
     this.startAmbience();
   }
@@ -87,6 +95,20 @@ export class SoundEngine {
     if (this.master && this.ctx && !this.muted) {
       this.master.gain.setTargetAtTime(this.volume, this.ctx.currentTime, 0.015);
     }
+  }
+
+  setMusicVolume(v: number): void {
+    this.musicVolume = v;
+    this.music?.setVolume(v);
+  }
+
+  /** Call every frame on the mansion map. */
+  musicUpdate(state: MusicState): void {
+    this.music?.update(state);
+  }
+
+  stopMusic(): void {
+    this.music?.stop();
   }
 
   setMuted(m: boolean): void {
@@ -199,6 +221,7 @@ export class SoundEngine {
   /* ------------------------------------------------------------- weapons */
   shot(weapon: number, silenced = false, gainScale = 1, pan = 0, freqScale = 1): void {
     if (!this.ctx || gainScale <= 0.01) return;
+    this.music?.duck(gainScale * 1.3);
     const g = gainScale;
     const f = freqScale;
     switch (weapon) {
@@ -338,17 +361,26 @@ export class SoundEngine {
 
   footstep(gainScale = 1, pan = 0): void {
     if (gainScale <= 0.01) return;
+    this.music?.duck(gainScale * 0.6);
     this.noiseVoice(0.055, 320 + Math.random() * 140, 1.1, 0.11 * gainScale, 'lowpass', 0.85, pan);
     this.noiseVoice(0.03, 1400, 2, 0.045 * gainScale, 'bandpass', 1, pan);
   }
 
-  footstepAt(dist: number, pan: number): void {
+  /** A running step in knee-deep water. */
+  splash(gainScale = 1, pan = 0): void {
+    if (gainScale <= 0.01) return;
+    this.noiseVoice(0.2, 900 + Math.random() * 500, 0.8, 0.13 * gainScale, 'bandpass', 0.9, pan);
+    this.noiseVoice(0.12, 2600, 0.9, 0.05 * gainScale, 'bandpass', 1.1, pan, 0.03);
+  }
+
+  footstepAt(dist: number, pan: number, wet = false): void {
     const gain = this.atten(dist, 4.5, 18) * 1.15;
     if (gain <= 0.02) return;
     const nowMs = typeof performance !== 'undefined' ? performance.now() : 0;
     if (nowMs - this.lastFootAtMs < 35 && dist > 6) return;
     this.lastFootAtMs = nowMs;
-    this.footstep(gain, pan);
+    if (wet) this.splash(gain * 1.5, pan);
+    else this.footstep(gain, pan);
   }
 
   land(intensity: number): void {
@@ -435,6 +467,156 @@ export class SoundEngine {
   }
 
   /* ----------------------------------------------------------- grenades */
+
+  /* --------------------------------------------- things only the mansion has */
+
+  /** Hands on a ledge, a grunt of cloth, boots landing on top. */
+  climb(): void {
+    this.noiseVoice(0.09, 700, 1, 0.13, 'lowpass', 0.8);
+    this.noiseVoice(0.22, 1700, 0.8, 0.06, 'bandpass', 1, 0, 0.08);
+    this.tone(105, 55, 0.09, 0.12, 'triangle', 0.38);
+  }
+
+  slide(): void {
+    this.noiseVoice(0.55, 1300, 0.6, 0.16, 'bandpass', 0.75);
+    this.noiseVoice(0.3, 420, 0.7, 0.12, 'lowpass', 0.7);
+  }
+
+  /** Into or out of deep water; `big` for a dive. */
+  plunge(big: boolean, dist = 0, pan = 0): void {
+    const g = this.atten(dist, 6, 26) * (big ? 1 : 0.5);
+    this.noiseVoice(0.5, 700, 0.6, 0.34 * g, 'lowpass', 0.8, pan);
+    this.noiseVoice(0.8, 2300, 0.7, 0.16 * g, 'bandpass', 1, pan, 0.06);
+    if (big) this.tone(150, 45, 0.3, 0.24 * g, 'sine', 0, pan);
+  }
+
+  gasp(): void {
+    this.noiseVoice(0.42, 1900, 1.4, 0.16, 'bandpass', 0.9);
+  }
+
+  glassBreak(dist: number, pan: number): void {
+    const g = this.atten(dist, 8, 34);
+    if (g <= 0.015) return;
+    this.noiseVoice(0.12, 5200, 0.8, 0.34 * g, 'highpass', 1.2, pan);
+    for (let i = 0; i < 5; i++) this.tone(2600 + Math.random() * 2800, 2000, 0.07 + Math.random() * 0.1, 0.05 * g, 'triangle', 0.04 + i * 0.05 + Math.random() * 0.04, pan);
+  }
+
+  door(kicked: boolean, dist: number, pan: number): void {
+    const g = this.atten(dist, kicked ? 7 : 2.5, kicked ? 26 : 9);
+    if (g <= 0.015) return;
+    if (kicked) {
+      this.tone(120, 48, 0.16, 0.42 * g, 'triangle', 0, pan);
+      this.noiseVoice(0.16, 900, 0.8, 0.36 * g, 'bandpass', 0.9, pan);
+    } else {
+      this.tone(230, 310, 0.34, 0.035 * g, 'sawtooth', 0.05, pan);
+      this.noiseVoice(0.05, 1800, 2, 0.1 * g, 'bandpass', 1, pan);
+    }
+  }
+
+  /** A clock tick: the Stopwatch, and the warning for camping. */
+  clockTick(gain = 1, pan = 0): void {
+    this.tone(2100, 1700, 0.03, 0.1 * gain, 'square', 0, pan);
+    this.noiseVoice(0.02, 4200, 2, 0.08 * gain, 'bandpass', 1.2, pan);
+  }
+
+  boltFire(dist: number, pan: number): void {
+    const g = this.atten(dist, 9, 40);
+    if (g <= 0.015) return;
+    this.tone(620, 1900, 0.09, 0.2 * g, 'triangle', 0, pan);
+    this.tone(90, 60, 0.12, 0.2 * g, 'sine', 0, pan);
+    // It stops dead: the note bends down to nothing.
+    this.tone(1900, 180, 0.4, 0.09 * g, 'sine', 0.09, pan);
+  }
+
+  boltRelease(dist: number, pan: number): void {
+    const g = this.atten(dist, 12, 46);
+    if (g <= 0.015) return;
+    this.tone(160, 2400, 0.12, 0.26 * g, 'sawtooth', 0, pan);
+    this.noiseVoice(0.25, 2600, 0.8, 0.24 * g, 'bandpass', 1.3, pan, 0.05);
+  }
+
+  firework(dist: number, pan: number, burst: boolean): void {
+    const g = this.atten(dist, 22, 90);
+    if (g <= 0.01) return;
+    if (burst) {
+      this.tone(90, 34, 0.32, 0.36 * g, 'sine', 0, pan);
+      this.noiseVoice(0.7, 3200, 0.6, 0.18 * g, 'highpass', 1, pan, 0.08);
+    } else {
+      this.tone(700, 2300, 0.55, 0.06 * g, 'sine', 0, pan);
+      this.noiseVoice(0.4, 2400, 1, 0.1 * g, 'bandpass', 1.1, pan);
+    }
+  }
+
+  carAlarm(dist: number, pan: number, high: boolean): void {
+    const g = this.atten(dist, 12, 50);
+    if (g <= 0.015) return;
+    this.tone(high ? 880 : 620, high ? 880 : 620, 0.24, 0.13 * g, 'square', 0, pan);
+  }
+
+  gasHiss(dist: number, pan: number): void {
+    const g = this.atten(dist, 8, 30);
+    this.noiseVoice(1, 6200, 0.7, 0.3 * g, 'highpass', 1.2, pan);
+  }
+
+  mist(dist: number, pan: number): void {
+    const g = this.atten(dist, 9, 34);
+    this.noiseVoice(0.9, 4200, 0.5, 0.09 * g, 'bandpass', 1, pan);
+  }
+
+  chandelier(dist: number, pan: number): void {
+    const g = this.atten(dist, 12, 46);
+    this.tone(105, 38, 0.4, 0.5 * g, 'triangle', 0, pan);
+    this.glassBreak(dist * 0.6, pan);
+    for (let i = 0; i < 6; i++) this.tone(3100 + Math.random() * 1800, 2600, 0.2, 0.05 * g, 'sine', 0.1 + i * 0.09, pan);
+  }
+
+  powerCut(back: boolean): void {
+    if (back) this.tone(60, 120, 0.5, 0.14, 'sawtooth');
+    else this.tone(140, 28, 0.9, 0.2, 'sawtooth');
+  }
+
+  zip(dist: number, pan: number): void {
+    const g = this.atten(dist, 8, 34);
+    this.noiseVoice(0.32, 3300, 3, 0.16 * g, 'bandpass', 1.2, pan);
+    this.tone(900, 980, 0.3, 0.05 * g, 'sawtooth', 0, pan);
+  }
+
+  /** Pigeons going up all at once. */
+  flutter(dist: number, pan: number): void {
+    const g = this.atten(dist, 10, 40);
+    if (g <= 0.015) return;
+    for (let i = 0; i < 12; i++) this.noiseVoice(0.06, 1400 + Math.random() * 900, 1.2, 0.17 * g, 'bandpass', 1, pan, i * 0.055);
+  }
+
+  /** Glass hanging in the air, brushed past. */
+  chime(dist: number, pan: number): void {
+    const g = this.atten(dist, 8, 30);
+    const f = 1900 + Math.floor(Math.random() * 6) * 260;
+    this.tone(f, f * 0.995, 0.7, 0.05 * g, 'sine', 0, pan);
+    this.tone(f * 1.5, f * 1.49, 0.45, 0.025 * g, 'sine', 0.03, pan);
+  }
+
+  /** A mic left on throws a shot back, late and thin. */
+  micEcho(dist: number, pan: number): void {
+    const g = this.atten(dist, 7, 30);
+    if (g <= 0.015) return;
+    for (let i = 0; i < 3; i++) this.noiseVoice(0.12, 1800, 1.6, (0.26 * g) / (i + 1), 'bandpass', 1, pan, i * 0.24);
+    this.tone(2700, 2700, 0.5, 0.012 * g, 'sine', 0.1, pan);
+  }
+
+  /** A billiard ball, or a globe set spinning. */
+  clack(dist: number, pan: number): void {
+    const g = this.atten(dist, 5, 22);
+    if (g <= 0.015) return;
+    this.tone(1500, 900, 0.05, 0.16 * g, 'triangle', 0, pan);
+  }
+
+  /** A dare finished. */
+  reward(): void {
+    this.tone(660, 660, 0.12, 0.12, 'triangle');
+    this.tone(880, 880, 0.12, 0.12, 'triangle', 0.09);
+    this.tone(1320, 1320, 0.26, 0.12, 'triangle', 0.18);
+  }
 
   /** Crisp metallic cotter-pin slide & ring tug when priming a grenade. */
   pinPull(): void {
@@ -657,6 +839,152 @@ export class SoundEngine {
     this.noiseVoice(2.3, 1150, 0.7, 0.16 * gain, 'lowpass', 0.85, pan);
   }
 
+  /* --------------------------------------------------------------- bomb */
+  /**
+   * One long shaped voice: an oscillator, or the noise loop when `type` is
+   * 'noise' (then `pitch` moves the filter). Points are [seconds, value].
+   */
+  private storyVoice(
+    type: OscillatorType | 'noise',
+    pitch: [number, number][],
+    level: [number, number][],
+    lowpass = 4000,
+    siren = false,
+  ): void {
+    const ctx = this.ctx;
+    if (!ctx || ctx.state !== 'running' || !this.noise) return;
+    const now = ctx.currentTime;
+    const end = now + level[level.length - 1][0];
+    const g = ctx.createGain();
+    const f = ctx.createBiquadFilter();
+    f.type = 'lowpass';
+    f.frequency.value = lowpass;
+    let src: OscillatorNode | AudioBufferSourceNode;
+    let bend: AudioParam;
+    if (type === 'noise') {
+      src = ctx.createBufferSource();
+      src.buffer = this.noise;
+      src.loop = true;
+      bend = f.frequency;
+    } else {
+      src = ctx.createOscillator();
+      src.type = type;
+      bend = src.frequency;
+    }
+    const shape = (param: AudioParam, points: [number, number][]): void => {
+      param.setValueAtTime(points[0][1], now + points[0][0]);
+      for (const [t, v] of points) param.linearRampToValueAtTime(v, now + t);
+    };
+    shape(bend, pitch);
+    shape(g.gain, level);
+    src.connect(f).connect(g);
+    this.connectOut(g);
+    const voice = {
+      siren,
+      stop: (): void => {
+        g.gain.cancelScheduledValues(ctx.currentTime);
+        g.gain.setTargetAtTime(0, ctx.currentTime, 0.12);
+        src.stop(ctx.currentTime + 0.6);
+      },
+    };
+    src.onended = () => {
+      this.storyVoices.delete(voice);
+      src.disconnect();
+      f.disconnect();
+      g.disconnect();
+    };
+    this.storyVoices.add(voice);
+    src.start(now);
+    src.stop(end + 0.05);
+  }
+
+  /** Air-raid siren: slow rise and fall for as long as the plane needs. */
+  siren(): void {
+    const wail: [number, number][] = [];
+    for (let i = 0; i <= 5; i++) wail.push([i * 3.4, 250], [i * 3.4 + 1.7, 560]);
+    for (const detune of [1, 1.012]) {
+      this.storyVoice('sawtooth', wail.map(([t, v]): [number, number] => [t, v * detune]), [[0, 0], [1.4, 0.06], [18, 0.06], [20, 0]], 1100, true);
+    }
+  }
+
+  stopSiren(): void {
+    for (const v of this.storyVoices) if (v.siren) v.stop();
+  }
+
+  /** Four engines coming in from the sea, loudest four seconds from now. */
+  planePass(rate: number): void {
+    const t = (s: number): number => s / rate;
+    for (const base of [58, 61.5]) {
+      this.storyVoice('sawtooth', [[0, base * 1.16], [t(3.4), base * 1.14], [t(4.6), base * 0.88], [t(10), base * 0.84]], [[0, 0], [t(2.5), 0.05], [t(4), 0.2], [t(5.5), 0.08], [t(10), 0]], 420);
+    }
+    this.storyVoice('noise', [[0, 260], [t(4), 900], [t(5.4), 380], [t(10), 200]], [[0, 0], [t(2.8), 0.05], [t(4), 0.3], [t(5.4), 0.08], [t(10), 0]]);
+  }
+
+  /** The chute snaps open, then a thin falling note until the flash. */
+  bombDrop(seconds: number): void {
+    this.noiseVoice(0.35, 700, 0.6, 0.2, 'lowpass', 0.8, 0, 0.7);
+    this.storyVoice('sine', [[0, 1250], [seconds, 420]], [[0, 0], [1.5, 0.018], [seconds - 0.2, 0.045], [seconds, 0]]);
+  }
+
+  /** The piano in the ballroom plays by itself for the last five seconds. */
+  lastPiano(rate: number): void {
+    TUNE.forEach((n, i) => {
+      const hz = 440 * Math.pow(2, (n - 69) / 12);
+      const at = (i * 0.38) / rate;
+      this.tone(hz, hz * 0.998, 1.5, 0.12, 'triangle', at);
+      this.tone(hz * 2, hz * 1.996, 0.7, 0.035, 'sine', at);
+    });
+  }
+
+  nuke(): void {
+    this.stopStory();
+    this.tone(90, 22, 2.6, 0.75, 'sine');
+    this.tone(150, 30, 1.2, 0.5, 'triangle');
+    this.noiseVoice(0.4, 2600, 0.5, 0.6, 'lowpass');
+    this.storyVoice('noise', [[0, 2400], [0.5, 700], [1.96, 160]], [[0, 0.75], [0.4, 0.6], [1.94, 0.42], [2, 0]]);
+  }
+
+  /** Everything cuts to one clock tick, then a thin hum. */
+  timeStops(): void {
+    this.stopStory();
+    this.tick(1);
+    this.storyVoice('sine', [[0, 61], [9, 58]], [[0, 0], [0.8, 0.07], [6, 0.05], [9, 0]]);
+    this.storyVoice('sine', [[0, 1244], [7, 1240]], [[0, 0], [1.2, 0.012], [7, 0]]);
+  }
+
+  private tick(gain: number, delay = 0): void {
+    this.tone(2100, 900, 0.05, 0.3 * gain, 'square', delay);
+    this.noiseVoice(0.03, 5200, 1.4, 0.24 * gain, 'bandpass', 1, 0, delay);
+    this.tone(320, 160, 0.12, 0.16 * gain, 'triangle', delay);
+  }
+
+  /** Three seconds of ticks that come faster and louder. */
+  slipWarning(): void {
+    [0, 1, 1.75, 2.25, 2.6, 2.82].forEach((t, i) => this.tick(0.5 + i * 0.1, t));
+    this.storyVoice('sawtooth', [[0, 44], [3, 82]], [[0, 0], [2.9, 0.13], [3, 0]], 320);
+  }
+
+  /** Half a second of the blast at full speed, then a hard stop. */
+  timeSlips(): void {
+    this.tone(110, 34, 0.9, 0.55, 'sine');
+    this.storyVoice('noise', [[0, 500], [0.45, 2200]], [[0, 0.1], [0.42, 0.6], [0.5, 0]]);
+    this.noiseVoice(0.7, 380, 0.5, 0.5, 'lowpass', 0.7, 0, 0.48);
+    this.tick(1, 0.52);
+  }
+
+  /** The rest of the explosion, all at once. */
+  finale(): void {
+    this.stopStory();
+    this.tick(1);
+    this.tone(70, 24, 3.8, 0.6, 'sine', 0.1);
+    this.storyVoice('noise', [[0, 200], [3, 1500], [4.6, 90]], [[0, 0], [0.2, 0.2], [3.1, 0.75], [4.6, 0]]);
+  }
+
+  /** Cut every long story sound. */
+  stopStory(): void {
+    for (const v of this.storyVoices) v.stop();
+  }
+
   /* ------------------------------------------------------------ ambience */
   private startAmbience(): void {
     const ctx = this.ctx;
@@ -694,6 +1022,8 @@ export class SoundEngine {
   }
 
   dispose(): void {
+    this.music?.dispose();
+    this.music = null;
     this.stopTinnitusNodes();
     try {
       this.ambienceSource?.stop();

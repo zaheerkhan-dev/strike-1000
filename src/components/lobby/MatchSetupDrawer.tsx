@@ -7,8 +7,8 @@
 import { useEffect } from 'react';
 import { X } from 'lucide-react';
 import { MAX_COMBATANTS } from '../../game/constants';
-import { MAP_VAULT_THUMB_URL } from '../../game/assets/ui/lobby-art-data';
-import type { BotDifficulty, MatchMode, MatchSettings } from '../../game/types';
+import { MAP_CARDS } from '../../game/map/map-list';
+import type { BotDifficulty, MatchMode, MatchSettings, SillyMode } from '../../game/types';
 import { WEAPONS } from '../../game/weapons/weapon-specs';
 import { Radar } from '../Radar';
 import { Segmented, SettingRow, Stepper } from './SettingsControls';
@@ -18,6 +18,14 @@ const MODE_CARDS: readonly { id: MatchMode; title: string; desc: string }[] = [
   { id: 'ELIMINATION', title: 'Elimination', desc: 'One life per round. First squad to reach target round wins takes the match.' },
   { id: 'FFA', title: 'Free-For-All', desc: 'No teams, continuous action. First operator to target score wins.' },
 ];
+
+const SILLY_HINT: Record<SillyMode, string> = {
+  off: 'The match as it was meant to be',
+  stopwatch: 'Everyone has a Stopwatch and nothing else',
+  moon: 'After the bomb, gravity goes soft',
+  broken: 'Time slips to and fro every 45 seconds',
+  'bomb-first': 'Start inside the blast and run back to the party',
+};
 
 export function MatchSetupDrawer({
   settings,
@@ -75,30 +83,44 @@ export function MatchSetupDrawer({
         </div>
 
         <div className="no-scrollbar flex-1 space-y-3.5 overflow-y-auto px-5 py-3.5">
-          {/* Active Map Showcase */}
+          {/* Map choice */}
           <div>
-            <div className="panel-title mb-1.5">Arena</div>
+            <div className="panel-title mb-1.5">Map</div>
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_104px]">
-              <div className="relative overflow-hidden rounded-[6px] border border-[var(--orunk-accent)] bg-[#0b0e14]">
-                <img
-                  src={MAP_VAULT_THUMB_URL}
-                  alt="Sandstone Vault"
-                  className="h-[92px] w-full object-cover"
-                />
-                <div className="absolute inset-0 bg-gradient-to-t from-[rgba(7,9,13,0.92)] via-[rgba(7,9,13,0.25)] to-transparent" />
-                <div className="absolute bottom-2 left-3 right-3">
-                  <div className="font-heading text-[17px] font-bold uppercase leading-none tracking-[0.06em] text-white">
-                    Sandstone Vault
-                  </div>
-                  <div className="mt-0.5 text-[10.5px] text-[#cbd5e1]">
-                    Close-quarters arena · Breakable masonry cover
-                  </div>
-                </div>
+              <div className="grid grid-cols-1 gap-1.5" role="radiogroup" aria-label="Map">
+                {MAP_CARDS.map((m) => {
+                  const active = settings.map === m.id;
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      data-testid={`map-${m.id}`}
+                      // The big map wants a fuller lobby: the road and beach open at 13.
+                      onClick={() => onChange({ ...settings, map: m.id, botCount: m.id === 'long-second' ? Math.max(settings.botCount, 11) : settings.botCount })}
+                      className={`relative h-[84px] overflow-hidden rounded-[6px] border bg-[#0b0e14] text-left transition-colors ${
+                        active
+                          ? 'border-[var(--orunk-accent)]'
+                          : 'border-[var(--orunk-border)] opacity-70 hover:border-[rgba(255,255,255,0.28)] hover:opacity-100'
+                      }`}
+                    >
+                      <img src={m.thumb} alt="" className="h-full w-full object-cover" />
+                      <div className="absolute inset-0 bg-gradient-to-t from-[rgba(7,9,13,0.92)] via-[rgba(7,9,13,0.25)] to-transparent" />
+                      <div className="absolute bottom-2 left-3 right-3">
+                        <div className="font-heading text-[17px] font-bold uppercase leading-none tracking-[0.06em] text-white">
+                          {m.name}
+                        </div>
+                        <div className="mt-0.5 text-[10.5px] text-[#cbd5e1]">{m.blurb}</div>
+                      </div>
+                    </button>
+                  );
+                })}
               </div>
 
               <div className="flex flex-col items-center justify-center rounded-[6px] border border-[var(--orunk-border)] bg-[rgba(9,12,17,0.85)] p-1">
                 <div className="h-[84px] w-[84px]">
-                  <Radar blips={[]} />
+                  <Radar blips={[]} map={settings.map} />
                 </div>
               </div>
             </div>
@@ -115,7 +137,7 @@ export function MatchSetupDrawer({
                     key={m.id}
                     type="button"
                     data-active={active}
-                    onClick={() => set('mode', m.id)}
+                    onClick={() => onChange({ ...settings, mode: m.id, silly: m.id === 'ELIMINATION' ? 'off' : settings.silly })}
                     className="skin-card flex-row items-center justify-between px-3 py-2"
                   >
                     <div>
@@ -137,6 +159,35 @@ export function MatchSetupDrawer({
             </div>
           </div>
 
+          {settings.map === 'long-second' && (
+            <div className="rounded-[6px] border border-[var(--orunk-border)] bg-[rgba(0,0,0,0.22)] px-3.5 py-2.5">
+              <div className="panel-title mb-1.5">Time of Day</div>
+              <div className="mb-2.5">
+                <Segmented<'evening' | 'night'>
+                  value={settings.night ? 'night' : 'evening'}
+                  onChange={(v) => set('night', v === 'night')}
+                  options={[
+                    { label: 'EVENING', value: 'evening' },
+                    { label: 'NIGHT', value: 'night' },
+                  ]}
+                />
+              </div>
+              <div className="panel-title mb-1.5">Silly Mode</div>
+              <Segmented<SillyMode>
+                value={settings.silly}
+                onChange={(v) => onChange({ ...settings, silly: v, mode: v !== 'off' && settings.mode === 'ELIMINATION' ? 'TDM' : settings.mode })}
+                options={[
+                  { label: 'OFF', value: 'off' },
+                  { label: 'STOPWATCH', value: 'stopwatch' },
+                  { label: 'MOON', value: 'moon' },
+                  { label: 'BROKEN', value: 'broken' },
+                  { label: 'BOMB 1ST', value: 'bomb-first' },
+                ]}
+              />
+              <div className="mt-1.5 text-[11px] text-[var(--orunk-muted)]">{SILLY_HINT[settings.silly]}</div>
+            </div>
+          )}
+
           {/* Match Rules */}
           <div className="divide-y divide-[rgba(255,255,255,0.06)] rounded-[6px] border border-[var(--orunk-border)] bg-[rgba(0,0,0,0.22)] px-3.5">
             <SettingRow label="Bot Difficulty" hint="AI reaction speed & aim precision">
@@ -152,7 +203,7 @@ export function MatchSetupDrawer({
               />
             </SettingRow>
 
-            <SettingRow label="AI Bots" hint={teamSummary}>
+            <SettingRow label="AI Bots" hint={settings.map === 'long-second' ? `${teamSummary} · ${totalPlayers > 12 ? 'full map' : 'road and beach shut'}` : teamSummary}>
               <Stepper
                 value={settings.botCount}
                 min={1}

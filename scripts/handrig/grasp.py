@@ -214,6 +214,9 @@ def solve(hand, field, spec, starts=None):
             t = np.linalg.norm(x[3:6])
             axis = (S.rot(x[3:6] / t, t) if t > 1e-9 else np.eye(3)) @ f
             r.append([7 * min(axis[1] - spec['rise'], 0)])
+        if 'wrist_z' in spec:                            # keeps the wrist behind mid-body without pulling palm heel off the surface
+            wz = (hand.place(x, R0) @ np.append(hand.wrist, 1.))[2]
+            r.append([120 * min(wz - spec['wrist_z'], 0)])
         # neighbouring fingers bend together
         fl = x[6:].reshape(5, 5)[1:, [0, 3, 4]]
         lone = spec.get('lone', ('Index',))

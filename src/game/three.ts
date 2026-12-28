@@ -7,4 +7,4 @@
  * public API stays identical to the npm package used by production builds.
  */
 // eslint-disable-next-line
-export * from 'https://esm.sh/three@0.171.0';
+export * from 'https://esm.sh/three@0.188.0';

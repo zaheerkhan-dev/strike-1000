@@ -16,8 +16,9 @@ import * as THREE from '../three';
 import type { SkinId, WeaponId } from '../types';
 import { VM_SCALE, WEAPON_3D_CONFIGS } from '../weapons/weapon-3d-config';
 import { SKINS } from './skins';
+import { addWeaponDetails } from './weapon-detail-geo';
 
-const GLTF_LOADER_URL = 'https://esm.sh/three@0.171.0/examples/jsm/loaders/GLTFLoader.js';
+const GLTF_LOADER_URL = 'https://esm.sh/three@0.188.0/examples/jsm/loaders/GLTFLoader.js';
 
 type Vec3Tuple = readonly [number, number, number];
 
@@ -284,7 +285,7 @@ function getRedDotTexture(): THREE.CanvasTexture {
   return redDotTex;
 }
 
-async function parseGeometryGlb(url: string): Promise<ParsedGlbParts> {
+async function parseGeometryGlb(id: WeaponId, url: string): Promise<ParsedGlbParts> {
   const [loader, buf] = await Promise.all([getLoader(), fetchBinaryBuffer(url)]);
   const gltf = await new Promise<{ scene: THREE.Group }>((resolve, reject) => {
     loader.parse(buf, '', resolve, reject);
@@ -313,7 +314,7 @@ async function parseGeometryGlb(url: string): Promise<ParsedGlbParts> {
   });
 
   if (!bodyGeo) throw new Error('Weapon GLB missing Body mesh');
-  return { bodyGeo, magGeo, magPivot, opticGeo };
+  return { ...addWeaponDetails(id, bodyGeo, magGeo, magPivot), magPivot, opticGeo };
 }
 
 function getParsedLod0(id: WeaponId): Promise<ParsedGlbParts> {
@@ -321,7 +322,7 @@ function getParsedLod0(id: WeaponId): Promise<ParsedGlbParts> {
   if (!p) {
     const def = WEAPON_REGISTRY[id];
     const gen = weaponAssetGen;
-    p = parseGeometryGlb(def.lod0GlbUrl)
+    p = parseGeometryGlb(id, def.lod0GlbUrl)
       .then((parts) => {
         if (gen !== weaponAssetGen) {
           parts.bodyGeo.dispose();
@@ -345,7 +346,7 @@ function getParsedLod2(id: WeaponId): Promise<ParsedGlbParts> {
   if (!p) {
     const def = WEAPON_REGISTRY[id];
     const gen = weaponAssetGen;
-    p = parseGeometryGlb(def.lod2GlbUrl)
+    p = parseGeometryGlb(id, def.lod2GlbUrl)
       .then((parts) => {
         if (gen !== weaponAssetGen) {
           parts.bodyGeo.dispose();

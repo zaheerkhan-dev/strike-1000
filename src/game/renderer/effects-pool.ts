@@ -26,6 +26,7 @@ interface Spark {
   vy: number;
   vz: number;
   life: number;
+  floor: number;
   max: number;
 }
 
@@ -45,6 +46,7 @@ interface Shell {
   ry: number;
   rz: number;
   life: number;
+  floor: number;
 }
 
 /* pre-allocated scratch — no per-shot / per-frame allocation */
@@ -119,7 +121,7 @@ export class EffectsPool {
     this.sparkCol = new Float32Array(MAX_SPARKS * 3);
     for (let i = 0; i < MAX_SPARKS; i++) {
       this.sparkPos[i * 3 + 1] = -999;
-      this.sparks.push({ x: 0, y: -999, z: 0, vx: 0, vy: 0, vz: 0, life: 0, max: 1 });
+      this.sparks.push({ x: 0, y: -999, z: 0, vx: 0, vy: 0, vz: 0, life: 0, floor: 0, max: 1 });
     }
     this.sparkGeo = new THREE.BufferGeometry();
     this.sparkGeo.setAttribute('position', new THREE.BufferAttribute(this.sparkPos, 3));
@@ -183,6 +185,7 @@ export class EffectsPool {
         ax: 0, ay: 0, az: 0,
         rx: 0, ry: 0, rz: 0,
         life: 0,
+        floor: 0,
       });
       this.shellMesh.setMatrixAt(i, zero);
     }
@@ -192,6 +195,9 @@ export class EffectsPool {
   }
 
   /* --------------------------------------------------------- emitters */
+
+  /** Floor height below a point. Maps with more than one floor replace this. */
+  floorUnder: (x: number, y: number, z: number) => number = () => 0;
 
   spawnTracer(ox: number, oy: number, oz: number, tx: number, ty: number, tz: number, color: number): void {
     const i = this.tracerCursor;
@@ -249,6 +255,7 @@ export class EffectsPool {
     s.ry = Math.random() * 6.283;
     s.rz = Math.random() * 6.283;
     s.life = SHELL_LIFE;
+    s.floor = this.floorUnder(x, y, z);
     this.shellMesh.visible = true;
   }
 
@@ -266,6 +273,7 @@ export class EffectsPool {
       kind === 'headshot' ? 12 : kind === 'flesh' ? 8 : kind === 'brick' ? 9 : kind === 'metal' ? 10 : 7;
     const count = Math.min(28, Math.round(baseCount * Math.max(0.6, scale)));
     const velScale = 1 + Math.max(0, scale - 1) * 0.55;
+    const floor = this.floorUnder(x + nx * 0.02, y, z + nz * 0.02);
     for (let k = 0; k < count; k++) {
       const idx = this.sparkCursor;
       this.sparkCursor = (this.sparkCursor + 1) % MAX_SPARKS;
@@ -281,6 +289,7 @@ export class EffectsPool {
         (kind === 'flesh' ? 0.24 + Math.random() * 0.28 : 0.28 + Math.random() * 0.42) *
         (1 + Math.max(0, scale - 1) * 0.22);
       s.life = s.max;
+      s.floor = floor;
       const i3 = idx * 3;
       if (kind === 'flesh') {
         this.sparkCol[i3] = 0.72 + Math.random() * 0.2;
@@ -407,8 +416,8 @@ export class EffectsPool {
         s.x += s.vx * safeDt;
         s.y += s.vy * safeDt;
         s.z += s.vz * safeDt;
-        if (s.y < 0.02) {
-          s.y = 0.02;
+        if (s.y < s.floor + 0.02) {
+          s.y = s.floor + 0.02;
           s.vy *= -0.32;
           s.vx *= sparkGroundDrag;
           s.vz *= sparkGroundDrag;
@@ -455,8 +464,8 @@ export class EffectsPool {
         s.rx += s.ax * safeDt;
         s.ry += s.ay * safeDt;
         s.rz += s.az * safeDt;
-        if (s.y < 0.018) {
-          s.y = 0.018;
+        if (s.y < s.floor + 0.018) {
+          s.y = s.floor + 0.018;
           s.vy *= -0.33;
           s.vx *= shellLinDrag;
           s.vz *= shellLinDrag;

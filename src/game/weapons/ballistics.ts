@@ -105,6 +105,7 @@ export function raycastSolids(
   let surface: SurfaceKind = 'none';
 
   for (let i = 0; i < solids.length; i++) {
+    if (solids[i].unseen) continue;
     const t = rayAABB(ox, oy, oz, dx, dy, dz, solids[i]);
     if (t >= 0 && t < best) {
       best = t;

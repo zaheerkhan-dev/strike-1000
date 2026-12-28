@@ -63,7 +63,11 @@ function sanitizeLoadout(raw: Partial<CharacterLoadout> | undefined): CharacterL
 }
 
 function sanitizeSettings(s: MatchSettings): MatchSettings {
-  const mode = s.mode === 'ELIMINATION' || s.mode === 'FFA' || s.mode === 'TDM' ? s.mode : 'TDM';
+  const map = s.map === 'long-second' ? s.map : 'vault';
+  const silly = map === 'long-second' && ['stopwatch', 'moon', 'broken', 'bomb-first'].includes(s.silly) ? s.silly : 'off';
+  let mode = s.mode === 'ELIMINATION' || s.mode === 'FFA' || s.mode === 'TDM' ? s.mode : 'TDM';
+  // A silly mode is one long fight, never rounds.
+  if (silly !== 'off' && mode === 'ELIMINATION') mode = 'TDM';
   const botCount = Math.max(1, Math.min(MAX_BOTS, Math.round(Number(s.botCount) || DEFAULT_SETTINGS.botCount)));
   const scoreLimit = Math.max(5, Math.min(100, Math.round(Number(s.scoreLimit) || DEFAULT_SETTINGS.scoreLimit)));
   const roundLimit = Math.max(3, Math.min(30, Math.round(Number(s.roundLimit) || DEFAULT_SETTINGS.roundLimit)));
@@ -72,12 +76,16 @@ function sanitizeSettings(s: MatchSettings): MatchSettings {
   const startWeapon = sw === 1 || sw === 2 || sw === 3 || sw === 4 || sw === 5 ? sw : DEFAULT_SETTINGS.startWeapon;
   return {
     ...s,
+    map,
+    silly,
+    night: map === 'long-second' && s.night === true,
     mode,
     botCount,
     scoreLimit,
     roundLimit,
     baseFov,
     startWeapon,
+    music: Number.isFinite(Number(s.music)) ? Math.max(0, Math.min(1, Number(s.music))) : DEFAULT_SETTINGS.music,
     dynamicRes: true,
     fireDragAim: true,
     sprintAid: false,
@@ -87,7 +95,8 @@ function sanitizeSettings(s: MatchSettings): MatchSettings {
 
 function loadSettings(): MatchSettings {
   // `?touch=1` has to behave exactly like a real handset, mobile defaults included.
-  const base = mobileDefaults(readTouchOverride() === true);
+  const calm = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+  const base = { ...mobileDefaults(readTouchOverride() === true), reducedFx: calm };
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return base;
@@ -239,6 +248,8 @@ function GameScreen({
   const [paused, setPaused] = useState(false);
   const [engaged, setEngaged] = useState(false);
   const [result, setResult] = useState<string | null>(null);
+  /** The closing shot is playing, before the result screen. */
+  const [finale, setFinale] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [portrait, setPortrait] = useState(() => isPortrait());
   const [portraitDismissed, setPortraitDismissed] = useState(false);
@@ -255,6 +266,7 @@ function GameScreen({
         settings: settingsRef.current,
         onPause: () => setPaused(true),
         onMatchOver: (winner) => setResult(winner),
+        onFinale: () => setFinale(true),
       });
       engineRef.current = eng;
       lastAppliedRef.current = settingsRef.current;
@@ -351,6 +363,7 @@ function GameScreen({
     gyro.recenter();
     eng.restart();
     setResult(null);
+    setFinale(false);
     setPaused(false);
     setEngaged(true);
   };
@@ -404,7 +417,7 @@ function GameScreen({
           only add clutter behind it. */}
       {engine && !result && <Hud engine={engine} compact={touch} />}
 
-      {engine && touch && engaged && !paused && !result && (
+      {engine && touch && engaged && !paused && !result && !finale && (
         <TouchControls
           engine={engine}
           onPause={() => engine.pause()}
@@ -519,7 +532,7 @@ function GameScreen({
             ROTATE TO LANDSCAPE
           </div>
           <p className="max-w-xs text-[12px] leading-relaxed text-[var(--orunk-muted)]">
-            Sandstone Vault is a wide-format arena — the thumb controls need the horizontal room to
+            This is a wide-format arena — the thumb controls need the horizontal room to
             stay out of your sightline.
           </p>
           <div className="mt-1 flex gap-2">

@@ -8,19 +8,23 @@
  * pillar never pick a node on the opposite side of the wall.
  */
 import { BOT_EYE, BOT_EYE_CROUCH, BOT_RADIUS } from '../constants';
-import { SOLIDS, WAYPOINTS } from '../map/map-1000';
+import { onMapChange, SOLIDS, WAYPOINTS } from '../map/active-map';
 import { segmentBlocked, segmentHitsBox } from '../map/map-geometry';
+import { walkLine } from '../map/walk';
 import type { Waypoint } from '../types';
 
-const N = WAYPOINTS.length;
+/** Everything below is sized to the active map's graph by `rebuild()`. */
+let N = 0;
+/** True on maps whose nodes carry a height (more than one floor). */
+let floors = false;
 
-const gScore = new Float32Array(N);
-const fScore = new Float32Array(N);
-const cameFrom = new Int16Array(N);
-const open = new Uint8Array(N);
-const closed = new Uint8Array(N);
-const heap = new Int32Array(N * 4);
-const heapPos = new Int16Array(N);
+let gScore = new Float32Array(0);
+let fScore = new Float32Array(0);
+let cameFrom = new Int16Array(0);
+let open = new Uint8Array(0);
+let closed = new Uint8Array(0);
+let heap = new Int32Array(0);
+let heapPos = new Int16Array(0);
 let heapSize = 0;
 
 function siftUp(i: number): void {
@@ -69,7 +73,9 @@ function heapPop(): number {
   return top;
 }
 
-const dist = (a: Waypoint, b: Waypoint): number => Math.hypot(a.x - b.x, a.z - b.z);
+const heightOf = (w: Waypoint): number => w.y ?? 0;
+const dist = (a: Waypoint, b: Waypoint): number =>
+  Math.hypot(a.x - b.x, a.z - b.z, heightOf(a) - heightOf(b));
 
 /* ------------------------------------------------------- edge validation */
 
@@ -93,12 +99,20 @@ export function edgeBlocked(
   bx: number,
   bz: number,
   clearance = EDGE_CLEARANCE,
+  ay = 0,
 ): boolean {
+  if (floors) return Number.isNaN(walkLine(SOLIDS, ax, ay, az, bx, bz, clearance));
   return segmentBlocked(SOLIDS, ax, az, bx, bz, clearance, EDGE_ENDPOINT_TRIM);
 }
 
+/** True when a straight walk ends on the wanted floor, not above or below it. */
+function walksTo(ax: number, ay: number, az: number, bx: number, by: number, bz: number, r: number): boolean {
+  return Math.abs(walkLine(SOLIDS, ax, ay, az, bx, bz, r) - by) < 0.5;
+}
+
 /** True when a straight walk between two points is unobstructed. */
-export function lineWalkable(ax: number, az: number, bx: number, bz: number): boolean {
+export function lineWalkable(ax: number, az: number, bx: number, bz: number, ay = 0, by = 0): boolean {
+  if (floors) return walksTo(ax, ay, az, bx, by, bz, BOT_RADIUS * 0.9);
   return !edgeBlocked(ax, az, bx, bz, BOT_RADIUS * 0.6);
 }
 
@@ -107,10 +121,11 @@ export function lineWalkable(ax: number, az: number, bx: number, bz: number): bo
  * between (ax, az) and (bx, bz) at crouch eye height. Full-height solids are
  * blockers, not cover: a bot that hugs one is simply exposed from the side.
  */
-export function isShieldedAtCrouch(ax: number, az: number, bx: number, bz: number): boolean {
+export function isShieldedAtCrouch(ax: number, az: number, bx: number, bz: number, y = 0): boolean {
   for (let i = 0; i < SOLIDS.length; i++) {
     const s = SOLIDS[i];
-    if (s.maxY < BOT_EYE_CROUCH || s.maxY >= BOT_EYE) continue;
+    const h = s.maxY - y;
+    if (h < BOT_EYE_CROUCH || h >= BOT_EYE || s.minY > y + 0.5) continue;
     if (segmentHitsBox(ax, az, bx, bz, s.minX, s.maxX, s.minZ, s.maxZ)) {
       return true;
     }
@@ -118,11 +133,41 @@ export function isShieldedAtCrouch(ax: number, az: number, bx: number, bz: numbe
   return false;
 }
 
+/** How many of the closest nodes get a walk test before settling for the closest. */
+const NEAR_TRIES = 6;
+const nearIds = new Int32Array(NEAR_TRIES);
+const nearD = new Float32Array(NEAR_TRIES);
+
+/** `nearestNode` for maps with floors: a node overhead is not close. */
+function nearestNodeOnFloors(x: number, y: number, z: number): number {
+  nearD.fill(Infinity);
+  for (let i = 0; i < N; i++) {
+    const wp = WAYPOINTS[i];
+    const dy = (heightOf(wp) - y) * 3;
+    const d = (wp.x - x) ** 2 + (wp.z - z) ** 2 + dy * dy;
+    if (d >= nearD[NEAR_TRIES - 1]) continue;
+    let k = NEAR_TRIES - 1;
+    while (k > 0 && nearD[k - 1] > d) {
+      nearD[k] = nearD[k - 1];
+      nearIds[k] = nearIds[k - 1];
+      k--;
+    }
+    nearD[k] = d;
+    nearIds[k] = i;
+  }
+  for (let k = 0; k < NEAR_TRIES && nearD[k] < Infinity; k++) {
+    const wp = WAYPOINTS[nearIds[k]];
+    if (walksTo(x, y, z, wp.x, heightOf(wp), wp.z, BOT_RADIUS * 0.9)) return nearIds[k];
+  }
+  return nearIds[0];
+}
+
 /**
  * Closest waypoint to (x, z), preferring nodes that have an unobstructed
  * straight-line approach so bots next to cover never pick a node across a wall.
  */
-export function nearestNode(x: number, z: number): number {
+export function nearestNode(x: number, z: number, y = 0): number {
+  if (floors) return nearestNodeOnFloors(x, y, z);
   let bestClear = -1;
   let bestClearD = Infinity;
   let bestAny = 0;
@@ -153,16 +198,17 @@ export function bestCoverNode(
   threatX: number,
   threatZ: number,
   hasThreat: boolean,
+  y = 0,
 ): number {
   let best = -1;
   let bestScore = Infinity;
   for (let i = 0; i < N; i++) {
     const wp = WAYPOINTS[i];
     if (!wp.cover) continue;
-    const dSelf = Math.hypot(wp.x - x, wp.z - z);
+    const dSelf = Math.hypot(wp.x - x, wp.z - z, (heightOf(wp) - y) * 3);
     let score = dSelf + Math.random() * 1.4;
     if (hasThreat) {
-      const shielded = isShieldedAtCrouch(wp.x, wp.z, threatX, threatZ);
+      const shielded = isShieldedAtCrouch(wp.x, wp.z, threatX, threatZ, heightOf(wp));
       const dThreat = Math.hypot(wp.x - threatX, wp.z - threatZ);
       if (shielded) score -= 9.5;
       if (dThreat < 4.2) score += 6.0;
@@ -172,8 +218,22 @@ export function bestCoverNode(
       best = i;
     }
   }
-  return best >= 0 ? best : nearestNode(x, z);
+  return best >= 0 ? best : nearestNode(x, z, y);
 }
+
+/** Extra metres a route pays to enter a node to be avoided from a safe one. */
+const AVOID_COST = 60;
+let avoided: Uint8Array | null = null;
+
+/** Mark the nodes routes should keep out of, or null to clear. Lasts until the map changes. */
+export function setAvoided(test: ((w: Waypoint) => boolean) | null): void {
+  avoided = test ? Uint8Array.from(WAYPOINTS, (w) => (test(w) ? 1 : 0)) : null;
+}
+
+export const isAvoided = (node: number): boolean => avoided !== null && avoided[node] === 1;
+
+/** Goal for `findPath` that means "the closest node that is not avoided". */
+export const NEAREST_SAFE = -1;
 
 /** A* — fills `out` with the node chain (start … goal). Returns false if unreachable. */
 export function findPath(start: number, goal: number, out: number[]): boolean {
@@ -191,15 +251,17 @@ export function findPath(start: number, goal: number, out: number[]): boolean {
   heapSize = 0;
 
   gScore[start] = 0;
-  fScore[start] = dist(WAYPOINTS[start], WAYPOINTS[goal]);
+  const target = goal === NEAREST_SAFE ? null : WAYPOINTS[goal];
+  fScore[start] = target ? dist(WAYPOINTS[start], target) : 0;
   heapPush(start);
   open[start] = 1;
 
   let guard = 0;
-  while (heapSize > 0 && guard++ < 512) {
+  const guardMax = Math.max(512, N);
+  while (heapSize > 0 && guard++ < guardMax) {
     const current = heapPop();
-    if (current === goal) {
-      let node = goal;
+    if (current === goal || (!target && !isAvoided(current))) {
+      let node = current;
       while (node !== -1) {
         out.push(node);
         node = cameFrom[node];
@@ -213,11 +275,12 @@ export function findPath(start: number, goal: number, out: number[]): boolean {
     for (let e = 0; e < wps.length; e++) {
       const nb = wps[e];
       if (closed[nb]) continue;
-      const tentative = gScore[current] + dist(WAYPOINTS[current], WAYPOINTS[nb]);
+      const entering = target && isAvoided(nb) && !isAvoided(current) ? AVOID_COST : 0;
+      const tentative = gScore[current] + dist(WAYPOINTS[current], WAYPOINTS[nb]) + entering;
       if (tentative >= gScore[nb]) continue;
       cameFrom[nb] = current;
       gScore[nb] = tentative;
-      fScore[nb] = tentative + dist(WAYPOINTS[nb], WAYPOINTS[goal]);
+      fScore[nb] = tentative + (target ? dist(WAYPOINTS[nb], target) : 0);
       if (!open[nb]) {
         open[nb] = 1;
         heapPush(nb);
@@ -230,7 +293,7 @@ export function findPath(start: number, goal: number, out: number[]): boolean {
 }
 
 /* Scratch for the filtered pick — zero allocation after warm-up. */
-const pickScratch = new Int32Array(N);
+let pickScratch = new Int32Array(0);
 
 /**
  * Uniformly random node. With a filter this collects the matching set first
@@ -248,8 +311,8 @@ export function randomNode(filter?: (w: Waypoint) => boolean): number {
 }
 
 /* scratch for the connectivity guard */
-const seen = new Uint8Array(N);
-const bfsQueue = new Int32Array(N);
+let seen = new Uint8Array(0);
+let bfsQueue = new Int32Array(0);
 
 /** Number of nodes reachable from `from` over the current adjacency. */
 function componentSize(from: number): number {
@@ -298,6 +361,24 @@ function pruneBlockedEdges(): void {
   }
 }
 
-pruneBlockedEdges();
+function rebuild(): void {
+  N = WAYPOINTS.length;
+  avoided = null;
+  floors = WAYPOINTS.some((w) => w.y !== undefined);
+  gScore = new Float32Array(N);
+  fScore = new Float32Array(N);
+  cameFrom = new Int16Array(N);
+  open = new Uint8Array(N);
+  closed = new Uint8Array(N);
+  heap = new Int32Array(N * 4);
+  heapPos = new Int16Array(N);
+  heapSize = 0;
+  pickScratch = new Int32Array(N);
+  seen = new Uint8Array(N);
+  bfsQueue = new Int32Array(N);
+  // Generated graphs only contain links that were already walked.
+  if (!floors) pruneBlockedEdges();
+}
 
-export const NODE_COUNT = N;
+rebuild();
+onMapChange(rebuild);

@@ -10,7 +10,11 @@ export const MAX_STEPS = 5;
 export const HUD_HZ = 15;
 
 /* ------------------------------------------------------------ geometry */
-export const CEILING_Y = 3.68;
+/** Height of the active map's roof slab. Live binding: maps change it on load. */
+export let CEILING_Y = 3.68;
+export function setCeilingY(y: number): void {
+  CEILING_Y = y;
+}
 export const BRICK_HEIGHT = 1.35;
 /** Wall-sconce mount height — 64 % of the ceiling, the same ratio as BP-01. */
 export const TORCH_Y = 2.36;

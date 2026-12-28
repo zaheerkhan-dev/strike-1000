@@ -1,0 +1,200 @@
+/**
+ * HUD of the mansion map: the marker that says where the action is, dares and
+ * event lines, breath, the use key, the Stopwatch, and the death screen.
+ */
+import { useEffect, useRef, type CSSProperties } from 'react';
+import type { GameEngine } from '../game/engine/game-engine';
+import type { HudSnapshot, WeaponId } from '../game/types';
+import { WEAPONS } from '../game/weapons/weapon-specs';
+
+const GUNS = [1, 2, 3, 4, 5] as const satisfies readonly WeaponId[];
+const SHADOW: CSSProperties = { textShadow: '0 1px 5px rgba(0,0,0,0.9)' };
+
+/** One mark in the world, moved every frame without re-rendering React. */
+export function Marker({ engine }: { engine: GameEngine }) {
+  const root = useRef<HTMLDivElement | null>(null);
+  const label = useRef<HTMLSpanElement | null>(null);
+  const metres = useRef<HTMLSpanElement | null>(null);
+  const arrow = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    let raf = 0;
+    const tick = (): void => {
+      raf = requestAnimationFrame(tick);
+      const el = root.current;
+      if (!el) return;
+      const m = engine.getMarker();
+      el.style.opacity = m ? '1' : '0';
+      if (!m) return;
+      el.style.left = `${m.x * 100}%`;
+      el.style.top = `${m.y * 100}%`;
+      if (label.current && label.current.textContent !== m.label) label.current.textContent = m.label;
+      const far = `${m.metres} m`;
+      if (metres.current && metres.current.textContent !== far) metres.current.textContent = far;
+      if (arrow.current) arrow.current.style.transform = `rotate(${m.edge === null ? 135 : (m.edge * 180) / Math.PI + 45}deg)`;
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [engine]);
+
+  return (
+    <div
+      ref={root}
+      data-testid="marker"
+      className="absolute flex -translate-x-1/2 -translate-y-1/2 flex-col items-center gap-1 transition-opacity duration-200"
+      style={{ opacity: 0 }}
+    >
+      <div className="flex items-baseline gap-1.5 whitespace-nowrap" style={SHADOW}>
+        <span ref={label} className="font-heading text-[13px] font-bold text-white" />
+        <span ref={metres} className="font-mono-t text-[11px] text-[#d9dee6]" />
+      </div>
+      {/* A corner turned to point: down at the spot, or off the edge of the screen. */}
+      <div
+        ref={arrow}
+        className="h-[11px] w-[11px] border-r-[3px] border-t-[3px] border-[#ffd166]"
+        style={{ filter: 'drop-shadow(0 1px 2px rgba(0,0,0,0.9))' }}
+      />
+    </div>
+  );
+}
+
+function Key({ children }: { children: string }) {
+  return <span className="rounded-[3px] bg-[rgba(255,255,255,0.16)] px-1.5 py-[1px] font-mono-t text-[11px] font-semibold text-white">{children}</span>;
+}
+
+const USES = { door: 'Open', close: 'Close', zip: 'Zip line' } as const;
+
+export function MansionHud({ snap, engine, compact }: { snap: HudSnapshot; engine: GameEngine; compact: boolean }) {
+  const m = snap.mansion;
+  if (!m) return null;
+  const use = m.prompt;
+  const tap = (fn: () => void) => ({ onPointerDown: (e: React.PointerEvent) => { e.stopPropagation(); fn(); } });
+  const touchButton = 'pointer-events-auto min-h-[44px] rounded-[6px] border border-[rgba(255,255,255,0.28)] bg-[rgba(9,12,17,0.72)] px-4 font-heading text-[13px] font-bold text-white';
+  return (
+    <>
+      {m.underwater && snap.alive && (
+        <div
+          className="absolute inset-0"
+          style={{ background: 'radial-gradient(circle at 50% 42%, rgba(28,132,146,0.34), rgba(5,42,58,0.82) 100%)' }}
+        />
+      )}
+      <Marker engine={engine} />
+
+      {/* breath: only when it matters */}
+      {m.breath < 1 && snap.alive && (
+        <div className="absolute bottom-[84px] left-1/2 w-[184px] -translate-x-1/2 text-center" role="status">
+          <span className="text-[12px] font-semibold text-white" style={SHADOW}>{m.breath > 0 ? 'Breath' : 'Out of air. Swim up!'}</span>
+          <div className="hud-bar-track mt-1 h-[7px]">
+            <div className="hud-bar-fill" style={{ width: `${m.breath * 100}%`, backgroundColor: m.breath < 0.3 ? '#f05a4a' : '#7fe3ee' }} />
+          </div>
+        </div>
+      )}
+
+      {/* events and rewards: one line at a time */}
+      {m.line && (
+        <div role="status" className={`absolute left-1/2 -translate-x-1/2 text-center ${compact ? 'top-[64px]' : 'top-[84px]'}`} style={SHADOW}>
+          <div className={`font-heading whitespace-nowrap font-bold leading-tight ${compact ? 'text-[15px]' : 'text-[20px]'}`} style={{ color: m.line.reward ? '#ffd166' : '#ffffff' }}>
+            {m.line.title}
+          </div>
+          <div className="whitespace-nowrap text-[13px] text-[#e2e6ec]">{m.line.detail}</div>
+        </div>
+      )}
+
+      {/* the current dare, under the radar */}
+      {m.dare && snap.alive && (
+        <div className={`absolute ${compact ? 'left-[118px] top-[58px] max-w-[170px]' : 'left-4 top-[204px] max-w-[230px]'}`} style={SHADOW}>
+          <div className="flex items-baseline gap-2">
+            <span className="font-heading text-[13px] font-bold text-[#ffd166]">{m.dare.title}</span>
+            <span className="font-mono-t text-[11px] text-[#d9dee6]">{m.dare.seconds}</span>
+          </div>
+          <div className="text-[12px] leading-snug text-[#eef1f5]">{m.dare.detail}</div>
+        </div>
+      )}
+
+      {m.camping && snap.alive && (
+        <div role="status" className="absolute left-1/2 top-[calc(50%+92px)] -translate-x-1/2 whitespace-nowrap text-[13px] font-semibold" style={{ ...SHADOW, color: m.camping === 'seen' ? '#ff8a76' : '#ffd166' }}>
+          {m.camping === 'seen' ? 'Enemies know where you are. Move!' : 'Move soon, or enemies will see you'}
+        </div>
+      )}
+
+      {/* what the use key does here, and the Stopwatch when it is on your belt */}
+      {snap.alive && (use || (m.stopwatch && !m.stopwatch.out)) && (
+        <div className={`absolute left-1/2 flex -translate-x-1/2 items-center gap-3 whitespace-nowrap text-[13px] font-semibold text-white ${compact ? 'bottom-[28%]' : 'bottom-[118px]'}`} style={SHADOW}>
+          {compact ? (
+            <>
+              {use && <button type="button" className={touchButton} {...tap(() => engine.useThing())}>{USES[use]}</button>}
+              {use === 'door' && <button type="button" className={touchButton} {...tap(() => engine.kickOrStopwatch())}>Kick</button>}
+              {m.stopwatch && !m.stopwatch.out && m.stopwatch.bolts > 0 && use !== 'door' && (
+                <button type="button" className={touchButton} {...tap(() => engine.toggleStopwatch())}>Stopwatch {m.stopwatch.bolts}</button>
+              )}
+            </>
+          ) : (
+            <>
+              {use && <span className="flex items-center gap-1.5"><Key>E</Key>{USES[use]}</span>}
+              {use === 'door' && <span className="flex items-center gap-1.5"><Key>F</Key>Kick in</span>}
+              {m.stopwatch && !m.stopwatch.out && m.stopwatch.bolts > 0 && use !== 'door' && (
+                <span className="flex items-center gap-1.5"><Key>F</Key>Stopwatch ({m.stopwatch.bolts})</span>
+              )}
+            </>
+          )}
+        </div>
+      )}
+    </>
+  );
+}
+
+/** Who got you, and the gun to come back with. */
+export function DeathScreen({ snap, engine, compact }: { snap: HudSnapshot; engine: GameEngine; compact: boolean }) {
+  const d = snap.death;
+  if (snap.alive || snap.roundState !== 'LIVE') return null;
+  const waiting = snap.respawnIn < 900;
+  if (!waiting && snap.watching) {
+    return (
+      <div className="absolute inset-x-0 bottom-[14%] z-[14] flex flex-col items-center gap-1 text-center" style={SHADOW}>
+        {d && <span className="text-[13px] text-[#e2e6ec]">{d.killer === 'YOURSELF' ? 'You took yourself out' : `${d.killer} got you with ${d.weapon}`}</span>}
+        <span className="font-heading text-xl font-bold text-white">Watching {snap.watching}</span>
+        <button type="button" onClick={() => engine.watchNext()} className="pointer-events-auto min-h-[40px] px-3 text-[13px] font-semibold text-[#ffd166]">
+          {compact ? 'Next teammate' : 'Click or Space for the next teammate'}
+        </button>
+      </div>
+    );
+  }
+  return (
+    <div className="absolute inset-0 z-[14] flex flex-col items-center justify-center gap-4 bg-[rgba(6,8,12,0.5)]">
+      {d && (
+        <div className="text-center">
+          <div className="font-heading text-2xl font-bold text-white sm:text-3xl">
+            {d.killer === 'YOURSELF' ? 'You took yourself out' : `${d.killer} got you`}
+          </div>
+          <div className="mt-1 text-[14px] text-[#dfe4ea]">
+            {d.health === null ? d.weapon : d.health > 0 ? `${d.weapon}, with ${d.health} health left` : `${d.weapon}. They died too.`}
+          </div>
+        </div>
+      )}
+      {waiting ? (
+        <>
+          <div className="flex gap-1.5" style={{ opacity: d?.ready ? 1 : 0.35, transition: 'opacity 150ms' }}>
+            {GUNS.filter((id) => snap.unlockedWeapons.includes(id)).map((id) => {
+              const on = d?.nextWeapon === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => engine.pickNextWeapon(id)}
+                  className={`pointer-events-auto flex min-h-[48px] flex-col items-center justify-center rounded-[5px] border ${compact ? 'min-w-[56px] px-2' : 'min-w-[84px] px-3'}`}
+                  style={{ borderColor: on ? '#ffd166' : 'rgba(255,255,255,0.2)', background: on ? 'rgba(255,209,102,0.18)' : 'rgba(9,12,17,0.7)' }}
+                >
+                  <span className="font-heading text-[13px] font-bold text-white">{WEAPONS[id].short}</span>
+                  {!compact && <span className="font-mono-t text-[11px] text-[#cbd2db]">{id}</span>}
+                </button>
+              );
+            })}
+          </div>
+          <div className="text-[14px] font-semibold text-[#ffd166]">Back in {Math.max(1, Math.ceil(snap.respawnIn))}</div>
+        </>
+      ) : (
+        <div className="text-[14px] font-semibold text-[#ffd166]">Waiting for the next round</div>
+      )}
+    </div>
+  );
+}

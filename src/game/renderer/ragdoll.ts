@@ -16,6 +16,8 @@
  *      zero dancing or late jitter.
  */
 import { CEILING_Y } from '../constants';
+import { deepSurface } from '../map/active-map';
+import { solidsNear } from '../map/solid-grid';
 import type { AABB } from '../types';
 
 export const RG_COUNT = 15;
@@ -343,7 +345,7 @@ export class Ragdoll {
   }
 
   /** Advance ragdoll simulation by `dt` seconds at fixed 120 Hz substeps. */
-  advance(dt: number, solids: readonly AABB[]): void {
+  advance(dt: number, solids: AABB[]): void {
     if (!this.ready || this.settled) return;
     this.accum += Math.min(0.1, Math.max(0, dt));
     let n = 0;
@@ -359,7 +361,7 @@ export class Ragdoll {
     if (this.accum > STEP * 6) this.accum = STEP * 6;
   }
 
-  private substep(solids: readonly AABB[]): void {
+  private substep(solids: AABB[]): void {
     /* Two-stage damping:
        - 0.00–0.85 s: crisp momentum, natural topple, arms & legs move freely
        - 0.85–1.85 s: smooth secondary relaxation into dead-still rest */
@@ -385,8 +387,18 @@ export class Ragdoll {
       this.oy[i] = this.y[i];
       this.oz[i] = this.z[i];
 
+      // In deep water a body loses its speed and comes back up.
+      const surface = deepSurface(this.x[i], this.y[i], this.z[i]);
+      let lift = -1;
+      if (surface !== undefined && this.y[i] < surface - 0.1) {
+        vx *= 0.93;
+        vy *= 0.93;
+        vz *= 0.93;
+        lift = 0.6;
+      }
+
       this.x[i] += vx;
-      this.y[i] += vy - GRAVITY * STEP * STEP;
+      this.y[i] += vy + GRAVITY * lift * STEP * STEP;
       this.z[i] += vz;
     }
 
@@ -592,8 +604,9 @@ export class Ragdoll {
     }
   }
 
-  private collide(solids: readonly AABB[], floorSlide: number): void {
+  private collide(allSolids: AABB[], floorSlide: number): void {
     for (let i = 0; i < RG_COUNT; i++) {
+      const solids = solidsNear(allSolids, this.x[i], this.z[i]);
       const r = RG_RAD[i];
 
       if (this.y[i] > CEILING_Y - r) {

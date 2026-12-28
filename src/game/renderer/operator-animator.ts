@@ -13,8 +13,8 @@ import type { WeaponId } from '../types';
 import { WEAPON_3D_CONFIGS } from '../weapons/weapon-3d-config';
 import type { OperatorAnimationPack } from './character-assets';
 import type { ModularOperatorRig } from './character-assembler';
-import { resolveGrip, RELAXED_HANDS, type ResolvedGrip } from './hand-grips';
-import { createReloadSample, sampleReload } from './reload-timeline';
+import { resolveGrip, SHIELD_HANDS, type ResolvedGrip } from './hand-grips';
+import { createReloadSample, sampleReload, smoothstep } from './reload-timeline';
 
 /** Calibrated ground travel per full loop cycle (metres) from V9 README. */
 const CYCLE_DISPLACEMENT: Readonly<Record<string, number>> = {
@@ -80,6 +80,12 @@ const POLE_L = new THREE.Vector3(-0.75, -1, 0.25);
 const POLE_R = new THREE.Vector3(0.85, -0.8, 0.35);
 /** Magazine pouch wrist position relative to the hips, character space (-Z forward). */
 const POUCH_FROM_HIPS = new THREE.Vector3(-0.21, 0.12, -0.13);
+/** Pull rifle buttstock neatly back toward the right shoulder pocket during 3rd-person reloads. */
+const RELOAD_WEAPON_TUCK = new THREE.Vector3(0.055, -0.055, 0.08);
+/** Tuck one-handed rifle closer to right ribs when left hand lifts to shield goggles from flashbang. */
+const BLIND_WEAPON_TUCK = new THREE.Vector3(-0.095, 0.055, 0.135);
+/** Turn open shielding palm cleanly across the goggles (+0.55 rad around bone +Y). */
+const qShieldTurn = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), 0.55);
 
 export class OperatorAnimator {
   readonly weaponSocket: THREE.Group;
@@ -397,6 +403,18 @@ export class OperatorAnimator {
     mClip.multiplyMatrices(mRootInv, this.leftHand.matrixWorld);
     mWeapon.multiplyMatrices(mRootInv, this.rightHand.matrixWorld).multiply(this.clipSocket);
 
+    if (reloadU >= 0 && !WEAPON_3D_CONFIGS[weapon].isPistol) {
+      const env = smoothstep(0.0, 0.14, reloadU) * (1 - smoothstep(0.84, 1.0, reloadU));
+      mWeapon.elements[12] += RELOAD_WEAPON_TUCK.x * env;
+      mWeapon.elements[13] += RELOAD_WEAPON_TUCK.y * env;
+      mWeapon.elements[14] += RELOAD_WEAPON_TUCK.z * env;
+    } else if (support < 0.999) {
+      const b = 1 - support;
+      mWeapon.elements[12] += BLIND_WEAPON_TUCK.x * b;
+      mWeapon.elements[13] += BLIND_WEAPON_TUCK.y * b;
+      mWeapon.elements[14] += BLIND_WEAPON_TUCK.z * b;
+    }
+
     const right = resolveGrip(weapon, 'right', gloved);
     handR.solve(mTarget.multiplyMatrices(mWeapon, right.hand), POLE_R, 'clamp');
     handR.poseFingers(right.fingers);
@@ -414,11 +432,12 @@ export class OperatorAnimator {
     if (support < 0.999) {
       mTarget.decompose(vA, qA, vS);
       mClip.decompose(vB, qB, vS);
+      qB.multiply(qShieldTurn);
       vS.set(1, 1, 1);
       mTarget.compose(vA.lerp(vB, 1 - support), qA.slerp(qB, 1 - support), vS);
     }
     handL.solve(mTarget, POLE_L, 'clamp');
-    handL.poseFingers(fore.fingers, RELAXED_HANDS.left, 1 - support);
+    handL.poseFingers(fore.fingers, SHIELD_HANDS.left, 1 - support);
   }
 
   private reloadHand(weapon: WeaponId, u: number, fore: ResolvedGrip, mag: ResolvedGrip): void {

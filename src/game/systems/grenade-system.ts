@@ -34,7 +34,8 @@ import {
   SMOKE_RADIUS,
   SMOKE_SETTLE_DELAY,
 } from '../constants';
-import { GRENADE_PICKUPS, TORCHES } from '../map/map-1000';
+import { ACTIVE_MAP, GRENADE_PICKUPS, TORCHES } from '../map/active-map';
+import { solidsNear } from '../map/solid-grid';
 import { raycastSolids } from '../weapons/ballistics';
 import type { AABB, GrenadeKind } from '../types';
 import type { PerfProfile } from '../renderer/perf-config';
@@ -57,6 +58,10 @@ export interface GrenadeCallbacks {
   onHeDetonate: (x: number, y: number, z: number, ownerIsPlayer: boolean) => void;
   onFlashDetonate: (x: number, y: number, z: number, ownerIsPlayer: boolean) => void;
   onSmokeIgnite: (x: number, y: number, z: number) => void;
+  /** Surface height of deep water here, if any. Grenades sink and smokes fizzle out. */
+  deepWater?: (x: number, y: number, z: number) => number | undefined;
+  /** A smoke went out under water. */
+  onFizzle?: (x: number, y: number, z: number) => void;
   /** Route HE blast & M84 strobe lighting into the shared LightingDirector burst slot. */
   onFlashLight?: (
     x: number,
@@ -275,6 +280,7 @@ const VOL_SMOKE_FRAG = /* glsl */ `
 
 interface PickupSlot {
   x: number;
+  y: number;
   z: number;
   kind: GrenadeKind;
   respawnT: number;
@@ -389,6 +395,9 @@ interface ActiveSmokeCloud {
   partZ: number;
   puffs: SmokePuffDef[];
   nearSolids: AABB[];
+  /** Under open sky, and how far the siren wind has carried it. */
+  outdoor?: boolean;
+  drifted?: number;
 }
 
 interface FragSpark {
@@ -516,6 +525,8 @@ export class GrenadeSystem {
   private sparkPoints: THREE.Points;
 
   private smokeClouds: ActiveSmokeCloud[] = [];
+  /** Set while the wind blows: open-air smoke drifts. */
+  windOn = false;
   private blastPuffs: BlastPuff[] = [];
   private blastPuffCursor = 0;
 
@@ -567,7 +578,7 @@ export class GrenadeSystem {
       const phase = i * 1.13;
       const i3 = i * 3;
       padOff[i3] = def.x;
-      padOff[i3 + 1] = 0.014;
+      padOff[i3 + 1] = (def.y ?? 0) + 0.014;
       padOff[i3 + 2] = def.z;
       tmpColor.setHex(metrics.accentHex);
       padCol[i3] = tmpColor.r;
@@ -578,7 +589,7 @@ export class GrenadeSystem {
       padPhase[i] = phase;
 
       const holder = new THREE.Group();
-      holder.position.set(def.x, 0, def.z);
+      holder.position.set(def.x, def.y ?? 0, def.z);
       const parts = cloneGrenadeGlb(def.kind) ?? createFallbackGrenade(def.kind);
       parts.root.scale.setScalar(PICKUP_WORLD_SCALE);
       parts.root.position.y = 0.032 + parts.bottomOffset * PICKUP_WORLD_SCALE;
@@ -587,6 +598,7 @@ export class GrenadeSystem {
 
       this.pickups.push({
         x: def.x,
+        y: def.y ?? 0,
         z: def.z,
         kind: def.kind,
         respawnT: 0,
@@ -936,6 +948,7 @@ export class GrenadeSystem {
    */
   tryCollectFloorPickup(
     px: number,
+    py: number,
     pz: number,
     canTake: (kind: GrenadeKind) => boolean,
   ): GrenadeKind | null {
@@ -944,6 +957,7 @@ export class GrenadeSystem {
       const p = this.pickups[i];
       if (p.respawnT > 0) continue;
       if (!canTake(p.kind)) continue;
+      if (Math.abs(py - p.y) > 1.4) continue;
       const dx = px - p.x;
       const dz = pz - p.z;
       if (dx * dx + dz * dz <= r2) {
@@ -1240,7 +1254,8 @@ export class GrenadeSystem {
   }
 
   /** Ignite a dense wall-clamped 3D volumetric M18 smoke cloud at `(x, y, z)`. */
-  igniteSmokeCloud(x: number, y: number, z: number): void {
+  igniteSmokeCloud(x: number, y: number, z: number, spill = false): void {
+    const k = spill ? 0.6 : 1;
     // Pick free slot or recycle the oldest active cloud cleanly
     let slot = this.smokeClouds[0];
     let oldestAge = -1;
@@ -1257,7 +1272,7 @@ export class GrenadeSystem {
     }
 
     const puffs: SmokePuffDef[] = [];
-    const count = this.puffsPerSmoke;
+    const count = spill ? Math.ceil(this.puffsPerSmoke * 0.5) : this.puffsPerSmoke;
     const baseY = Math.max(0.08, y);
 
     // Golden-angle Fibonacci dome distribution clamped against nearby SOLIDS walls
@@ -1286,6 +1301,9 @@ export class GrenadeSystem {
         baseScale = 2.15 + Math.random() * 0.65;
       }
 
+      targetR *= k;
+      targetY *= k;
+      baseScale *= spill ? 0.75 : 1;
       let ox = Math.cos(theta) * targetR;
       let oz = Math.sin(theta) * targetR;
       const oy = Math.min(CEILING_Y - 0.35 - baseY, targetY);
@@ -1332,8 +1350,10 @@ export class GrenadeSystem {
     slot.y = baseY;
     slot.z = z;
     slot.age = 0;
-    slot.radius = SMOKE_RADIUS;
-    slot.height = SMOKE_HEIGHT;
+    slot.radius = SMOKE_RADIUS * k;
+    slot.height = SMOKE_HEIGHT * k;
+    slot.outdoor = !this.solids.some((s) => x > s.minX && x < s.maxX && z > s.minZ && z < s.maxZ && s.minY > baseY + 0.5);
+    slot.drifted = 0;
     slot.warmth = sampleTorchWarmth(x, z);
     slot.partAmt = 0;
     slot.puffs = puffs;
@@ -1353,6 +1373,17 @@ export class GrenadeSystem {
       near.push(box);
     }
     slot.nearSolids = near;
+
+    // Beside a stair going down, it pours down as a second, smaller cloud.
+    if (spill || ACTIVE_MAP.lastStage === 0) return;
+    let low: AABB | null = null;
+    for (const s of this.solids) {
+      if (s.name !== 'stair' || s.maxY > baseY - 0.8 || s.maxY < baseY - 4) continue;
+      const dx = Math.max(s.minX - x, 0, x - s.maxX);
+      const dz = Math.max(s.minZ - z, 0, z - s.maxZ);
+      if (dx * dx + dz * dz < 9 && (!low || s.maxY < low.maxY)) low = s;
+    }
+    if (low) this.igniteSmokeCloud((low.minX + low.maxX) / 2, low.maxY, (low.minZ + low.maxZ) / 2, true);
   }
 
   /** CS2-style shockwave interaction: HE blast briefly blows open nearby smoke clouds! */
@@ -1621,6 +1652,13 @@ export class GrenadeSystem {
       const steps = 4;
       const subDt = safeDt / steps;
       let grounded = false;
+      const submerged = this.cb.deepWater?.(g.x, g.y, g.z) !== undefined;
+      if (submerged) {
+        const drag = Math.exp(-5 * safeDt);
+        g.vx *= drag;
+        g.vz *= drag;
+        if (g.vy < -1.6) g.vy = -1.6 + (g.vy + 1.6) * drag;
+      }
 
       for (let st = 0; st < steps; st++) {
         g.vy -= GRENADE_GRAVITY * subDt;
@@ -1668,8 +1706,9 @@ export class GrenadeSystem {
 
         // Wall / pillar / brick cover bounce
         const r = GRENADE_RADIUS;
-        for (let bIdx = 0; bIdx < this.solids.length; bIdx++) {
-          const box = this.solids[bIdx];
+        const nearSolids = solidsNear(this.solids, g.x, g.z);
+        for (let bIdx = 0; bIdx < nearSolids.length; bIdx++) {
+          const box = nearSolids[bIdx];
           if (g.y - r > box.maxY || g.y + r < box.minY) continue;
           if (g.x + r > box.minX && g.x - r < box.maxX && g.z + r > box.minZ && g.z - r < box.maxZ) {
             const pL = g.x + r - box.minX;
@@ -1677,9 +1716,15 @@ export class GrenadeSystem {
             const pB = g.z + r - box.minZ;
             const pF = box.maxZ - (g.z - r);
             const pT = box.maxY - (g.y - r);
-            const m = Math.min(pL, pR, pB, pF, pT);
+            // Undersides only exist on raised slabs; a wall on the floor has none.
+            const pU = box.minY > 0.05 ? g.y + r - box.minY : Infinity;
+            const m = Math.min(pL, pR, pB, pF, pT, pU);
             let impact = 0;
-            if (m === pT) {
+            if (m === pU) {
+              impact = Math.abs(g.vy);
+              g.y = box.minY - r;
+              g.vy = -impact * restitution;
+            } else if (m === pT) {
               impact = Math.abs(g.vy);
               g.y = box.maxY + r;
               grounded = true;
@@ -1765,6 +1810,14 @@ export class GrenadeSystem {
             disposeFallbackGrenade(g.parts);
             g.parts = null;
           }
+        } else if (submerged) {
+          this.cb.onFizzle?.(g.x, g.y, g.z);
+          g.active = false;
+          if (g.parts) {
+            this.group.remove(g.parts.root);
+            disposeFallbackGrenade(g.parts);
+            g.parts = null;
+          }
         } else {
           // M18 Smoke: ignite cloud AND leave canister visibly smoking upright/tipped on floor!
           this.igniteSmokeCloud(g.x, g.y, g.z);
@@ -1805,8 +1858,9 @@ export class GrenadeSystem {
       }
       let spFloor = 0.014;
       const sr = 0.025;
-      for (let bi = 0; bi < this.solids.length; bi++) {
-        const box = this.solids[bi];
+      const nearSolids = solidsNear(this.solids, sp.x, sp.z);
+      for (let bi = 0; bi < nearSolids.length; bi++) {
+        const box = nearSolids[bi];
         if (sp.x + sr <= box.minX || sp.x - sr >= box.maxX || sp.z + sr <= box.minZ || sp.z - sr >= box.maxZ) continue;
         if (box.maxY < CEILING_Y - 0.25 && prevY >= box.maxY - 0.04 && sp.y <= box.maxY + 0.014) {
           if (box.maxY + 0.014 > spFloor) spFloor = box.maxY + 0.014;
@@ -1818,6 +1872,8 @@ export class GrenadeSystem {
         const pB = sp.z + sr - box.minZ;
         const pF = box.maxZ - (sp.z - sr);
         const m = Math.min(pL, pR, pB, pF);
+        // Shallower from above than from any side: it is a floor, not a wall.
+        if (box.maxY - (sp.y - sr) < m) continue;
         if (m === pL) { sp.x = box.minX - sr; sp.vx = -Math.abs(sp.vx) * 0.42; }
         else if (m === pR) { sp.x = box.maxX + sr; sp.vx = Math.abs(sp.vx) * 0.42; }
         else if (m === pB) { sp.z = box.minZ - sr; sp.vz = -Math.abs(sp.vz) * 0.42; }
@@ -1926,6 +1982,12 @@ export class GrenadeSystem {
       if (c.partAmt > 0) {
         c.partAmt = Math.max(0, c.partAmt - safeDt / 1.45);
       }
+      // The sea wind carries it 2 m inland.
+      if (this.windOn && c.outdoor && (c.drifted ?? 0) < 2) {
+        const d = Math.min(2 - (c.drifted ?? 0), safeDt * 0.25);
+        c.drifted = (c.drifted ?? 0) + d;
+        c.z -= d;
+      }
     }
 
     for (let bi = 0; bi < this.blastPuffs.length; bi++) {
@@ -2010,6 +2072,11 @@ export class GrenadeSystem {
             const pB = pz + pPad - box.minZ;
             const pF = box.maxZ - (pz - pPad);
             const m = Math.min(pL, pR, pB, pF);
+            // Raised slabs (upper floors, roofs) flatten the cloud instead of shoving it out sideways.
+            if (box.minY > 0.05 && Math.min(py - box.minY, box.maxY - py) < m) {
+              py = py - box.minY < box.maxY - py ? box.minY : box.maxY;
+              continue;
+            }
             if (m === pL) px = box.minX - pPad;
             else if (m === pR) px = box.maxX + pPad;
             else if (m === pB) pz = box.minZ - pPad;
@@ -2098,9 +2165,37 @@ export class GrenadeSystem {
         p.holder.visible = false;
         continue;
       }
-      scratchPickupSphere.center.set(p.x, 0.16, p.z);
+      scratchPickupSphere.center.set(p.x, p.y + 0.16, p.z);
       p.holder.visible = frustum.intersectsSphere(scratchPickupSphere);
     }
+  }
+
+  /** The map changed: new solids, new pad positions, and nothing left burning where `gone` says. */
+  relocate(solids: AABB[], gone: (x: number, y: number, z: number) => boolean): void {
+    this.solids = solids;
+    const off = this.padRingMesh.geometry.getAttribute('iOffset') as THREE.InstancedBufferAttribute;
+    for (let i = 0; i < this.pickups.length; i++) {
+      const def = GRENADE_PICKUPS[i];
+      const p = this.pickups[i];
+      p.x = def.x;
+      p.y = def.y ?? 0;
+      p.z = def.z;
+      p.holder.position.set(p.x, p.y, p.z);
+      off.setXYZ(i, p.x, p.y + 0.014, p.z);
+    }
+    off.needsUpdate = true;
+    for (const g of this.projectiles) {
+      if (!g.active || !gone(g.x, g.y, g.z)) continue;
+      g.active = false;
+      g.smokingCanister = false;
+      if (g.parts) {
+        this.group.remove(g.parts.root);
+        disposeFallbackGrenade(g.parts);
+        g.parts = null;
+      }
+    }
+    for (const s of this.smokeClouds) if (s.active && gone(s.x, s.y, s.z)) s.active = false;
+    for (const s of this.scorchMeshes) s.visible = false;
   }
 
   /* --------------------------------------------------- reset & dispose */

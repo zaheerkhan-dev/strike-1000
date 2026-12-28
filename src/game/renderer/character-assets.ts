@@ -18,7 +18,7 @@ import {
   type OutfitItemDef,
 } from './character-catalog';
 
-const GLTF_LOADER_URL = 'https://esm.sh/three@0.171.0/examples/jsm/loaders/GLTFLoader.js';
+const GLTF_LOADER_URL = 'https://esm.sh/three@0.188.0/examples/jsm/loaders/GLTFLoader.js';
 
 export interface BaseOperatorTemplate {
   readonly scene: THREE.Group;

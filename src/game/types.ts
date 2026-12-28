@@ -34,6 +34,7 @@ export type BotState =
   | 'RELOAD'
   | 'FLANK';
 
+export type MapId = 'vault' | 'long-second';
 export type MatchMode = 'TDM' | 'ELIMINATION' | 'FFA';
 export type GraphicsMode = 'ultra' | 'high' | 'balanced' | 'turbo';
 export type BotDifficulty = 'low' | 'medium' | 'high' | 'expert';
@@ -51,6 +52,8 @@ export interface GrenadeInventory {
 export interface GrenadePickupDef {
   x: number;
   z: number;
+  /** Floor height; 0 when left out. */
+  y?: number;
   kind: GrenadeKind;
 }
 
@@ -73,6 +76,10 @@ export interface ScreenFxState {
   smokeVeil: number;
   /** 0..1 warm torchlight tint inside smoke. */
   smokeWarmth: number;
+  /** 0..1 cover of the bomb's flash. Drawn even while dead. */
+  bombVeil: number;
+  /** Draw that flash as a dim fade instead of white (Reduced effects). */
+  bombVeilDim: boolean;
 }
 
 /** Cosmetic weapon finish. Purely visual — no gameplay path reads this. */
@@ -106,6 +113,13 @@ export interface AABB {
   minZ: number;
   maxZ: number;
   kind: 'stone' | 'brick';
+  /** What it is made of, for maps that draw their solids as plain blocks. */
+  mat?: string;
+  name?: string;
+  /** Bodies slide off the top instead of standing on it. */
+  noStand?: boolean;
+  /** Holds bodies back but is not drawn, and bullets pass through. */
+  unseen?: boolean;
 }
 
 export interface Vec3L {
@@ -125,6 +139,8 @@ export interface TorchMount {
 export interface WeaponPickupDef {
   x: number;
   z: number;
+  /** Floor height; 0 when left out. */
+  y?: number;
   weapon: WeaponId;
   label: string;
 }
@@ -133,6 +149,8 @@ export interface Waypoint {
   id: number;
   x: number;
   z: number;
+  /** Floor height; only maps with more than one floor set it. */
+  y?: number;
   edges: number[];
   /** true when the node sits behind a 1.20 m brick wall — bots crouch here. */
   cover: boolean;
@@ -140,7 +158,14 @@ export interface Waypoint {
   alcove: boolean;
 }
 
+/** The mansion's own odd ways to play; picked on their own, never mixed. */
+export type SillyMode = 'off' | 'stopwatch' | 'moon' | 'broken' | 'bomb-first';
+
 export interface MatchSettings {
+  map: MapId;
+  silly: SillyMode;
+  /** The mansion after dark. */
+  night: boolean;
   difficulty: BotDifficulty;
   botCount: number;
   mode: MatchMode;
@@ -154,6 +179,8 @@ export interface MatchSettings {
   zoomSensRatio: number;
   baseFov: number;
   volume: number;
+  /** The mansion's party song, on top of the master volume. */
+  music: number;
   muted: boolean;
   graphics: GraphicsMode;
   /** Auto-adjust pixel ratio smoothly to defend 60 fps under GPU load. */
@@ -164,6 +191,10 @@ export interface MatchSettings {
   m4Optic: boolean;
   /** Mount optional tactical red-dot optic on AK-47. */
   akOptic: boolean;
+  /** Softer flash, no screen shake. The rules stay the same. */
+  reducedFx: boolean;
+  /** Hides dares and event messages. The story and danger warnings stay. */
+  calmHud: boolean;
   /** On-screen thumb controls — auto-enabled on coarse-pointer devices. */
   touchControls: boolean;
 
@@ -225,6 +256,9 @@ export interface TouchState {
 }
 
 export const DEFAULT_SETTINGS: MatchSettings = {
+  map: 'vault',
+  silly: 'off',
+  night: false,
   difficulty: 'medium',
   botCount: 7,
   mode: 'TDM',
@@ -237,12 +271,15 @@ export const DEFAULT_SETTINGS: MatchSettings = {
   zoomSensRatio: 1.0,
   baseFov: 75,
   volume: 0.6,
+  music: 0.5,
   muted: false,
   graphics: 'high',
   dynamicRes: true,
   showPerf: false,
   m4Optic: true,
   akOptic: false,
+  reducedFx: false,
+  calmHud: false,
   touchControls: false,
   gyro: 'off',
   gyroSens: 1.0,
@@ -305,6 +342,7 @@ export interface ScoreRow {
 
 export interface RadarBlip {
   x: number;
+  y: number;
   z: number;
   yaw: number;
   team: Team;
@@ -318,6 +356,46 @@ export interface DamageArc {
   /** radians, world-relative bearing of the damage source */
   angle: number;
   born: number;
+}
+
+/** The mansion's own HUD: marker, dares, messages, breath, the use key. */
+export interface MansionHudState {
+  /** One line about an event or a reward; hidden under the story. */
+  line: { title: string; detail: string; reward: boolean } | null;
+  dare: { title: string; detail: string; seconds: number } | null;
+  daresDone: string[];
+  /** 0..1 of a full breath; 1 when nothing is wrong. */
+  breath: number;
+  underwater: boolean;
+  /** What the use key does here. */
+  prompt: 'door' | 'close' | 'zip' | null;
+  /** The player carries the Stopwatch, and has it out. */
+  stopwatch: { out: boolean; bolts: number; hanging: number } | null;
+  /** No radar while the power is out. */
+  powerCut: boolean;
+  /** Standing still too long: about to be, or being, shown to enemies. */
+  camping: 'soon' | 'seen' | null;
+}
+
+/** Shown while waiting to respawn. */
+export interface DeathCard {
+  killer: string;
+  weapon: string;
+  /** Health the killer had left, or null when nobody did it. */
+  health: number | null;
+  /** The gun picks are live. */
+  ready: boolean;
+  nextWeapon: WeaponId;
+}
+
+/** Where to go, in screen space (0..1); off-screen marks sit on the edge. */
+export interface MarkerState {
+  x: number;
+  y: number;
+  metres: number;
+  label: string;
+  /** Pointing direction in radians when off screen, else null. */
+  edge: number | null;
 }
 
 export interface HudSnapshot {
@@ -352,6 +430,10 @@ export interface HudSnapshot {
   roundOverIn: number;
   /** center-screen banner shown during ROUND_OVER */
   roundBanner: string;
+  /** The one line of story on screen, or null. `seconds` shows a big countdown. */
+  story: { title: string; detail: string; seconds: number | null; danger: boolean } | null;
+  /** The closing shot is playing: hide the rest of the HUD. */
+  cinematic: boolean;
   matchOver: boolean;
   winner: string;
   killfeed: KillFeedEntry[];
@@ -377,6 +459,14 @@ export interface HudSnapshot {
   flashedConfirmT: number;
   /** true when the barrel is pressed into a wall and the weapon is lowered. */
   muzzleBlocked: boolean;
+  /** Name of the part of the map you are in. */
+  place: string;
+  death: DeathCard | null;
+  /** Teammate being watched after dying in Elimination. */
+  watching: string | null;
+  /** Kills in quick succession, merged into one line. */
+  killCombo: number;
+  mansion: MansionHudState | null;
   /** Optional live GPU/CPU performance telemetry (populated when `showPerf` is ON). */
   perf: PerfTelemetry | null;
 }

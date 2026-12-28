@@ -13,6 +13,8 @@
  */
 import * as THREE from '../three';
 import { CEILING_Y } from '../constants';
+import { solidsNear } from '../map/solid-grid';
+import { PAD_COLORS, PickupPads } from './pickup-pads';
 import type { AABB, WeaponId, WeaponPickupDef } from '../types';
 import { loadWeaponPickupGeometry } from './weapon-models';
 
@@ -143,8 +145,8 @@ function nearestFlat(angle: number): number {
 export class PickupSystem {
   readonly group = new THREE.Group();
 
-  private readonly pickups: WeaponPickupDef[];
-  private readonly solids: AABB[];
+  private pickups: WeaponPickupDef[];
+  private solids: AABB[];
   private readonly count: number;
   private readonly bodies: PickupBody[];
 
@@ -154,6 +156,7 @@ export class PickupSystem {
   private readonly glowGeo: THREE.PlaneGeometry;
   private readonly glowMat: THREE.MeshBasicMaterial;
   private readonly glow: THREE.InstancedMesh;
+  private readonly pads: PickupPads;
   private readonly zeroMat = new THREE.Matrix4().makeScale(0, 0, 0);
 
   private readonly authored: (AuthoredSlot | null)[];
@@ -177,7 +180,16 @@ export class PickupSystem {
     const mag = new THREE.BoxGeometry(0.034, 0.13, 0.06);
     mag.rotateX(0.22);
     mag.translate(0, -0.085, -0.05);
-    this.proceduralGeo = mergeBoxes([receiver, barrel, stock, mag]);
+    const grip = new THREE.BoxGeometry(0.036, 0.1, 0.042);
+    grip.rotateX(-0.3);
+    grip.translate(0, -0.078, 0.078);
+    const rail = new THREE.BoxGeometry(0.02, 0.016, 0.2);
+    rail.translate(0, 0.046, -0.02);
+    const sight = new THREE.BoxGeometry(0.008, 0.052, 0.014);
+    sight.translate(0, 0.042, -0.36);
+    const muzzle = new THREE.BoxGeometry(0.032, 0.034, 0.05);
+    muzzle.translate(0, 0.012, -0.41);
+    this.proceduralGeo = mergeBoxes([receiver, barrel, stock, mag, grip, rail, sight, muzzle]);
     this.proceduralGeo.rotateZ(Math.PI / 2);
     this.proceduralMat = new THREE.MeshStandardMaterial({
       color: 0x45474e,
@@ -197,7 +209,7 @@ export class PickupSystem {
     this.glowGeo = new THREE.PlaneGeometry(0.9, 0.9);
     this.glowMat = new THREE.MeshBasicMaterial({
       map: glowTexture,
-      color: 0xffa848,
+      color: 0xffffff,
       transparent: true,
       opacity: 0.4,
       blending: THREE.AdditiveBlending,
@@ -207,7 +219,13 @@ export class PickupSystem {
     this.glow.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.glow.frustumCulled = false;
     this.glow.renderOrder = 1;
+    const tint = new THREE.Color();
+    pickups.forEach((p, i) => this.glow.setColorAt(i, tint.setHex(PAD_COLORS[p.weapon])));
 
+    this.pads = new PickupPads(this.count);
+    this.pads.place(pickups);
+
+    this.group.add(this.pads.group);
     this.group.add(this.procedural);
     this.group.add(this.glow);
 
@@ -217,7 +235,7 @@ export class PickupSystem {
       const yaw = i * 0.7;
       const body: PickupBody = {
         x: p.x,
-        y: REST_Y,
+        y: (p.y ?? 0) + REST_Y,
         z: p.z,
         vx: 0,
         vy: 0,
@@ -231,7 +249,7 @@ export class PickupSystem {
         sleeping: true,
         rot: new Float32Array(9),
         homeX: p.x,
-        homeY: REST_Y,
+        homeY: (p.y ?? 0) + REST_Y,
         homeZ: p.z,
         homeRy: yaw,
         yOffset: 0,
@@ -242,6 +260,20 @@ export class PickupSystem {
     }
     this.procedural.instanceMatrix.needsUpdate = true;
     this.glow.instanceMatrix.needsUpdate = true;
+  }
+
+  /** The map changed: move every pad to its new home. Same guns, same order. */
+  relocate(pickups: WeaponPickupDef[], solids: AABB[]): void {
+    this.pickups = pickups;
+    this.solids = solids;
+    for (let i = 0; i < this.count; i++) {
+      const b = this.bodies[i];
+      b.homeX = pickups[i].x;
+      b.homeY = (pickups[i].y ?? 0) + REST_Y;
+      b.homeZ = pickups[i].z;
+    }
+    this.pads.place(pickups);
+    this.reset();
   }
 
   /* ------------------------------------------------------------- queries */
@@ -478,6 +510,7 @@ export class PickupSystem {
 
   update(dt: number): void {
     if (dt <= 0) return;
+    this.pads.update(dt);
     const safeDt = Math.min(0.05, dt);
     for (let i = 0; i < this.count; i++) {
       const b = this.bodies[i];
@@ -519,8 +552,9 @@ export class PickupSystem {
 
     /* ---- support surface under the rifle (floor y=0 or low brick top) ---- */
     let supportY = 0;
-    for (let k = 0; k < this.solids.length; k++) {
-      const box = this.solids[k];
+    const solids = solidsNear(this.solids, b.x, b.z);
+    for (let k = 0; k < solids.length; k++) {
+      const box = solids[k];
       if (box.maxY >= CEILING_Y - 0.25) continue;
       if (b.x + 0.12 <= box.minX || b.x - 0.12 >= box.maxX || b.z + 0.12 <= box.minZ || b.z - 0.12 >= box.maxZ) continue;
       if (prevY >= box.maxY + REST_Y - 0.08 && b.y <= box.maxY + REST_Y + 0.04) {
@@ -589,8 +623,8 @@ export class PickupSystem {
       const py = b.y + b.rot[7] * off;
       let pz = b.z + b.rot[8] * off;
 
-      for (let k = 0; k < this.solids.length; k++) {
-        const box = this.solids[k];
+      for (let k = 0; k < solids.length; k++) {
+        const box = solids[k];
         if (box.maxY < CEILING_Y - 0.25 && supportY >= box.maxY - 0.01) continue;
         if (py > box.maxY + REST_Y || py < box.minY - REST_Y) continue;
         if (px <= box.minX - REST_Y || px >= box.maxX + REST_Y) continue;
@@ -601,6 +635,8 @@ export class PickupSystem {
         const dzl = pz - (box.minZ - REST_Y);
         const dzr = box.maxZ + REST_Y - pz;
         const m = Math.min(dxl, dxr, dzl, dzr);
+        // Shallower from above than from any side: it is a floor, not a wall.
+        if (box.maxY + REST_Y - py < m) continue;
         const armZ = pz - b.z;
         const armX = px - b.x;
 
@@ -690,7 +726,7 @@ export class PickupSystem {
     }
 
     /* Floor glow follows the gun at y = 0.008 (below LOD2 rifle, above contact AO). */
-    sPos.set(b.x, Math.max(0.008, b.y - REST_Y + 0.008), b.z);
+    sPos.set(b.x, Math.max(0.012, b.y - REST_Y + 0.012), b.z);
     sMat.compose(sPos, Q_FLAT, ONE);
     this.glow.setMatrixAt(i, sMat);
     this.glow.instanceMatrix.needsUpdate = true;
@@ -764,6 +800,7 @@ export class PickupSystem {
     this.proceduralMat.dispose();
     this.glowGeo.dispose();
     this.glowMat.dispose();
+    this.pads.dispose();
     this.group.clear();
   }
 }

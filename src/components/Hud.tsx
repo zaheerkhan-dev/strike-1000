@@ -2,10 +2,11 @@ import { useEffect, useRef, useState } from 'react';
 import { Crosshair, Heart, Shield } from 'lucide-react';
 import type { GameEngine } from '../game/engine/game-engine';
 import type { GrenadeKind, HudSnapshot } from '../game/types';
+import { DeathScreen, MansionHud } from './MansionHud';
 import { Radar } from './Radar';
 import { WEAPONS } from '../game/weapons/weapon-specs';
 import { BASE_FOV, TOUCH_TAP_SLOP } from '../game/constants';
-import { MAP_META } from '../game/map/map-1000';
+import { MAP_META } from '../game/map/active-map';
 
 const WEAPON_KEYS = [1, 2, 3, 4, 5] as const;
 const AWP_ZOOM_LABELS = WEAPONS[5].zoomFovs.map((fov) => `${Math.round(BASE_FOV / fov)}× ZOOM`);
@@ -158,15 +159,22 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
         className="relative overflow-hidden rounded-[3px] border border-[rgba(255,255,255,0.08)]"
         style={{ width: radarSize, height: radarSize }}
       >
-        <Radar blips={snap.radar} ffa={isFfa} />
+        {snap.mansion?.powerCut ? (
+          <div className="flex h-full items-center justify-center bg-[#07090c] text-center text-[11px] font-semibold text-[#8b95a3]">No power</div>
+        ) : (
+          <Radar blips={snap.radar} ffa={isFfa} alarm={snap.story?.seconds != null} />
+        )}
         <span className="pointer-events-none absolute left-1/2 top-0.5 -translate-x-1/2 font-mono-t text-[8px] font-bold text-[rgba(244,246,248,0.68)]">
           N
         </span>
       </div>
+      {!compact && snap.mansion && (
+        <div className="mt-1 text-center text-[12px] font-semibold leading-tight text-[#e6eaf0]">{snap.place}</div>
+      )}
       {compact && (
         <div className="mt-0.5 flex items-center justify-between px-1">
           <span className="font-heading text-[8px] font-semibold tracking-[0.12em] text-[var(--orunk-muted)]">
-            {MAP_META.name}
+            {snap.place}
           </span>
           <span className="font-heading text-[8px] font-semibold tracking-[0.12em] text-[var(--orunk-accent)]">
             BOARD
@@ -531,6 +539,17 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
     </div>
   );
 
+  // The closing shot is clear of everything but what the story itself has to say.
+  if (snap.cinematic)
+    return snap.story ? (
+      <div className="hud-layer">
+        <div className="absolute inset-x-0 top-[14%] px-4 text-center text-[#f4f6f8] [text-shadow:0_2px_8px_rgba(0,0,0,0.8)]">
+          <div className="text-3xl font-bold">{snap.story.title}</div>
+          <div className="mt-1 text-base">{snap.story.detail}</div>
+        </div>
+      </div>
+    ) : null;
+
   return (
     <div className="hud-layer">
       {/* damage vignette */}
@@ -643,13 +662,8 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
               textShadow: '0 1px 6px rgba(0,0,0,0.9)',
             }}
           >
-            {snap.mode === 'ELIMINATION'
-              ? snap.headshot > 0
-                ? 'HEADSHOT'
-                : 'ELIMINATED'
-              : snap.headshot > 0
-                ? 'HEADSHOT +1'
-                : 'ELIMINATION +1'}
+            {snap.headshot > 0 ? 'HEADSHOT' : 'ELIMINATED'}
+            {snap.killCombo > 1 ? ` ×${snap.killCombo}` : ''}
           </span>
         </div>
       )}
@@ -759,8 +773,35 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
         <div className="absolute left-1/2 top-[56px] -translate-x-1/2">{perfPill}</div>
       )}
 
+      {/* the one line of story: siren countdown, time slips */}
+      {snap.story && (
+        <div
+          data-testid="story"
+          role="status"
+          className={`absolute left-1/2 -translate-x-1/2 text-center ${compact ? 'top-[64px]' : 'top-[84px]'}`}
+        >
+          <div
+            className="flex items-center gap-3 rounded-[6px] border px-3.5 py-1.5"
+            style={{
+              background: snap.story.danger ? 'rgba(92,16,10,0.88)' : 'rgba(9,12,17,0.82)',
+              borderColor: snap.story.danger ? '#ff6a52' : 'rgba(255,255,255,0.16)',
+            }}
+          >
+            {snap.story.seconds !== null && (
+              <div className="hud-value min-w-[1.2em] text-[30px] font-bold leading-none text-white">{snap.story.seconds}</div>
+            )}
+            <div className={snap.story.seconds !== null ? 'text-left' : 'text-center'}>
+              <div className={`font-heading whitespace-nowrap font-bold leading-tight text-white ${compact ? 'text-[15px]' : 'text-[19px]'}`}>
+                {snap.story.title}
+              </div>
+              <div className="whitespace-nowrap text-[12px] leading-tight text-[#e2d8cd]">{snap.story.detail}</div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* round end banner (Elimination mode only) */}
-      {snap.mode === 'ELIMINATION' && snap.roundState === 'ROUND_OVER' && snap.roundBanner && (
+      {snap.mode === 'ELIMINATION' && snap.roundState === 'ROUND_OVER' && snap.roundBanner && !snap.story && (
         <div className="absolute left-1/2 top-[22%] -translate-x-1/2">
           <div className="hud-plate overflow-hidden text-center">
             <div className="h-[2px] w-full bg-[var(--orunk-accent)]" />
@@ -778,15 +819,8 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
         </div>
       )}
 
-      {/* death overlay (suppressed during ROUND_OVER so it never collides with round banner) */}
-      {!snap.alive && snap.roundState === 'LIVE' && (
-        <div className="absolute inset-0 z-[14] flex flex-col items-center justify-center bg-[rgba(6,8,12,0.52)] backdrop-blur-[2px]">
-          <div className="hud-caption text-[#f05a4a]">ELIMINATED</div>
-          <div className="font-heading mt-1 text-3xl font-bold tracking-[0.18em] text-[#f8fafc] sm:text-4xl">
-            {snap.respawnIn < 900 ? `RESPAWN IN ${Math.ceil(snap.respawnIn)}` : 'WAITING FOR NEXT ROUND'}
-          </div>
-        </div>
-      )}
+      <MansionHud snap={snap} engine={engine} compact={compact} />
+      <DeathScreen snap={snap} engine={engine} compact={compact} />
 
       {/* tab scoreboard */}
       {showBoard && (
@@ -886,6 +920,8 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
                   <span><span className="keycap mr-1">6–8</span>GRENADES</span>
                   <span><span className="keycap mr-1">V</span>SUPPRESSOR</span>
                   <span><span className="keycap mr-1">R</span>RELOAD</span>
+                  {snap.mansion && <span><span className="keycap mr-1">E</span>USE</span>}
+                  {snap.mansion && <span><span className="keycap mr-1">F</span>KICK / STOPWATCH</span>}
                 </div>
               )}
             </div>

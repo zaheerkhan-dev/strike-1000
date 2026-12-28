@@ -6,7 +6,7 @@
  */
 import * as THREE from '../three';
 import type { GrenadeKind, WeaponId } from '../types';
-import { GRIP_LIBRARY, GUIDE_HAND, RELAXED_HANDS, RELEASE_HAND } from '../weapons/grip-data';
+import { GRIP_LIBRARY, GUIDE_HAND, RELAXED_HANDS, RELEASE_HAND, SHIELD_HANDS } from '../weapons/grip-data';
 import type { GripPair, HandGrip, ObjectGrips } from '../weapons/grip-types';
 
 export type GripSocket = keyof ObjectGrips;
@@ -51,4 +51,4 @@ export function resolveGrip(held: WeaponId | GrenadeKind, socket: GripSocket, gl
 export const GUIDE = resolve(GUIDE_HAND);
 export const RELEASE = resolve(RELEASE_HAND);
 
-export { RELAXED_HANDS };
+export { RELAXED_HANDS, SHIELD_HANDS };

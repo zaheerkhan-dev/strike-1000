@@ -12,7 +12,9 @@
  */
 import * as THREE from '../three';
 import { CEILING_Y } from '../constants';
-import { SOLIDS } from '../map/map-1000';
+import { SOLIDS } from '../map/active-map';
+import { solidsNear } from '../map/solid-grid';
+import { supportTop } from '../map/walk';
 import type { Team, WeaponId } from '../types';
 import { disposeBotTextures, getBotTextures } from './bot-textures';
 import { disposeBotWeapons, getBotWeapon, type BotWeaponSpec } from './bot-weapons';
@@ -1461,6 +1463,8 @@ function gaitLeg(
 
 export interface BotPose {
   x: number;
+  /** Feet height; 0 when left out. */
+  y?: number;
   z: number;
   yaw: number;
   pitch: number;
@@ -1948,7 +1952,9 @@ export class BotModel {
   /** Update pose from simulation state. */
   apply(p: BotPose): void {
     this.syncWeapon(p.weapon);
-    this.group.position.set(p.x, 0, p.z);
+    /* The ragdoll and the dropped rifle solve in world space, so a body's group
+       drops back to y = 0 once the ragdoll has been seeded from the live pose. */
+    this.group.position.set(p.x, p.dead && this.rag.ready ? 0 : (p.y ?? 0), p.z);
 
     if (p.dead) {
       this.applyDeath(p);
@@ -1958,7 +1964,7 @@ export class BotModel {
     // Safety guard: if transitioning back to alive without an explicit reset(), restore rig cleanly
     if (this.wasDead || this.rag.ready) {
       this.reset();
-      this.group.position.set(p.x, 0, p.z);
+      this.group.position.set(p.x, p.y ?? 0, p.z);
     }
 
     this.root.rotation.set(0, p.yaw, 0);
@@ -2254,6 +2260,7 @@ export class BotModel {
 
     if (!this.rag.ready) {
       this.seedRagdoll(p, head);
+      this.group.position.y = 0;
       this.prevDeathT = 0;
       this.floorLift = 0;
       this.ragPoseDirty = true;
@@ -2286,7 +2293,16 @@ export class BotModel {
 
       /* Exact visible-body floor clearance (excludes dropped gun & flash), gently
          damped and capped so fallen boots never sink through the arena floor. */
-      const floorDepth = this.skinned ? this.skinned.getFloorDepth() : this.bodyFloorDepth();
+      this.corpseFloor = supportTop(
+        solidsNear(SOLIDS, this.rag.x[RG_PELVIS], this.rag.z[RG_PELVIS]),
+        this.rag.x[RG_PELVIS],
+        this.rag.z[RG_PELVIS],
+        0.05,
+        this.rag.y[RG_PELVIS] + 0.1,
+      );
+      const floorDepth = this.skinned
+        ? this.skinned.getFloorDepth(this.corpseFloor)
+        : this.bodyFloorDepth();
       const targetLift = Math.min(0.11, Math.max(0, -floorDepth));
       this.floorLift += (targetLift - this.floorLift) * (dt > 0 ? 1 - Math.exp(-16 * dt) : 1);
       if (this.rag.settled && Math.abs(targetLift - this.floorLift) < 1e-4) {
@@ -2340,7 +2356,7 @@ export class BotModel {
     // Track soft contact shadow smoothly beneath the fallen chest/pelvis midpoint
     const midX = 0.5 * (this.rag.x[RG_CHEST] + this.rag.x[RG_PELVIS]) - this.group.position.x;
     const midZ = 0.5 * (this.rag.z[RG_CHEST] + this.rag.z[RG_PELVIS]) - this.group.position.z;
-    this.shadow.position.set(midX, 0.012, midZ);
+    this.shadow.position.set(midX, this.corpseFloor + 0.012, midZ);
     this.shadow.scale.set(1.65, 1.35, 1);
     this.shadow.visible = true;
 
@@ -2354,10 +2370,13 @@ export class BotModel {
     this.group.visible = t < 6.0;
   }
 
-  /** Lowest Y among visible body segment meshes in world space (non-positive). */
+  /** Height of the floor the fallen body lies on. */
+  private corpseFloor = 0;
+
+  /** Lowest Y among visible body segment meshes relative to that floor (non-positive). */
   private bodyFloorDepth(): number {
     this.group.updateMatrixWorld(true);
-    let minY = 0;
+    let minY = this.corpseFloor;
     for (let i = 0; i < this.bodyMeshes.length; i++) {
       const e = this.bodyMeshes[i].matrixWorld.elements;
       const s = this.bodySamples[i];
@@ -2366,7 +2385,7 @@ export class BotModel {
         if (wy < minY) minY = wy;
       }
     }
-    return minY;
+    return minY - this.corpseFloor;
   }
 
   private stepDroppedGun(dt: number): void {
@@ -2387,8 +2406,9 @@ export class BotModel {
     const wz = this.group.position.z + this.gunPos.z;
     const r = 0.14;
     let supportY = 0;
-    for (let i = 0; i < SOLIDS.length; i++) {
-      const s = SOLIDS[i];
+    const solids = solidsNear(SOLIDS, wx, wz);
+    for (let i = 0; i < solids.length; i++) {
+      const s = solids[i];
       if (wx + r <= s.minX || wx - r >= s.maxX || wz + r <= s.minZ || wz - r >= s.maxZ) continue;
       if (s.maxY < CEILING_Y - 0.25 && prevY - restY >= s.maxY - 0.08 && this.gunPos.y - restY <= s.maxY) {
         if (s.maxY > supportY) supportY = s.maxY;
@@ -2400,6 +2420,11 @@ export class BotModel {
       const pB = wz + r - s.minZ;
       const pF = s.maxZ - (wz - r);
       const m = Math.min(pL, pR, pB, pF);
+      // Shallower from above than from any side: it is a floor, not a wall.
+      if (s.maxY - (this.gunPos.y - restY) < m) {
+        supportY = Math.max(supportY, s.maxY);
+        continue;
+      }
       if (m === pL) { this.gunPos.x -= pL; this.gunVel.x = -Math.abs(this.gunVel.x) * 0.35; }
       else if (m === pR) { this.gunPos.x += pR; this.gunVel.x = Math.abs(this.gunVel.x) * 0.35; }
       else if (m === pB) { this.gunPos.z -= pB; this.gunVel.z = -Math.abs(this.gunVel.z) * 0.35; }
