@@ -1,0 +1,148 @@
+/**
+ * The ground between the mansion and the edges of the map: three lanes from
+ * lodge to lodge.
+ *
+ *   North  the forecourt: fountain, parked cars, a guest cottage at each end
+ *   Middle carriage houses with a loft, then the mansion itself
+ *   South  vineyard rows and orchards round a bandstand
+ *
+ * Garden walls part the lanes and each has three gaps, so you can always change
+ * lane, but never see from one end of the map to the other. Same plan metres as
+ * `map-long-second.ts`, already spread out. The east half is written down and
+ * the west half mirrors it.
+ */
+import type { Box, Kit } from './map-long-second';
+
+const LOW = -2.6;
+
+/** Walls, floors and stairs. */
+export function groundsStructure({ B, wall, stair, both, minus }: Kit): Box[] {
+  const named = (list: Box[], name: string): Box[] => list.map((b) => [b[0], b[1], b[2], b[3], b[4], b[5], b[6], name]);
+  const slabs = (r: number[], holes: number[][], y0: number, y1: number, name: string): Box[] =>
+    minus(r, holes).map((q) => B(q[0], q[1], q[2], q[3], y0, y1, 'stone', name));
+
+  const carriageHouse: Box[] = [
+    ...wall('x', 24, -14, -2, 0, 3.3, [[-12.5, -10.5, 'w'], [-6, -4, 'd']], 'stone'),
+    ...wall('x', 35.5, -14, -2, 0, 3.3, [[-12, -10, 'd'], [-6, -4, 'w']], 'stone'),
+    ...wall('z', -14, 24.5, 35.5, 0, 3.3, [[30, 32.4, 'd']], 'stone'),
+    ...wall('z', -2.5, 24.5, 35.5, 0, 3.3, [[28, 31, 'o']], 'stone'),
+    ...stair([24.6, 26.6, -12, -7.8], 0, 3.6, '-z'),
+    ...slabs([24, 36, -14, -2], [[24.5, 26.7, -12, -7.8]], 3.3, 3.6, 'floor'),
+    ...wall('x', 26.7, -11, -7.8, 3.6, 4.6, [], 'thin', 0.15),
+    ...wall('z', -7.8, 24.5, 26.85, 3.6, 4.6, [], 'thin', 0.15),
+    ...wall('x', 24, -14, -2, 3.6, 6.4, [[-12.5, -10.5, 'w'], [-6.5, -3.5, 'w']], 'stone'),
+    ...wall('x', 35.5, -14, -2, 3.6, 6.4, [[-12, -9.5, 'w'], [-6, -3.5, 'w']], 'stone'),
+    ...wall('z', -14, 24.5, 35.5, 3.6, 6.4, [[29, 31.5, 'w']], 'stone'),
+    ...wall('z', -2.5, 24.5, 35.5, 3.6, 6.4, [[28, 31, 'd']], 'stone'),
+    B(23.6, 36.4, -14.4, -1.6, 6.4, 6.75, 'stone', 'lodge roof'),
+    // The loft's balcony, and a second way up to it from the garden.
+    B(27, 32, -2, 0, 3.3, 3.6, 'stone', 'balcony'),
+    ...stair([32, 36.2, -1.9, -0.1], 0, 3.6, '-x'),
+    ...wall('z', -0.2, 27, 32, 3.6, 4.6, [], 'stone', 0.2),
+    ...wall('x', 27, -2, -0.2, 3.6, 4.6, [], 'stone', 0.2),
+  ];
+
+  const cottage: Box[] = [
+    ...wall('x', 24, -41, -32, 0, 2.8, [[-38, -36, 'd']], 'stone'),
+    ...wall('x', 33.5, -41, -32, 0, 2.8, [[-36.5, -34.5, 'w']], 'stone'),
+    ...wall('z', -41, 24.5, 33.5, 0, 2.8, [[28, 30, 'd']], 'stone'),
+    ...wall('z', -32.5, 24.5, 33.5, 0, 2.8, [[25.5, 27.5, 'w'], [30, 32, 'd']], 'stone'),
+    B(24, 34, -41, -32, 2.8, 3.1, 'stone', 'balcony'),
+    B(34, 36, -38, -36, 2.8, 3.1, 'stone', 'balcony'),
+    ...stair([34, 36, -36, -32], 0, 3.1, '-z'),
+    ...wall('x', 24, -41, -32, 3.1, 4.1, [], 'stone', 0.3),
+    ...wall('x', 33.7, -41, -32, 3.1, 4.1, [[-38, -36, 'o']], 'stone', 0.3),
+    ...wall('z', -41, 24.3, 33.7, 3.1, 4.1, [], 'stone', 0.3),
+    ...wall('z', -32.3, 24.3, 33.7, 3.1, 4.1, [], 'stone', 0.3),
+  ];
+
+  const lanes: Box[] = [
+    // north | middle | south
+    ...named(wall('z', -23, 19, 45, 0, 2.4, [[21, 24.5, 'o'], [31, 34.5, 'o'], [40, 43, 'o']], 'stone'), 'garden wall'),
+    ...named(wall('z', 5, 19, 45, 0, 2.4, [[20, 23.5, 'o'], [31, 35, 'o'], [41, 44, 'o']], 'stone'), 'garden wall'),
+    // Nobody shoots into a lodge from across the lane.
+    B(41, 41.5, -8.4, -0.8, 0, 3.1, 'stone', 'screen wall'),
+    B(39, 39.5, -34, -27, 0, 2.4, 'stone', 'garden wall'),
+    B(38.5, 39, 14, 20, 0, 2.4, 'stone', 'garden wall'),
+    // The coast road's wall carries on, with two more ways through.
+    ...wall('z', -48.5, 20, 46, 0, 2.6, [[29, 33, 'o'], [42, 46, 'o']], 'stone'),
+    // A second stair down to the sand.
+    ...stair([28, 32, 36, 39.2], LOW, 0, '-z'),
+  ];
+
+  const bandstand: Box[] = [
+    B(-4.8, 4.8, 18.2, 26.8, 0, 0.3, 'stone', 'landing'),
+    B(-4.2, 4.2, 18.8, 26.2, 0.3, 0.6, 'stone', 'landing'),
+    B(-4.5, 4.5, 18.5, 26.5, 3.9, 4.2, 'stone', 'lodge roof'),
+    B(-2.8, 2.8, 20.1, 24.9, 4.2, 4.7, 'stone', 'lodge roof'),
+  ];
+  return [...both([...carriageHouse, ...cottage, ...lanes]), ...bandstand];
+}
+
+/** Openings the cliff rail needs for the new beach stairs. */
+export const RAIL_GAPS: [number, number, 'o'][] = [[-32, -28, 'o'], [28, 32, 'o']];
+
+/** Things standing about in the lanes. Cars need a name each: a name is one model. */
+export function groundsObstacles({ B, car, both, mx }: Kit): [string, Box[]][] {
+  const list: [string, Box[]][] = [
+    ['Fountain', [B(-2.7, 2.7, -36, -30.6, 0, 0.7, 'hard'), B(-0.6, 0.6, -33.9, -32.7, 0.7, 3, 'hard')]],
+    ['Forecourt hedges', both([B(5, 10.6, -26.6, -25.8, 0, 1.35, 'soft'), B(13, 17.6, -31, -30.2, 0, 2.1, 'soft'), B(4.4, 8.8, -41.4, -40.6, 0, 1.35, 'soft')])],
+    ['Avenue hedges', both([B(19.4, 20.2, -20, -14.6, 0, 1.35, 'soft'), B(19.4, 20.2, -1.6, 3.6, 0, 1.35, 'soft')])],
+    ['Stone planters', both([B(14.2, 16.8, -36.5, -35.5, 0, 1.35, 'hard'), B(36.8, 39.4, -21, -20, 0, 1.35, 'hard')])],
+    ['Bandstand columns', both([B(3.4, 3.9, 19.1, 19.6, 0.6, 3.9, 'hard'), B(3.4, 3.9, 22.2, 22.7, 0.6, 3.9, 'hard'), B(3.4, 3.9, 25.4, 25.9, 0.6, 3.9, 'hard')])],
+    ['Bandstand crates', [B(-1.3, 1.3, 21.9, 23.1, 0.6, 1.95, 'thin')]],
+    ['Vineyard trellis', both([
+      B(25, 32, 9, 9.8, 0, 2.1, 'soft'), B(34.5, 41, 11.4, 12.2, 0, 2.1, 'soft'),
+      B(25, 29.4, 13.6, 14.4, 0, 2.1, 'soft'), B(31.6, 37, 16.4, 17.2, 0, 2.1, 'soft'),
+      B(25, 32, 19.6, 20.4, 0, 2.1, 'soft'), B(34.5, 41, 22.6, 23.4, 0, 2.1, 'soft'),
+      B(25, 30, 25.2, 26, 0, 2.1, 'soft'),
+    ])],
+    ['Orchard trees', both([[15.4, 18.6], [19.4, 21.6], [15, 24.6], [20.6, 27], [21.8, 17.2], [43.4, 26.4], [22.4, -27.4], [37.4, -43.4], [38.2, -17.6]].map(([x, z]) => B(x - 0.25, x + 0.25, z - 0.25, z + 0.25, 0, 3.4, 'hard')))],
+    ['Wine crates', both([B(17, 18.4, 23.4, 24.8, 0, 1.35, 'thin'), B(33.2, 34.6, 24.8, 26.2, 0, 1.35, 'thin'), B(10.4, 11.8, 26.4, 27.8, 0, 1.35, 'thin')])],
+    ['Hay bales', both([B(28.2, 30.6, -10.4, -8.8, 0, 1.35, 'thin'), B(33.4, 35.2, -5.4, -3.6, 0, 1.35, 'thin'), B(37.6, 39.6, -4.4, -2.2, 0, 1.35, 'thin'), B(30.6, 32.8, -8.2, -6.6, 3.6, 4.7, 'thin')])],
+    ['Cottage table', both([B(27.6, 30, -37.6, -36.2, 0, 0.95, 'thin')])],
+    ['Delivery crates', both([B(36.6, 38.4, -47.6, -45.8, 0, 2.3, 'thin'), B(38.4, 39.8, -47.6, -46.2, 0, 1.35, 'thin'), B(24.4, 26, -46.6, -45, 0, 1.35, 'thin')])],
+    ['Road barriers', both([B(27.2, 30.2, -51.6, -51, 0, 0.95, 'hard'), B(38.4, 41.4, -56, -55.4, 0, 0.95, 'hard')])],
+    ['Beach boulders', both([B(21.6, 24.4, 39.8, 42.4, LOW, LOW + 2.1, 'hard'), B(37, 40, 41.6, 44.4, LOW, LOW + 1.4, 'hard')])],
+    ['Beach huts', both([B(25.4, 27.6, 42.6, 45, LOW, LOW + 2.5, 'thin'), B(32.8, 35, 42.6, 45, LOW, LOW + 2.5, 'thin')])],
+    ['Beach crates', both([B(41.6, 43, 38.2, 39.6, LOW, LOW + 1.35, 'thin')])],
+  ];
+  // Guests' cars: a full forecourt, and more left along the lanes and the road.
+  const parked: [string, number, number, boolean][] = [
+    ['sports', 7.4, -30.2, false], ['vintage', 8.2, -36.6, true], ['taxi', 12.4, -40.2, false],
+    ['sports', 38.6, -13.6, true], ['vintage', 20.2, -10.6, false], ['vintage', 24.2, -56.4, true], ['sports', 34, -53.6, false],
+    ['taxi', 39.6, -39.4, false],
+  ];
+  parked.forEach(([kind, x, z, flip], i) => {
+    const boxes = car(x, z, flip);
+    list.push([`Parked ${kind} car ${i * 2 + 1}`, boxes], [`Parked ${kind} car ${i * 2 + 2}`, boxes.map((b) => mx(b))]);
+  });
+  return list;
+}
+
+/** Weapons and grenades that make the outer lanes worth taking. East side; west mirrors. */
+export const LANE_PICKUPS: [number, number, number, 1 | 2 | 3 | 4 | 5, string][] = [
+  [30, -4.6, 3.6, 5, 'AWP'],
+  [29, -34.6, 0, 2, 'M4A1'],
+  [30.6, 22, 0, 1, 'AK-47'],
+  [21.5, -4.6, 0, 3, 'MP5'],
+  [30, 41.2, LOW, 1, 'AK-47'],
+];
+export const LANE_GRENADES: [number, number, number, 'he' | 'smoke' | 'flash'][] = [
+  [28.8, -39.4, 3.1, 'he'], [33.4, -11, 0, 'he'], [22, 8.4, 0, 'smoke'], [11.6, -33.4, 0, 'smoke'], [27.6, 17, 0, 'flash'], [42, -26, 0, 'flash'],
+];
+/** Free-for-all spots out in the lanes. */
+export const LANE_SPAWNS: [number, number][] = [
+  [27, -39], [-27, -39], [33, -8], [-33, -8], [27, 28], [-27, 28], [22, -18], [-22, -18], [16, -42], [-16, -42],
+];
+
+/** x0, x1, z0, z1, name: callouts, first match wins. East side; west mirrors. */
+export const LANE_PLACES: [number, number, number, number, string, string][] = [
+  [23.5, 36.5, -14.5, 0, 'Coach house', 'Stables'],
+  [23.5, 36.5, -41.5, -31.5, 'Guest house', 'Gate house'],
+  [18.5, 45, -48.5, -23, 'East drive', 'West drive'],
+  [18.5, 24, -23, 5, 'East avenue', 'West avenue'],
+  [36, 45, -23, 5, 'East yard', 'West yard'],
+  [24, 45, 5, 30, 'Vineyard', 'Vines'],
+  [13, 24, 5, 30, 'Orchard', 'Olive grove'],
+];

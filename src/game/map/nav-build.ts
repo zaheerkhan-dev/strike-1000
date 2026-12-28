@@ -93,10 +93,26 @@ export function* waypointSteps(solids: AABB[], seed: Seed, noGo: Region[] = []):
   const order = spots.map((_, i) => i).sort((a, b) =>
     spots[b].next.length - spots[a].next.length || ((a * 2654435761) >>> 0) - ((b * 2654435761) >>> 0));
   const chosen: number[] = [];
+  /** Chosen nodes by 7 m square, so a big map does not compare every pair. */
+  const squares = new Map<number, number[]>();
+  const squareOf = (x: number, z: number): number => Math.floor(x / LINK_RADIUS) * 512 + Math.floor(z / LINK_RADIUS);
+  const nearby = function* (s: Spot): Generator<number, void> {
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dz = -1; dz <= 1; dz++) yield* squares.get(squareOf(s.x + dx * LINK_RADIUS, s.z + dz * LINK_RADIUS)) ?? [];
+    }
+  };
+  const anyNear = (s: Spot, test: (n: Spot) => boolean): boolean => {
+    for (const n of nearby(s)) if (test(spots[chosen[n]])) return true;
+    return false;
+  };
   const clear = (a: Spot, b: Spot): boolean =>
     Math.abs(walkLine(solids, a.x, a.y, a.z, b.x, b.z, CLEARANCE) - b.y) < 0.3 && !crosses(a, b);
   const pick = (i: number): void => {
     if (spots[i].node >= 0) return;
+    const key = squareOf(spots[i].x, spots[i].z);
+    const square = squares.get(key);
+    if (square) square.push(chosen.length);
+    else squares.set(key, [chosen.length]);
     spots[i].node = chosen.length;
     chosen.push(i);
   };
@@ -113,16 +129,13 @@ export function* waypointSteps(solids: AABB[], seed: Seed, noGo: Region[] = []):
   }
   for (const i of order) {
     const s = spots[i];
-    if (isCover[i] && !chosen.some((c) => Math.hypot(spots[c].x - s.x, spots[c].z - s.z, spots[c].y - s.y) < COVER_SPACING)) pick(i);
+    if (isCover[i] && !anyNear(s, (n) => Math.hypot(n.x - s.x, n.z - s.z, n.y - s.y) < COVER_SPACING)) pick(i);
   }
   let done = 0;
   for (const i of order) {
     if (done++ % 16 === 0) yield;
     const s = spots[i];
-    if (!chosen.some((c) => {
-      const n = spots[c];
-      return Math.hypot(n.x - s.x, n.z - s.z) < COVER_RADIUS && Math.abs(n.y - s.y) < 3 && clear(s, n);
-    })) pick(i);
+    if (!anyNear(s, (n) => Math.hypot(n.x - s.x, n.z - s.z) < COVER_RADIUS && Math.abs(n.y - s.y) < 3 && clear(s, n))) pick(i);
   }
 
   /* 3 — links */
@@ -134,7 +147,8 @@ export function* waypointSteps(solids: AABB[], seed: Seed, noGo: Region[] = []):
   const linkPairs = function* (from: number): Generator<void, void> {
     for (let a = from; a < chosen.length; a++) {
       if (a % 8 === 0) yield;
-      for (let b = 0; b < a; b++) {
+      for (const b of nearby(spots[chosen[a]])) {
+        if (b >= a) continue;
         const p = spots[chosen[a]];
         const q = spots[chosen[b]];
         if (Math.hypot(p.x - q.x, p.z - q.z) < LINK_RADIUS && Math.abs(p.y - q.y) < 4 && clear(p, q) && clear(q, p)) link(a, b);

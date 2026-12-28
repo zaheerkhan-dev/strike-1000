@@ -7,12 +7,18 @@
  * `LIFT` on the way out. The west and east halves mirror each other: CT spawn
  * west, T spawn east.
  *
+ * The house and the edges of the grounds are written here as they were first
+ * drawn, close together. `spread.ts` then moves the edges out, and
+ * `map-grounds.ts` adds the three lanes that fill the space.
+ *
  * Stage 0 is the party. Stage 1 is the frozen explosion, and stages 2-4 follow
  * its three time slips: a car drops on the terrace, the wave falls back into
  * the pool, a slab of roof crashes into the crater. `BombEvent` plays them.
  */
 import type { AABB, GrenadeKind, GrenadePickupDef, WeaponId, WeaponPickupDef } from '../types';
 import { setSunk, type MapDef, type Region, type SpawnPoint, type Water } from './map-def';
+import { groundsObstacles, groundsStructure, LANE_GRENADES, LANE_PICKUPS, LANE_SPAWNS, RAIL_GAPS } from './map-grounds';
+import { hangsByHouse, OUT_NORTH, OUT_SOUTH, OUT_X, spreadX, spreadZ } from './spread';
 
 export const LIFT = 2.6;
 type Stage = 0 | 1 | 2 | 3 | 4;
@@ -20,7 +26,7 @@ type Mat = 'stone' | 'plaster' | 'hard' | 'thin' | 'soft' | 'glass';
 /** x0, x1, z0, z1 */
 type Rect = readonly number[];
 /** x0, x1, z0, z1, y0, y1, material, name */
-type Box = [number, number, number, number, number, number, Mat, string];
+export type Box = [number, number, number, number, number, number, Mat, string];
 /** from, to, kind: `d` door (2.4 m), `w` window (1 m sill), `g` half-shut garage door, `o` full gap */
 type Opening = [number, number, 'd' | 'w' | 'g' | 'o'];
 /** Under this you have to slide. */
@@ -34,6 +40,10 @@ const W = 28;
 const N = -38;
 const S = 22;
 const SEA = 34;
+/** The edges once the grounds are spread out. */
+const EAST = W + OUT_X;
+const NORTH = N - OUT_NORTH;
+const SHORE = SEA - 2 + OUT_SOUTH;
 
 const B = (x0: number, x1: number, z0: number, z1: number, y0: number, y1: number, m: Mat, n = ''): Box =>
   [x0, x1, z0, z1, y0, y1, m, n];
@@ -123,6 +133,28 @@ function car(x: number, z: number, flip = false, h = 1.45): Box[] {
     : [[0, 1.2, 1.05, 'thin'], [1.2, 3.2, h, 'thin'], [3.2, 4.5, 1, 'hard']];
   return parts.map(([a, b, y, m]) => B(x + a, x + b, z, z + 1.85, 0, y, m));
 }
+
+const TOOLS = { B, wall, stair, car, both, mx, minus };
+export type Kit = typeof TOOLS;
+
+/** Boxes that touch or nearly touch are one thing, and move as one. */
+function spreadThing(boxes: Box[]): Box[] {
+  const group = boxes.map((_, i) => i);
+  const root = (i: number): number => (group[i] === i ? i : (group[i] = root(group[i])));
+  const near = (a: Box, b: Box): boolean => a[0] < b[1] + 1 && b[0] < a[1] + 1 && a[2] < b[3] + 1 && b[2] < a[3] + 1;
+  for (let i = 0; i < boxes.length; i++) for (let j = 0; j < i; j++) if (near(boxes[i], boxes[j])) group[root(i)] = root(j);
+  return boxes.map((b, i) => {
+    const mates = boxes.filter((_, j) => root(j) === root(i));
+    const mid = (k: number): number => (Math.min(...mates.map((m) => m[k])) + Math.max(...mates.map((m) => m[k + 1]))) / 2;
+    const dx = spreadX(mid(0)) - mid(0);
+    const dz = spreadZ(mid(2)) - mid(2);
+    return [b[0] + dx, b[1] + dx, b[2] + dz, b[3] + dz, b[4], b[5], b[6], b[7]];
+  });
+}
+
+/** Walls and ground stretch where the map was pulled apart. */
+const spreadBuilt = (b: Box): Box =>
+  hangsByHouse((b[0] + b[1]) / 2, b[4], (b[2] + b[3]) / 2) ? b : [spreadX(b[0]), spreadX(b[1]), spreadZ(b[2]), spreadZ(b[3]), b[4], b[5], b[6], b[7]];
 
 /* ------------------------------------------------------------ floor plan */
 
@@ -214,7 +246,7 @@ const OBSTACLES: [string, 'a' | 'p' | 'f', string, Box[]][] = [
 /** Hangs over the middle of the hall. */
 export const CHANDELIER = { x: 0, z: -10.7 };
 /** The zip line, by the height of the hands: from behind the garden bar down to the beach. */
-export const ZIP = { from: { x: 1.2, y: 4.2 + LIFT, z: 19.4 }, to: { x: 2.2, y: LOW + 2.4 + LIFT, z: 30.6 } };
+export const ZIP = { from: { x: 1.2, y: 4.2 + LIFT, z: 19.4 + OUT_SOUTH }, to: { x: 2.2, y: LOW + 2.4 + LIFT, z: 30.6 + OUT_SOUTH } };
 /** Where the flooded tunnel and the grates end and the water stands there anyway: x0, x1, z0, z1. */
 export const WATER_WALLS: Rect[] = [[4, 6.2, -4.5, -4.5], [-8, -8, 8, 10], [8, 8, 8, 10]];
 
@@ -248,7 +280,6 @@ function mansionBoxes(stage: Stage): Box[] {
   for (const r of both<Rect>([[-W, -W + 0.5, S, SEA]])) add(r, LOW, 4, 'stone', 'edge');
   add([-W + 0.5, W - 0.5, SEA - 2.5, SEA - 2], LOW, 4, 'stone', 'sea edge');
   o.push(...wall('z', -26.5, -W + 0.5, W - 0.5, 0, 2.6, [[-20, -17, 'o'], [-11.2, -8.6, 'o'], [8.6, 11.2, 'o'], [17, 20, 'o']], 'stone'));
-  o.push(...wall('z', 21.5, -W + 0.5, W - 0.5, 0, 1, [[-16, -14, 'o'], [14, 16, 'o'], [-24, -21.65, 'o'], [21.65, 24, 'o']], 'stone'));
 
   /* spawn lodges and the garden walls that screen them */
   o.push(...both([
@@ -258,7 +289,6 @@ function mansionBoxes(stage: Stage): Box[] {
     B(-28, -19, -11.5, 2, 2.8, 3.1, 'stone', 'lodge roof'),
     B(-17.4, -16.9, -7.4, -1.8, 0, 3.1, 'stone', 'screen wall'),
     B(-14.5, -14, -1.2, 5.4, 0, 2.4, 'stone', 'garden wall'),
-    B(-19, -18.5, -26, -22.4, 0, 2.4, 'stone', 'garden wall'),
     B(-16, -14, 22, 25, LOW, 2.6, 'stone', 'cliff buttress'),
   ]));
 
@@ -350,10 +380,18 @@ function mansionBoxes(stage: Stage): Box[] {
   }
 
   add([-0.8, 0.8, -11.8, -10.2], LOW, LOW + 1.35, 'hard', 'time machine');
+  const out = o.map(spreadBuilt);
+  // The cliff rail, once spread, has its own openings: slipways, landings and the new stairs.
+  const rail: Opening[] = [[-16, -14, 'o'], [14, 16, 'o'], [-24 - OUT_X, -21.65 - OUT_X, 'o'], [21.65 + OUT_X, 24 + OUT_X, 'o'], ...RAIL_GAPS];
+  out.push(...wall('z', 21.5 + OUT_SOUTH, spreadX(-W + 0.5), spreadX(W - 0.5), 0, 1, rail, 'stone'), ...groundsStructure(TOOLS));
+  const named = (name: string, boxes: Box[]): void => {
+    for (const b of boxes) out.push(B(b[0], b[1], b[2], b[3], b[4], b[5], b[6], name));
+  };
   for (const [, when, name, boxes] of OBSTACLES) {
-    if (when === 'a' || (when === 'f') === frozen) for (const b of boxes) o.push(B(b[0], b[1], b[2], b[3], b[4], b[5], b[6], name));
+    if (when === 'a' || (when === 'f') === frozen) named(name, spreadThing(boxes));
   }
-  return o.filter((b) => b[5] > b[4]);
+  for (const [name, boxes] of groundsObstacles(TOOLS)) named(name, boxes);
+  return out.filter((b) => b[5] > b[4]);
 }
 
 /* ----------------------------------------------------------- engine data */
@@ -378,7 +416,7 @@ function toSolid([x0, x1, z0, z1, y0, y1, mat, name]: Box): AABB {
 }
 
 const face = (x: number, z: number, tx: number, tz: number): number => Math.atan2(-(tx - x), -(tz - z));
-const spawn = (x: number, z: number, y = 0, tx = 0, tz = -9): SpawnPoint => ({ x, z, y: y + LIFT, yaw: face(x, z, tx, tz) });
+const spawn = (x: number, z: number, y = 0, tx = 0, tz = -9): SpawnPoint => ({ x: spreadX(x), z: spreadZ(z), y: y + LIFT, yaw: face(spreadX(x), spreadZ(z), tx, tz) });
 
 const WEST: [number, number][] = [
   [-26.4, -9.6], [-26.4, -7.4], [-26.4, -5.2], [-26.4, -3], [-26.4, -0.8],
@@ -391,6 +429,7 @@ const OPEN: SpawnPoint[] = [
   ...([[-25, -36.4], [25, -36.8], [-7, -34], [11, -32.6], [-25.4, -20], [25.4, -20], [-25.4, 12], [25.4, 12], [-6, 20], [6, 20]] as [number, number][])
     .map(([x, z]) => spawn(x, z)),
   ...([[-25.6, 29], [25.6, 29], [-12.2, 17], [12.2, 17]] as [number, number][]).map(([x, z]) => spawn(x, z, LOW)),
+  ...LANE_SPAWNS.map(([x, z]) => ({ x, z, y: LIFT, yaw: face(x, z, 0, -9) })),
 ];
 
 /** The strong rifle sits where both teams must fight for it; the rest mirror. */
@@ -458,49 +497,34 @@ const water = (r: Rect, stage: Stage): Water =>
 const DEEP: Region[] = ([[POOL[0], POOL[1], POOL[2] - 0.5, 12.4], [TUNNEL[0] - 0.3, TUNNEL[1] + 0.3, TUNNEL[2] - 0.3, TUNNEL[3] + 1], GRATE, mx(GRATE)] as Rect[])
   .map((r) => ({ minX: r[0], maxX: r[1], minZ: r[2], maxZ: r[3], minY: -1, maxY: LIFT - 0.9 }));
 
-/** The small size plays between the garage wall and the cliff rail. */
-const ROAD_EDGE = -26.5;
-const CLIFF_EDGE = 21.5;
-const onSmall = (z: number): boolean => z > ROAD_EDGE && z < CLIFF_EDGE;
-
-/** Shut doors across the road, and a rail you cannot jump above the beach. */
-function smallWalls(): Box[] {
-  return [
-    ...([[-20, -17], [-11.2, -8.6], [8.6, 11.2], [17, 20]] as const).map(([a, b]) => B(a, b, ROAD_EDGE, ROAD_EDGE + 0.5, 0, 2.6, 'hard', 'garage door')),
-    ...([[-24, -21.65], [21.65, 24], [-16, -14], [14, 16]] as const).map(([a, b]) => B(a, b, CLIFF_EDGE, CLIFF_EDGE + 0.4, 0, 2.2, 'hard', 'garage door')),
-    ...both([B(-13.5, -11, CLIFF_EDGE - 0.3, CLIFF_EDGE, LOW, -0.3, 'hard', 'grate')]),
-    B(-W + 0.5, W - 0.5, CLIFF_EDGE, CLIFF_EDGE + 0.4, LOW, 4, 'stone', 'sea edge'),
-  ];
-}
-
-export function buildLongSecond(stageNo = 0, small = false): MapDef {
+export function buildLongSecond(stageNo = 0): MapDef {
   const stage = stageNo as Stage;
   const frozen = stage > 0;
-  const solids = [...mansionBoxes(stage), ...(small ? smallWalls() : [])].map(toSolid);
+  const solids = mansionBoxes(stage).map(toSolid);
   for (const s of solids) if (s.name === 'chandelier') setSunk(s, true);
   const pickups: WeaponPickupDef[] = [
     ...PICKUPS.map(([x, z, y, weapon, label], i) => {
       const [px, pz, py] = frozen && i === 0 ? AFTER_BOMB.awp : [x, z, y];
-      return { x: px, z: pz, y: py + LIFT, weapon, label };
+      return { x: spreadX(px), z: spreadZ(pz), y: py + LIFT, weapon, label };
     }),
     ...PAIRED_PICKUPS.flatMap(([x, z0, y, weapon, label]) => {
       // Crater rubble lands on one of the cellar guns.
       const z = frozen && y === LOW && z0 === -7 ? -6.2 : z0;
-      return [-x, x].map((px) => ({ x: px, z, y: y + LIFT, weapon, label }));
+      return [-x, x].map((px) => ({ x: spreadX(px), z: spreadZ(z), y: y + LIFT, weapon, label }));
     }),
+    ...LANE_PICKUPS.flatMap(([x, z, y, weapon, label]) => [-x, x].map((px) => ({ x: px, z, y: y + LIFT, weapon, label }))),
   ];
   const grenadePickups: GrenadePickupDef[] = [
     ...GRENADES.map(([x, z, y, kind]) => {
       const [px, pz, py] = frozen && kind === 'smoke' ? AFTER_BOMB.smoke : [x, z, y];
-      return { x: px, z: pz, y: py + LIFT, kind };
+      return { x: spreadX(px), z: spreadZ(pz), y: py + LIFT, kind };
     }),
-    ...PAIRED_GRENADES.flatMap(([x, z, y, kind]) => [-x, x].map((px) => ({ x: px, z, y: y + LIFT, kind }))),
+    ...PAIRED_GRENADES.flatMap(([x, z, y, kind]) => [-x, x].map((px) => ({ x: spreadX(px), z: spreadZ(z), y: y + LIFT, kind }))),
+    ...LANE_GRENADES.flatMap(([x, z, y, kind]) => [-x, x].map((px) => ({ x: px, z, y: y + LIFT, kind }))),
   ];
-  const keep = <T extends { z: number }>(list: T[]): T[] => (small ? list.filter((p) => onSmall(p.z)) : list);
   return {
     id: 'long-second',
     stage,
-    small,
     lastStage: 4,
     danger: frozen ? [] : HOUSE,
     wet: stage === 1 || stage === 2 ? [] : [water(POOL, stage), water(TUNNEL, stage)],
@@ -514,13 +538,13 @@ export function buildLongSecond(stageNo = 0, small = false): MapDef {
     brickSolids: solids.filter((s) => s.kind === 'brick'),
     ctSpawns: CT,
     tSpawns: T,
-    openSpawns: keep(OPEN),
-    pickups: keep(pickups),
-    grenadePickups: keep(grenadePickups),
+    openSpawns: OPEN,
+    pickups,
+    grenadePickups,
     torches: [],
     waypoints: null,
     ceiling: 400,
-    clamp: { minX: -W + 0.5, maxX: W - 0.5, minZ: N + 0.5, maxZ: SEA - 2.5 },
+    clamp: { minX: -EAST + 0.5, maxX: EAST - 0.5, minZ: NORTH + 0.5, maxZ: SHORE - 0.5 },
     levels: [
       { from: LOW + LIFT, floor: LOW + LIFT, name: 'BEACH' },
       { from: LIFT - 1.2, floor: LIFT, name: 'GARDEN' },
@@ -530,9 +554,9 @@ export function buildLongSecond(stageNo = 0, small = false): MapDef {
     meta: {
       name: 'The Long Second',
       designation: 'The Long Second',
-      width: W * 2,
-      depth: SEA - 2 - N,
-      bounds: { minX: -W, maxX: W, minZ: N, maxZ: SEA - 2 },
+      width: EAST * 2,
+      depth: SHORE - NORTH,
+      bounds: { minX: -EAST, maxX: EAST, minZ: NORTH, maxZ: SHORE },
     },
   };
 }

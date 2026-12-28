@@ -131,13 +131,14 @@ export const GRENADE_GRAVITY = 15.8;
 export const GRENADE_RADIUS = 0.085;
 
 export const HE_FUSE_TIME = 2.05;
-export const HE_MAX_DAMAGE = 98;
-export const HE_INNER_RADIUS = 1.25;
-export const HE_BLAST_RADIUS = 6.4;
+/** Kills outright within about four metres, hurts badly to six, and stings out to nine. */
+export const HE_MAX_DAMAGE = 190;
+export const HE_INNER_RADIUS = 2.6;
+export const HE_BLAST_RADIUS = 9;
 export const HE_WALL_BLAST_RADIUS = 3.4;
-export const HE_BRAZIER_BLAST_RADIUS = 3.8;
+export const HE_BRAZIER_BLAST_RADIUS = 5;
 /** Floor weapons are shoved a little further than lamps — they slide, not tumble. */
-export const HE_PICKUP_BLAST_RADIUS = 4.2;
+export const HE_PICKUP_BLAST_RADIUS = 5.6;
 export const HE_SMOKE_PART_RADIUS = 5.4;
 
 export const FLASH_FUSE_TIME = 1.45;

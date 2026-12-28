@@ -568,7 +568,7 @@ export class GameEngine {
     this.onFinale = opts.onFinale;
     this.touchMode = opts.settings.touchControls;
 
-    setActiveMap(opts.settings.map, opts.settings.botCount + 1);
+    setActiveMap(opts.settings.map);
     this.silly = ACTIVE_MAP.lastStage > 0 ? this.settings.silly : 'off';
     this.night = ACTIVE_MAP.lastStage > 0 && this.settings.night;
     if (ACTIVE_MAP.lastStage > 0) this.bomb = new BombEvent((cue, slip) => this.onBombCue(cue, slip), this.silly === 'broken' ? 'broken' : this.silly === 'bomb-first' ? 'reversed' : 'normal');
@@ -732,7 +732,8 @@ export class GameEngine {
       hurt: (who, amount, label, by, x, z, pen = 0.5) => this.hurtBy(who, amount, label, by, x, z, pen),
       blast: (x, y, z, strength, by) => {
         this.handleHeDetonate(x, y, z, by === PLAYER_REF, strength);
-        this.staticScene.triggerBlastLight(x, y + 0.6, z, 0xffa040, 60, 0.5, 18);
+        this.grenades.triggerHeVfx(x, y, z, 1.55);
+        this.staticScene.triggerBlastLight(x, y + 0.6, z, 0xffa040, 90, 0.7, 24);
         this.effects.spawnImpact(x, y, z, 0, 1, 0, 'stone', 3);
       },
       light: (x, y, z, color, peak, seconds, reach) => this.staticScene.triggerBlastLight(x, y, z, color, peak, seconds, reach),
@@ -1536,8 +1537,9 @@ export class GameEngine {
 
     // Camera blast shockwave punch scaled by proximity
     const pDist = Math.hypot(this.body.pos.x - x, this.body.pos.y + 0.9 - by, this.body.pos.z - z);
-    if (pDist < 12.5 && this.alive) {
-      const k = Math.pow(1 - pDist / 12.5, 1.6);
+    if (pDist < 20 && this.alive) {
+      const k = Math.pow(1 - pDist / 20, 1.6);
+      this.shake(k * 0.35);
       this.hurtPunchPitch += k * 0.095;
       this.hurtPunchRoll += (Math.random() < 0.5 ? -1 : 1) * k * 0.075;
       this.vibrate(Math.round(18 + k * 42));
@@ -1547,7 +1549,7 @@ export class GameEngine {
       if (dist >= reach) return 0;
       if (dist <= inner) return HE_MAX_DAMAGE * strength;
       const frac = 1 - (dist - inner) / (reach - inner);
-      return HE_MAX_DAMAGE * strength * frac * frac;
+      return HE_MAX_DAMAGE * strength * Math.pow(frac, 1.3);
     };
 
     // Player self-damage / blast damage (LOS checked against SOLIDS cover)
@@ -1606,13 +1608,13 @@ export class GameEngine {
          a fringe blast only staggers it. */
       if (!b.alive) {
         const f = Math.max(0, Math.min(1, dmg / HE_MAX_DAMAGE));
-        const speed = 3.2 + f * 5.4;
+        const speed = 4.2 + f * 7.4;
         const dx = b.pos.x - x;
         const dz = b.pos.z - z;
         const dl = Math.hypot(dx, dz) || 1;
         b.deathKickX = (dx / dl) * speed;
         b.deathKickZ = (dz / dl) * speed;
-        b.deathKickY = 1.5 + f * 2.5;
+        b.deathKickY = 2.2 + f * 4.2;
       }
     }
     if (hitEnemy && ownerIsPlayer) {
@@ -1636,7 +1638,7 @@ export class GameEngine {
       model.blastKick(x, by + 0.3, z, HE_BLAST_RADIUS, 8.2);
     }
     // Last, so whatever it sets off comes after its own damage.
-    this.mansion?.reactive.onBlast(x, by + 0.3, z, ownerId);
+    this.mansion?.onBlast(x, by + 0.3, z, ownerId);
   }
 
   /** M84 Stun / Flashbang detonation: LOS + angle stun for player (retinal burn-in + tinnitus) & bots! */

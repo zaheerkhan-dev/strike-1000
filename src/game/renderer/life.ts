@@ -9,6 +9,7 @@ import type { Host } from '../systems/host';
 import type { PerfProfile } from './perf-config';
 import { trimLife } from './life-trim';
 import { glowDisc } from './spark-cloud';
+import { Flock, PERCHES } from './birds';
 
 /** Plan heights, from the garden. */
 const UP = 3.6;
@@ -37,7 +38,6 @@ function scatter(seed: number): () => number {
 }
 
 interface Ball { mesh: THREE.Mesh; x: number; z: number; vx: number; vz: number }
-interface Bird { g: THREE.Group; wings: THREE.Mesh[]; home: THREE.Vector3; v: THREE.Vector3; t: number }
 /** A bottle or a lump of rubble that moves when somebody walks into it. */
 interface Loose { mesh: THREE.Mesh; home: THREE.Vector3; turn: THREE.Euler; v: THREE.Vector3; t: number }
 interface Fog { mesh: THREE.Mesh; c: CanvasRenderingContext2D; tex: THREE.CanvasTexture; axis: 'x' | 'z'; at: number; lo: number; hi: number }
@@ -64,7 +64,7 @@ export class Life {
   private globe: THREE.Mesh | null = null;
   private globeSpin = 0;
   private balls: Ball[] = [];
-  private birds: Bird[] = [];
+  readonly flock: Flock;
   private butterflies: { g: THREE.Group; wings: THREE.Mesh[]; x: number; y: number; z: number; p: number }[] = [];
   private steam: { s: THREE.Sprite; x: number; y: number; z: number; p: number; rise: number }[] = [];
   private fogs: Fog[] = [];
@@ -87,6 +87,7 @@ export class Life {
     this.group.name = 'life';
     this.group.add(this.party, this.after, this.grounds);
     this.lean = profile.id === 'turbo';
+    this.flock = new Flock(host, this.party);
     this.buildHall();
     this.buildBallroom();
     this.buildDining();
@@ -103,7 +104,7 @@ export class Life {
     this.buildLoose();
     trimLife({
       mesh: this.mesh.bind(this), box: this.box.bind(this), rod: this.rod.bind(this),
-      party: this.party, grounds: this.grounds, helmet: this.helmet, jelly: this.jelly, birds: this.birds,
+      party: this.party, grounds: this.grounds, helmet: this.helmet, jelly: this.jelly, birds: this.flock.birds,
       wood: this.wood, dark: this.dark, white: this.white, steel: this.steel, brass: this.brass, red: this.red, green: this.green,
     });
   }
@@ -486,10 +487,12 @@ export class Life {
 
   private buildRoof(): void {
     const p = this.party;
-    const grey = std(0x8b909a, 0.85);
+    const greys = [std(0x8b909a, 0.85), std(0x6f747e, 0.85), std(0xb9b4ac, 0.85)];
     const neck = std(0x4a6a66, 0.5, 0.3);
     const spots = [[-7.4, -4.3, 1], [-6.5, -4.3, 1], [-5.6, -4.3, 1], [5.9, -4.3, 1], [7.1, -4.3, 1], [-7.6, -12, 0], [7.4, -13, 0], [6.6, -8, 0]];
-    for (const [x, z, high] of spots) {
+    const homes = [...spots.map(([x, z, high]) => [x, LIFT + ROOF + (high ? 1.1 : 0.1), z]), ...PERCHES];
+    for (const [i, [x, y, z]] of homes.entries()) {
+      const grey = greys[i % 3];
       const g = new THREE.Group();
       const body = new THREE.Mesh(new THREE.SphereGeometry(0.1, 10, 8).scale(0.85, 0.85, 1.45), grey);
       const head = new THREE.Mesh(new THREE.SphereGeometry(0.052, 8, 6), neck);
@@ -504,11 +507,8 @@ export class Life {
         return wing;
       });
       g.add(body, head, beak);
-      const home = new THREE.Vector3(x, LIFT + ROOF + (high ? 1.1 : 0.1), z);
-      g.position.copy(home);
       g.rotation.y = x * 2.3;
-      p.add(g);
-      this.birds.push({ g, wings, home, v: new THREE.Vector3(), t: -1 });
+      this.flock.add(g, wings, new THREE.Vector3(x, y, z));
     }
     // Two forgotten deckchairs.
     const canvas = std(0x2f8c94, 0.9);
@@ -651,23 +651,23 @@ export class Life {
     this.box(g, 0.2, 0.08, 0.08, 20.85, 0.05, -5.2, this.wood);
     // The coast road: broken glass, gravel, tyre marks and dropped fireworks.
     const glassy = new THREE.MeshStandardMaterial({ color: 0xd8f0ff, roughness: 0.05, metalness: 0.9 });
-    strew(g, new THREE.TetrahedronGeometry(0.035), glassy, 180, -26, 26, -36, -27.5, 0.012, 0.4);
-    strew(g, pebble, std(0x6d665c, 0.95), 260, -27, 27, -37.4, -26.8, 0.015, 3);
+    strew(g, new THREE.TetrahedronGeometry(0.035), glassy, 180, -50, 50, -58, -49.5, 0.012, 0.4);
+    strew(g, pebble, std(0x6d665c, 0.95), 260, -53, 53, -59.4, -48.8, 0.015, 3);
     const rubber = new THREE.MeshBasicMaterial({ color: 0x0b0a0a, transparent: true, opacity: 0.55, depthWrite: false });
-    for (const [x, z, a] of [[-12, -31, 0.14], [3, -30, -0.09], [17, -32, 0.2]]) {
+    for (const [x, z, a] of [[-12, -53, 0.14], [3, -52, -0.09], [17, -54, 0.2], [34, -55, -0.12], [-36, -53, 0.1], [8, -34, 0.3]]) {
       for (const off of [-0.35, 0.35]) {
         const mark = this.mesh(g, new THREE.PlaneGeometry(7, 0.16).rotateX(-Math.PI / 2), rubber, x, 0.011, z + off);
         mark.rotation.y = a;
       }
     }
     const tube = new THREE.CylinderGeometry(0.045, 0.045, 0.34, 8).rotateZ(Math.PI / 2);
-    strew(g, tube, this.red, 16, 3, 9, -29.5, -27, 0.045, 0.3);
-    strew(g, tube.clone(), std(0x1f4fb4, 0.5), 10, 3, 9.6, -29.8, -27, 0.045, 0.3);
+    strew(g, tube, this.red, 16, 3, 9, -51.5, -49, 0.045, 0.3);
+    strew(g, tube.clone(), std(0x1f4fb4, 0.5), 10, 3, 9.6, -51.8, -49, 0.045, 0.3);
     // The beach: shells, seaweed, stones and a coil of rope.
-    strew(g, new THREE.SphereGeometry(0.035, 7, 4).scale(1, 0.4, 1.2), std(0xf0dccb, 0.5), 140, -26, 26, 24, 30, -2.59);
-    strew(g, new THREE.PlaneGeometry(0.4, 0.07).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ color: 0x35521f, roughness: 0.6, side: THREE.DoubleSide }), 90, -26, 26, 27, 30.5, -2.585, 0.2);
-    strew(g, pebble.clone(), std(0x8d8478, 0.9), 200, -26, 26, 22.5, 30.5, -2.58, 3);
-    for (let i = 0; i < 3; i++) this.mesh(g, new THREE.TorusGeometry(0.28 - i * 0.04, 0.035, 8, 24).rotateX(Math.PI / 2), std(0xc8b27c, 0.95), -5, -2.56 + i * 0.05, 27.3);
+    strew(g, new THREE.SphereGeometry(0.035, 7, 4).scale(1, 0.4, 1.2), std(0xf0dccb, 0.5), 260, -52, 52, 37, 44, -2.59);
+    strew(g, new THREE.PlaneGeometry(0.4, 0.07).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ color: 0x35521f, roughness: 0.6, side: THREE.DoubleSide }), 170, -52, 52, 41, 44.5, -2.585, 0.2);
+    strew(g, pebble.clone(), std(0x8d8478, 0.9), 360, -52, 52, 36.5, 44.5, -2.58, 3);
+    for (let i = 0; i < 3; i++) this.mesh(g, new THREE.TorusGeometry(0.28 - i * 0.04, 0.035, 8, 24).rotateX(Math.PI / 2), std(0xc8b27c, 0.95), -5, -2.56 + i * 0.05, 41.3);
     // The terrace: glasses set down and forgotten, and napkins the breeze plays with.
     const flute = new THREE.CylinderGeometry(0.035, 0.012, 0.16, 8);
     const crystal = new THREE.MeshStandardMaterial({ color: 0xf6e7b0, roughness: 0.05, transparent: true, opacity: 0.6 });
@@ -679,9 +679,9 @@ export class Life {
       this.napkins.push({ mesh, x, z, p: r() * 6 });
     }
     // The siren on its mast, out by the road.
-    this.rod(g, 0.22, 13, -20, 6.5, -37.2, this.steel, 0.12);
+    this.rod(g, 0.22, 13, -20, 6.5, -59.2, this.steel, 0.12);
     for (const a of [0, 1, 2, 3]) {
-      const horn = this.mesh(g, new THREE.ConeGeometry(0.42, 0.9, 12, 1, true).rotateX(-Math.PI / 2).translate(0, 0, 0.5), this.red, -20, 12.8, -37.2);
+      const horn = this.mesh(g, new THREE.ConeGeometry(0.42, 0.9, 12, 1, true).rotateX(-Math.PI / 2).translate(0, 0, 0.5), this.red, -20, 12.8, -59.2);
       horn.rotation.y = (a * Math.PI) / 2;
     }
   }
@@ -714,10 +714,10 @@ export class Life {
     hang(new THREE.TorusGeometry(0.07, 0.008, 5, 10, 4.2), this.steel, 40, -12, 12, 2, 4.5, -14, -2);
     hang(new THREE.BoxGeometry(0.3, 0.035, 0.22), std(0x9a4a34, 0.8), 60, -16, 16, 5.5, 10, -26, -4);
     // Sparks and gravel lifted off the road, and spray that never fell on the beach.
-    hang(new THREE.SphereGeometry(0.016, 5, 4), ember, 160, -24, 24, 0.3, 3, -36, -27);
-    hang(new THREE.DodecahedronGeometry(0.035), std(0x6d665c, 0.95), 130, -24, 24, 0.2, 1.4, -36, -27);
+    hang(new THREE.SphereGeometry(0.016, 5, 4), ember, 260, -46, 46, 0.3, 3, -58, -26);
+    hang(new THREE.DodecahedronGeometry(0.035), std(0x6d665c, 0.95), 220, -46, 46, 0.2, 1.4, -58, -26);
     const spray = new THREE.MeshStandardMaterial({ color: 0xcdf2ff, roughness: 0.05, metalness: 0.4, transparent: true, opacity: 0.75, emissive: 0x1a4a52 });
-    hang(new THREE.SphereGeometry(0.025, 6, 5), spray, 420, -20, 20, -1.6, 2.2, 29, 32);
+    hang(new THREE.SphereGeometry(0.025, 6, 5), spray, 640, -44, 44, -1.6, 2.2, 43, 46);
     // The piano, the dinner table and the chandelier, stuck above the floating path.
     const black = std(0x0e0d0f, 0.15, 0.2);
     const piano = new THREE.Group();
@@ -769,7 +769,7 @@ export class Life {
     const glass = new THREE.MeshStandardMaterial({ color: 0x1f5c34, roughness: 0.1, metalness: 0.3 });
     const label = new THREE.CylinderGeometry(0.0562, 0.0562, 0.075, 12, 1, true).translate(0, -0.06, 0);
     const paper = std(0xefe6cc, 0.8);
-    for (const [x, z] of [[-8.6, -1.4], [-6.2, 2.4], [-3.4, -2.6], [-1.1, 3.1], [1.6, -1.9], [3.8, 2.7], [6.4, -2.2], [9.2, 1.4], [-10.8, 3.2], [10.6, -0.8], [-3.2, 16.6], [3.4, 16.8]]) {
+    for (const [x, z] of [[-8.6, -1.4], [-6.2, 2.4], [-3.4, -2.6], [-1.1, 3.1], [1.6, -1.9], [3.8, 2.7], [6.4, -2.2], [9.2, 1.4], [-10.8, 3.2], [10.6, -0.8], [-3.2, 30.6], [3.4, 30.8]]) {
       const full = new THREE.Mesh(bottle, glass);
       full.add(new THREE.Mesh(label, paper));
       this.loose(this.bottles, this.party, full, x, 0.17, z);
@@ -830,9 +830,11 @@ export class Life {
 
   /* ------------------------------------------------------------------ play */
 
-  onShot(ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, end: number): void {
+  /** Returns true if it brought down a pigeon. */
+  onShot(ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, end: number): boolean {
     const h = this.host;
-    if (!this.party.visible) return;
+    if (!this.party.visible) return false;
+    const bird = this.flock.shot(ox, oy, oz, dx, dy, dz, end);
     if (Math.hypot(ox - MIC.x, oz - MIC.z) < 9 && Math.abs(oy - LIFT - 1.5) < 2 && this.echoAt <= 0) {
       this.echoAt = 0.28;
       this.echoFrom = h.near(MIC.x, MIC.z);
@@ -870,6 +872,7 @@ export class Life {
       f.c.fill();
       f.tex.needsUpdate = true;
     }
+    return bird;
   }
 
   /** `wind`: 0 in the frozen second, about a third at the party, more under the siren. */
@@ -935,7 +938,7 @@ export class Life {
       b.mesh.position.set(b.x, LIFT + TABLE.y, b.z);
     }
 
-    this.stepBirds(dt, time);
+    this.flock.update(dt, time);
     for (const f of this.butterflies) {
       const t = time + f.p;
       f.g.position.set(f.x + Math.sin(t * 0.9) * 0.7, f.y + Math.sin(t * 2.3) * 0.18, f.z + Math.cos(t * 0.7) * 0.8);
@@ -952,58 +955,11 @@ export class Life {
     if (this.stream) this.stream.scale.x = this.stream.scale.z = 1 + Math.sin(time * 31) * 0.18;
   }
 
-  /** Someone up on the roof sends the pigeons up, and everyone hears where. */
-  private stepBirds(dt: number, time: number): void {
-    const h = this.host;
-    let flew = false;
-    for (const b of this.birds) {
-      if (b.t < 0) {
-        const near = (x: number, y: number, z: number): boolean => Math.abs(y - LIFT - ROOF) < 1.6 && Math.hypot(x - b.home.x, z - b.home.z) < 4.5;
-        const who = h.alive && near(h.body.pos.x, h.body.pos.y, h.body.pos.z) ? h.body.pos : h.bots.find((q) => q.alive && near(q.pos.x, q.pos.y, q.pos.z))?.pos;
-        if (!who) continue;
-        b.t = 0;
-        const away = Math.atan2(b.home.x - who.x, b.home.z - who.z) + (Math.random() - 0.5);
-        b.v.set(Math.sin(away) * 3.4, 2.6 + Math.random() * 1.4, Math.cos(away) * 3.4);
-        b.g.rotation.y = away;
-        if (!flew) {
-          flew = true;
-          const s = h.near(b.home.x, b.home.z);
-          h.sound.flutter(s.dist, s.pan);
-          h.alert(who.x, who.z, 0.9, who.y);
-        }
-        continue;
-      }
-      b.t += dt;
-      if (b.t < 5) {
-        b.g.position.addScaledVector(b.v, dt);
-        const flap = Math.sin(time * 26 + b.home.x) * 0.9;
-        b.wings[0].rotation.z = flap;
-        b.wings[1].rotation.z = -flap;
-      } else {
-        b.g.visible = false;
-        // Back on the ledge once it has been quiet for a while.
-        if (b.t > 30) {
-          b.t = -1;
-          b.g.visible = true;
-          b.g.position.copy(b.home);
-          b.wings[0].rotation.z = 1.35;
-          b.wings[1].rotation.z = -1.35;
-        }
-      }
-    }
-  }
-
   reset(): void {
     this.standUp(this.bottles);
     this.standUp(this.rubble);
     for (const f of this.fogs) this.mist(f);
-    for (const b of this.birds) {
-      b.t = -1;
-      b.g.visible = true;
-      b.g.position.copy(b.home);
-      b.wings[0].rotation.z = 1.35;
-      b.wings[1].rotation.z = -1.35;
-    }
+    this.flock.reset();
     this.cardCount = -1;
     this.echoAt = 0;
   }

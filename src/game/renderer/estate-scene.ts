@@ -155,7 +155,7 @@ export function buildEstateScene(
       color: (burning ? FIRE_COLOR : night ? MOON_COLOR : SUN_COLOR).clone().multiplyScalar(burning ? FIRE_LIGHT : night ? MOON_LIGHT : SUN_LIGHT).toArray() as [number, number, number],
     },
     { minX: b.minX, maxX: b.maxX, minZ: b.minZ, maxZ: b.maxZ, maxY: 13.6 },
-    profile.id === 'turbo' ? 1 : 0.5,
+    profile.id === 'turbo' || profile.id === 'balanced' ? 1 : 0.5,
   );
   /** Do one slice of the work; true once the volume is ready. */
   const stepVolume = (i: number): boolean => {
@@ -181,20 +181,20 @@ export function buildEstateScene(
       key.intensity = FIRE_LIGHT;
       key.color.copy(FIRE_COLOR);
       cam.near = 2;
-      cam.far = 90;
+      cam.far = 130;
       key.shadow.bias = -0.0012;
       key.shadow.normalBias = 0.05;
     } else {
       key.position.copy(SUN_DIR).multiplyScalar(SUN_AWAY);
       key.position.z += mid;
       key.target.position.set(0, 0, mid);
-      key.angle = 0.155;
+      key.angle = 0.255;
       key.penumbra = 0;
       key.decay = 0;
       key.intensity = night ? MOON_LIGHT : SUN_LIGHT;
       key.color.copy(night ? MOON_COLOR : SUN_COLOR);
-      cam.near = SUN_AWAY - 90;
-      cam.far = SUN_AWAY + 90;
+      cam.near = SUN_AWAY - 130;
+      cam.far = SUN_AWAY + 130;
       key.shadow.bias = -0.0003;
       key.shadow.normalBias = 0.04;
     }

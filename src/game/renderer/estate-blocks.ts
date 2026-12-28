@@ -15,8 +15,9 @@ const CREAM = 0xf3e6cd;
 
 /* ------------------------------------------------------------ the ground */
 
-const GROUND_CUTS_X = [-19, -17, -13, -11, 11, 13, 17, 19];
-const GROUND_CUTS_Z = [-26.25, -22, -11.5, -4.25, 2, 6, 13, 15.5];
+const EAST_CUTS = [8, 11, 13, 17, 19.5, 23.5, 24, 34, 36, 45];
+const GROUND_CUTS_X = [...EAST_CUTS.map((x) => -x).reverse(), ...EAST_CUTS];
+const GROUND_CUTS_Z = [-48.25, -44, -41, -32, -22, -14, -11.5, -4.25, -2, 2, 6, 13, 15.5, 29.5];
 
 export function groundKind(x: number, z: number): 'lawn' | 'wild' | 'none' {
   const c = groundCoat(x, z)[0];
@@ -25,13 +26,18 @@ export function groundKind(x: number, z: number): 'lawn' | 'wild' | 'none' {
 
 function groundCoat(x: number, z: number): Coat {
   const ax = Math.abs(x);
-  if (z < -26.25) return [SURF.asphalt, WHITE];
-  if (z > 15.5) return [SURF.path, WHITE];
-  if (z < -22) return [SURF.paving, 0xd8d2c8];
-  if (ax > 19 && z > -11.5 && z < 2) return [SURF.decking, WHITE];
+  if (z < -48.25) return [SURF.asphalt, WHITE];
+  if (z > 29.5) return [SURF.path, WHITE];
+  if (z < -44) return [SURF.paving, 0xd8d2c8];
+  if (ax > 45 && z > -11.5 && z < 2) return [SURF.decking, WHITE];
+  // Coach houses and guest cottages; the avenues that link the lanes; the drive; the bandstand.
+  if (ax > 24 && ((ax < 36 && z > -14 && z < -2) || (ax < 34 && z > -41 && z < -32))) return [SURF.decking, 0xf0e2cc];
+  if (ax > 19.5 && ax < 23.5) return [SURF.paving, 0xeadfcb];
+  if (ax < 19.5 && z < -22) return [SURF.paving, 0xe2d5bd];
+  if (ax < 8 && z > 15.5) return [SURF.paving, WHITE];
   if (ax > 11 && ax < 17 && z > 6 && z < 13) return [SURF.paving, 0xe8dfd0];
   if (ax < 13 && z < -4.25) return [SURF.marble, 0xf4ecdd];
-  return ax < 13 ? [SURF.paving, WHITE] : [SURF.lawn, WHITE];
+  return ax < 13 && z < 15.5 ? [SURF.paving, WHITE] : [SURF.lawn, WHITE];
 }
 
 export function splitGround(b: AABB): AABB[] {
@@ -82,7 +88,11 @@ const PAINTED: [RegExp, number][] = [
   [/billboards/i, 0xb59a62], [/lamp post/i, 0x3d4043],
 ];
 /** The body colour of a named wreck. */
-export const paintOf = (name: string): number => PAINTED.find(([re]) => re.test(name))?.[1] ?? WHITE;
+export const paintOf = (name: string): number => {
+  const guest = /^Parked .* (\d+)$/.exec(name);
+  return guest ? GUEST_PAINT[Number(guest[1]) % GUEST_PAINT.length] : PAINTED.find(([re]) => re.test(name))?.[1] ?? WHITE;
+};
+const GUEST_PAINT = [0x1f4f8a, 0xb8301f, 0xe9e4d8, 0x2c5d54, 0xe0a91f, 0x23262b, 0x7a2f52, 0x9aa4ad];
 const STONEY = /barrier|rockslide|boulder|plinth|planter|stone|rubble|lions|columns|piers|chimney|roof/i;
 
 /** Stable small brightness shift so neighbouring props do not blend together. */

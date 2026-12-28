@@ -1,6 +1,8 @@
 /** Short names for the parts of the mansion map, shown under the radar. */
 import { ACTIVE_MAP } from './active-map';
+import { LANE_PLACES } from './map-grounds';
 import { LIFT } from './map-long-second';
+import { spreadX, spreadZ } from './spread';
 
 /** x0, x1, z0, z1 and the name, in plan metres; the first match wins. */
 type Place = [number, number, number, number, string];
@@ -46,14 +48,19 @@ const UPPER: Place[] = [
   [0, 28, -22, -4, 'East'],
 ];
 
+/** The old rooms, moved with the grounds, then the lanes between them. */
+const moved = (list: Place[]): Place[] => list.map(([x0, x1, z0, z1, n]) => [spreadX(x0), spreadX(x1), spreadZ(z0), spreadZ(z1), n]);
+const LANES: Place[] = LANE_PLACES.flatMap(([x0, x1, z0, z1, east, west]) => mirror(-x1, -x0, z0, z1, west, east));
+const [LOW_LIST, GROUND_LIST, UPPER_LIST] = [moved(LOWER), [[-9, 9, 15, 29.5, 'Bandstand'] as Place, [-18.5, 18.5, -44, -22, 'Forecourt'] as Place, ...LANES, ...moved(GROUND)], [...LANES, ...moved(UPPER)]];
+
 export function placeName(x: number, y: number, z: number): string {
   if (ACTIVE_MAP.id !== 'long-second') return ACTIVE_MAP.meta.name;
   const h = y - LIFT;
-  const list = h > 6 ? null : h > 2.3 ? UPPER : h > -1.2 ? GROUND : LOWER;
+  const list = h > 6 ? null : h > 2.3 ? UPPER_LIST : h > -1.2 ? GROUND_LIST : LOW_LIST;
   if (!list) return 'Roof';
   for (const [x0, x1, z0, z1, name] of list) {
     if (x < x0 || x > x1 || z < z0 || z > z1) continue;
     return ACTIVE_MAP.stage > 0 && (name === 'Hall' || (name === 'Cellar' && Math.abs(x) < 4.8)) ? 'Crater' : name;
   }
-  return list === LOWER ? 'Beach' : 'Garden';
+  return list === LOW_LIST ? 'Beach' : 'Garden';
 }

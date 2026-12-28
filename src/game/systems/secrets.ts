@@ -21,13 +21,13 @@ const CLUES: Record<ClueId, [title: string, detail: string]> = {
   photo: ['THE PHOTO', 'A picture of this house already in ruins'],
   toy: ['THE TOY PLANE', 'The same number on its tail as the real one'],
   logbook: ['THE LOGBOOK', '“Attempt 1,417. Invite more people.”'],
-  tune: ['THE TUNE', 'The piano plays it alone, and so does the cockpit'],
-  pilot: ['THE PILOT', 'It is the owner of the house'],
+  tune: ['THE TUNE', 'The piano plays it alone, and the pilot hums it'],
+  pilot: ['THE PILOT', 'It is the owner of the house, and they jumped'],
 };
 const KEY = 'strike1000.clues.v1';
 
-/** Where the frozen plane hangs: far to the north-west, clear of the fireball. */
-export const FROZEN_PLANE = { x: -80, y: LIFT + 52, z: -85 };
+/** Where the pilot hangs under a parachute. The plane itself is long gone by the flash. */
+export const JUMPER = { x: -46, y: LIFT + 30, z: -74 };
 const PIANO = { x: 8.5, z: -18.5 };
 /** The one red book on the bookcase that hides the room. */
 export const RED_BOOK: Spot3 = { x: 11.62, y: LIFT + 1.42, z: -19.27 };
@@ -158,10 +158,10 @@ export class Secrets {
     const dz = -Math.cos(h.yaw) * Math.cos(h.pitch);
     let looking: ClueId | null = null;
     if (scoped && bomb.phase === 'frozen') {
-      const px = FROZEN_PLANE.x - pos.x, py = FROZEN_PLANE.y - pos.y - eye, pz = FROZEN_PLANE.z - pos.z;
-      if ((px * dx + py * dy + pz * dz) / Math.hypot(px, py, pz) > Math.cos(0.09)) {
+      const px = JUMPER.x - pos.x, py = JUMPER.y - pos.y - eye, pz = JUMPER.z - pos.z;
+      if ((px * dx + py * dy + pz * dz) / Math.hypot(px, py, pz) > Math.cos(0.07)) {
         looking = 'pilot';
-        // The same tune, from the cockpit: once a match is enough.
+        // The same tune, from up there: once a match is enough.
         if (!this.heard) h.sound.lastPiano(0.7);
         this.heard = true;
       }

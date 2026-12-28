@@ -11,7 +11,7 @@ export interface MapCard {
 
 export const MAP_CARDS: MapCard[] = [
   { id: 'vault', name: 'Sandstone Vault', blurb: 'Close-quarters arena · Breakable masonry cover', thumb: MAP_VAULT_THUMB_URL },
-  { id: 'long-second', name: 'The Long Second', blurb: 'Cliffside mansion · 4 levels · Early build', thumb: '/images/map-long-second-thumb.webp' },
+  { id: 'long-second', name: 'The Long Second', blurb: 'Cliffside estate · 3 lanes · Built for 10v10', thumb: '/images/map-long-second-thumb.webp' },
 ];
 
 export const mapCard = (id: MapId): MapCard => MAP_CARDS.find((m) => m.id === id) ?? MAP_CARDS[0];

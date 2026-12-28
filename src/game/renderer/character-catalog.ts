@@ -62,6 +62,12 @@ export interface OutfitItemDef {
   readonly parentSubGroup?: Readonly<Record<string, string>>;
   /** Cross-slot fit couplings (tucks, strap clearance, corrective knee drivers). */
   readonly coupling?: SlotCouplingRules;
+  /** Same model as this item, in other cloth: only the colours below differ. */
+  readonly variantOf?: string;
+  /** Cloth colour by mesh group for a variant. Folds and wear keep their shading. */
+  readonly dye?: Readonly<Record<string, number>>;
+  /** Built in code (`raider-gear.ts`) instead of loaded. */
+  readonly built?: boolean;
 }
 
 export const BASE_OPERATOR_GLB_URL = '/models/characters/base-operator.glb';
@@ -156,6 +162,30 @@ export const OUTFIT_ITEMS: Readonly<Record<string, OutfitItemDef>> = {
   },
 };
 
+/** The raiders wear the operators' cut in warm, worn colours, so a glance tells the teams apart. */
+const RAIDER_CLOTH: Readonly<Record<string, [label: string, dye: Record<string, number>]>> = {
+  ct_mask_goggles: ['Raider Balaclava & Amber Goggles', { Slot_Mask: 0x3c2a22, Slot_Goggles: 0xd9780f, Goggle_Band: 0x3c2a22 }],
+  ct_vest: ['Raider Canvas Chest Rig', { Slot_Vest: 0x8d7443 }],
+  ct_shirt: ['Raider Rust Field Jacket', { Slot_Top: 0x96482a }],
+  ct_pants_v2: ['Raider Work Trousers', { Slot_Pants: 0x5d5a45, Slot_Belt: 0x4a2f1d, Slot_KneePads: 0x2e2822, Slot_Holster: 0x4a2f1d }],
+  ct_gloves: ['Raider Leather Gloves', { Slot_Gloves: 0x5b3a22 }],
+  ct_boots_v2: ['Raider Desert Boots', { Slot_Boots: 0x86633c }],
+};
+const raiderId = (id: string): string => id.replace(/^ct_/, 't_');
+for (const [id, [label, dye]] of Object.entries(RAIDER_CLOTH)) {
+  (OUTFIT_ITEMS as Record<string, OutfitItemDef>)[raiderId(id)] = { ...OUTFIT_ITEMS[id], id: raiderId(id), team: 'T', label, variantOf: id, dye };
+}
+(OUTFIT_ITEMS as Record<string, OutfitItemDef>).t_hood = {
+  id: 't_hood',
+  slot: 'helmet',
+  team: 'T',
+  label: 'Raider Hood & Rucksack',
+  glbUrl: '',
+  meshGroups: ['Raider_Hood', 'Raider_Pack'],
+  hidesBaseParts: [],
+  built: true,
+};
+
 export const DEFAULT_CT_LOADOUT: CharacterLoadout = {
   baseId: 'operator_v9',
   slots: {
@@ -170,13 +200,23 @@ export const DEFAULT_CT_LOADOUT: CharacterLoadout = {
 };
 
 /**
- * Team default modular loadouts.
- * Terrorist (`T`) stays `null` (using the procedural T soldier) until Astra's
- * modular Terrorist outfit assets are registered in `OUTFIT_ITEMS`.
+ * Team default modular loadouts. Both teams share one body, rig and set of
+ * animations; only the clothes differ.
  */
 export const DEFAULT_TEAM_LOADOUTS: Readonly<Record<Team, CharacterLoadout | null>> = {
   CT: DEFAULT_CT_LOADOUT,
-  T: null,
+  T: {
+    baseId: 'operator_v9',
+    slots: {
+      helmet: 't_hood',
+      mask: 't_mask_goggles',
+      vest: 't_vest',
+      shirt: 't_shirt',
+      pants: 't_pants_v2',
+      gloves: 't_gloves',
+      boots: 't_boots_v2',
+    },
+  },
 };
 
 export function getOutfitItem(id: string): OutfitItemDef | undefined {

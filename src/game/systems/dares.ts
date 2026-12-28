@@ -38,11 +38,11 @@ const LIST: Dare[] = [
   { id: 'noise', title: 'COVER NOISE', detail: 'Get a kill while the fireworks go off', open: (w) => w.phase === 'party' && w.fireworks },
   { id: 'greedy', title: 'GREEDY', detail: 'Take the weapon from the hall safe and get out alive', open: (w) => w.phase === 'siren' && w.safeLoaded },
   { id: 'tightrope', title: 'TIGHTROPE', detail: 'Get a kill standing on the floating path', open: (w) => w.phase === 'after' && w.slip < 3 },
-  { id: 'lowtide', title: 'LOW TIDE', detail: 'Go from the beach to the crater without dying', open: (w) => w.phase === 'after' && !ACTIVE_MAP.small },
+  { id: 'lowtide', title: 'LOW TIDE', detail: 'Go from the beach to the crater without dying', open: (w) => w.phase === 'after' },
   { id: 'door', title: 'WRONG DOOR', detail: 'Get a kill through a car door or a crate', open: () => true },
   { id: 'awake', title: 'RUDE AWAKENING', detail: 'Set off a car alarm, then get a kill beside it', open: () => true },
 ];
-const BOXY = /saloon|Taxi|vintage car|sports car|Pickup|crate|van$|truck|bus/i;
+const BOXY = /saloon|Taxi|vintage car|sports car|^Parked|Pickup|crate|van$|truck|bus/i;
 
 export class Dares {
   current: Dare | null = null;
@@ -93,7 +93,7 @@ export class Dares {
       return;
     }
     if (this.current.id === 'lowtide') {
-      if (p.z > 22 && p.y < LIFT - 1) this.beach = true;
+      if (p.z > 36 && p.y < LIFT - 1) this.beach = true;
       else if (this.beach && Math.abs(p.x) < 4.5 && p.z > -16 && p.z < -5 && p.y < LIFT - 1) this.finish('lowtide');
       else if (p.y > LIFT - 0.4) this.beach = false;
     }

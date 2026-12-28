@@ -1,12 +1,11 @@
 /**
  * The things the seven clues are: clocks, a guest list, a photo, a toy plane,
- * a logbook, the bookcase that swings, and the plane that hangs frozen.
+ * a logbook, the bookcase that swings, and the pilot who hangs frozen.
  */
 import * as THREE from '../three';
 import { LIFT } from '../map/map-long-second';
-import { FROZEN_PLANE, RED_BOOK, type Secrets } from '../systems/secrets';
+import { JUMPER, RED_BOOK, type Secrets } from '../systems/secrets';
 import type { BombEvent } from '../systems/bomb-event';
-import { planeParts } from './plane-model';
 
 const TAIL = 'N-817';
 
@@ -27,33 +26,6 @@ function lines(c: CanvasRenderingContext2D, text: string[], x: number, y: number
   c.font = `${size}px Georgia, serif`;
   c.textAlign = 'center';
   text.forEach((t, i) => c.fillText(t, x, y + i * gap));
-}
-
-/**
- * The frozen bomber: lit from above in its own colours, since nothing else
- * lights it up there.
- */
-function planeGeometry(): THREE.BufferGeometry {
-  const pos: number[] = [];
-  const col: number[] = [];
-  const c = new THREE.Color();
-  for (const [indexed, hex] of planeParts(false, false)) {
-    const g = indexed.index ? indexed.toNonIndexed() : indexed;
-    const p = g.attributes.position as THREE.BufferAttribute;
-    const n = g.attributes.normal as THREE.BufferAttribute;
-    c.setHex(hex);
-    for (let i = 0; i < p.count; i++) {
-      const lit = 1.05 + n.getY(i) * 0.45;
-      pos.push(p.getX(i), p.getY(i), p.getZ(i));
-      col.push(c.r * lit, c.g * lit, c.b * lit);
-    }
-    if (g !== indexed) g.dispose();
-    indexed.dispose();
-  }
-  const out = new THREE.BufferGeometry();
-  out.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  out.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
-  return out;
 }
 
 export class SecretVisuals {
@@ -80,7 +52,7 @@ export class SecretVisuals {
     this.buildBookcase();
     this.buildRoom();
     this.buildCellar();
-    this.buildPlane();
+    this.buildJumper();
     this.setTime(8 * 60 + 17);
   }
 
@@ -335,17 +307,25 @@ export class SecretVisuals {
     f.add(book);
   }
 
-  /** The bomber, stopped mid-bank: its tail number and its owner at the glass. */
-  private buildPlane(): void {
+  /** The pilot, stopped on the way down: red dressing gown, party hat, and a parachute with the plane's own number on it. */
+  private buildJumper(): void {
     const g = this.plane;
-    g.position.set(FROZEN_PLANE.x, FROZEN_PLANE.y, FROZEN_PLANE.z);
-    g.rotation.set(0.06, -1.75, 0.16);
-    const shade = new THREE.MeshBasicMaterial({ color: 0x3b4245, fog: false });
-    const hull = new THREE.Mesh(planeGeometry(), new THREE.MeshBasicMaterial({ vertexColors: true, fog: false }));
-    g.add(hull);
-    const nose = new THREE.Mesh(new THREE.SphereGeometry(1.9, 14, 10).scale(1, 1, 1.5), new THREE.MeshBasicMaterial({ color: 0x9fb4bd, fog: false, transparent: true, opacity: 0.35, depthWrite: false }));
-    nose.position.z = -12;
-    g.add(nose);
+    g.position.set(JUMPER.x, JUMPER.y, JUMPER.z);
+    g.rotation.set(0.05, 0.55, 0.12);
+    const flat = (color: number): THREE.MeshBasicMaterial => new THREE.MeshBasicMaterial({ color, fog: false, side: THREE.DoubleSide });
+    const cord = flat(0x4a4640);
+    const gores = 12;
+    for (let i = 0; i < gores; i++) {
+      const gore = new THREE.Mesh(new THREE.SphereGeometry(3.2, 3, 8, (i / gores) * Math.PI * 2, (Math.PI * 2) / gores, 0, Math.PI * 0.42).scale(1, 0.72, 1), flat(i % 2 ? 0xd8432f : 0xf0e6d0));
+      gore.position.y = 4.2;
+      const a = (i / gores) * Math.PI * 2;
+      const rim = new THREE.Vector3(-Math.cos(a) * 3.1, 4.8, Math.sin(a) * 3.1);
+      const hand = new THREE.Vector3(Math.sign(rim.x || 1) * 0.28, 0.55, 0);
+      const line = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, rim.distanceTo(hand), 4).rotateX(Math.PI / 2), cord);
+      line.position.copy(rim).add(hand).multiplyScalar(0.5);
+      line.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), rim.clone().sub(hand).normalize());
+      g.add(gore, line);
+    }
     const number = paper(256, 96, (c) => {
       c.fillStyle = '#a03a2c';
       c.fillRect(0, 0, 256, 96);
@@ -353,29 +333,27 @@ export class SecretVisuals {
     });
     number.color.set(0xffffff);
     number.fog = false;
-    for (const s of [-1, 1]) {
-      const plate = new THREE.Mesh(new THREE.PlaneGeometry(3.4, 1.3), number);
-      plate.position.set(s * 0.245, 3.4, 16.6);
-      plate.rotation.y = (s * Math.PI) / 2;
-      g.add(plate);
-    }
-    // The owner, in a red dressing gown and a party hat, against the dark of the cockpit.
-    const flat = (color: number): THREE.MeshBasicMaterial => new THREE.MeshBasicMaterial({ color, fog: false });
-    const cockpit = new THREE.Mesh(new THREE.CircleGeometry(1.45, 20).rotateY(Math.PI), shade);
-    cockpit.position.z = -12.02;
-    g.add(cockpit);
-    const gown = new THREE.Mesh(new THREE.ConeGeometry(0.85, 1.5, 10), flat(0x9c1f2b));
-    gown.position.set(0, -0.55, -12.8);
-    const head = new THREE.Mesh(new THREE.SphereGeometry(0.55, 14, 12), flat(0xe0a98a));
-    head.position.set(0, 0.45, -12.8);
-    const hat = new THREE.Mesh(new THREE.ConeGeometry(0.34, 0.85, 12), flat(0xf2c230));
-    hat.position.set(0.05, 1.28, -12.8);
+    number.side = THREE.DoubleSide;
+    const banner = new THREE.Mesh(new THREE.PlaneGeometry(1.7, 0.64), number);
+    banner.position.set(0, -1.75, 0.1);
+    const gown = new THREE.Mesh(new THREE.ConeGeometry(0.42, 1.15, 12), flat(0x9c1f2b));
+    gown.position.y = -0.35;
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.2, 14, 12), flat(0xe0a98a));
+    head.position.y = 0.38;
+    const hat = new THREE.Mesh(new THREE.ConeGeometry(0.13, 0.34, 12), flat(0xf2c230));
+    hat.position.set(0.02, 0.7, 0);
     hat.rotation.z = -0.12;
-    g.add(gown, head, hat);
-    for (const x of [-0.19, 0.19]) {
-      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.075, 8, 6), flat(0x14100e));
-      eye.position.set(x, 0.55, -13.32);
-      g.add(eye);
+    g.add(banner, gown, head, hat);
+    for (const s of [-1, 1]) {
+      const arm = new THREE.Mesh(new THREE.CapsuleGeometry(0.06, 0.5, 4, 8), flat(0x9c1f2b));
+      arm.position.set(s * 0.24, 0.32, 0);
+      arm.rotation.z = -s * 0.22;
+      const leg = new THREE.Mesh(new THREE.CapsuleGeometry(0.06, 0.4, 4, 8), flat(0xe0a98a));
+      leg.position.set(s * 0.13, -1.05, 0.05);
+      leg.rotation.x = s * 0.3;
+      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.03, 8, 6), flat(0x14100e));
+      eye.position.set(s * 0.07, 0.42, 0.185);
+      g.add(arm, leg, eye);
     }
   }
 

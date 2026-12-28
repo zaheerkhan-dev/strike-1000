@@ -17,6 +17,7 @@ import {
   type CharacterLoadout,
   type OutfitItemDef,
 } from './character-catalog';
+import { buildRaiderGear } from './raider-gear';
 
 const GLTF_LOADER_URL = 'https://esm.sh/three@0.188.0/examples/jsm/loaders/GLTFLoader.js';
 
@@ -240,6 +241,81 @@ function applySafeOperatorSkinWrap(mat: THREE.MeshStandardMaterial): void {
   };
 }
 
+/** Average brightness of a cloth texture, so a dye lands at its own colour whatever the cloth was. */
+function averageLight(map: THREE.Texture | null): number {
+  if (!map?.image) return 1;
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 32;
+  const c = canvas.getContext('2d', { willReadFrequently: true })!;
+  c.drawImage(map.image as CanvasImageSource, 0, 0, 32, 32);
+  const { data } = c.getImageData(0, 0, 32, 32);
+  let sum = 0;
+  let n = 0;
+  for (let i = 0; i < data.length; i += 4) {
+    const l = ((data[i] * 0.3 + data[i + 1] * 0.59 + data[i + 2] * 0.11) / 255) ** 2.2;
+    // Unused parts of the sheet are pure black or empty.
+    if (data[i + 3] < 8 || l < 0.0004) continue;
+    sum += l;
+    n++;
+  }
+  return n > 0 ? Math.max(0.004, sum / n) : 1;
+}
+
+/** The same cloth in another colour: hue from the dye, light and shade from the original. */
+function dyed(source: THREE.MeshStandardMaterial, hex: number): THREE.MeshStandardMaterial {
+  const mat = source.clone();
+  if (!source.map) {
+    // Plain parts are glass, rims and rubber. Only the glass takes the colour.
+    if (source.roughness < 0.2) mat.color.setHex(hex);
+    trackedMats.add(mat);
+    return mat;
+  }
+  const light = averageLight(source.map) * (source.color.r * 0.3 + source.color.g * 0.59 + source.color.b * 0.11);
+  const dye = { value: new THREE.Color(hex) };
+  const gain = { value: 1 / light };
+  mat.customProgramCacheKey = () => 'strike1000-dyed-cloth-v1';
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uDye = dye;
+    shader.uniforms.uDyeGain = gain;
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nuniform vec3 uDye;\nuniform float uDyeGain;')
+      .replace('#include <map_fragment>', '#include <map_fragment>\ndiffuseColor.rgb = uDye * clamp(pow(dot(diffuseColor.rgb, vec3(.3, .59, .11)) * uDyeGain, .7), .22, 1.9);');
+  };
+  trackedMats.add(mat);
+  return mat;
+}
+
+/** An outfit piece that reuses another's model in different cloth. */
+async function loadVariant(def: OutfitItemDef): Promise<SlotAssetTemplate> {
+  const source = await loadOutfitItemTemplate(def.variantOf!);
+  const groups = new Map<string, SlotMeshSpec[]>();
+  source.groups.forEach((specs, name) => {
+    groups.set(name, specs.map((spec) => {
+      const templateMesh = spec.templateMesh.clone(false) as THREE.SkinnedMesh;
+      const mat = spec.templateMesh.material as THREE.MeshStandardMaterial;
+      const hex = def.dye?.[name];
+      if (hex !== undefined && mat.isMeshStandardMaterial) templateMesh.material = dyed(mat, hex);
+      return { ...spec, templateMesh };
+    }));
+  });
+  return { itemId: def.id, def, groups };
+}
+
+async function buildGear(def: OutfitItemDef): Promise<SlotAssetTemplate> {
+  const base = await loadBaseOperatorTemplate();
+  const groups = new Map<string, SlotMeshSpec[]>();
+  buildRaiderGear(base.jointNames).forEach((meshes, groupName) => {
+    groups.set(groupName, meshes.map((templateMesh) => {
+      const mat = templateMesh.material as THREE.MeshStandardMaterial;
+      trackedGeos.add(templateMesh.geometry);
+      trackedMats.add(mat);
+      trackTexture(mat.map);
+      return { groupName, templateMesh, boneRemap: base.jointNames.map((_, i) => i), isIdentityOrder: true, bindMatrix: new THREE.Matrix4() };
+    }));
+  });
+  return { itemId: def.id, def, groups };
+}
+
 function findFirstSkeleton(root: THREE.Object3D): THREE.Skeleton | null {
   let skel: THREE.Skeleton | null = null;
   root.traverse((o) => {
@@ -316,6 +392,12 @@ export function loadOutfitItemTemplate(itemId: string): Promise<SlotAssetTemplat
       try {
         const def = getOutfitItem(itemId);
         if (!def) throw new Error(`Unknown outfit item: ${itemId}`);
+        if (def.variantOf || def.built) {
+          const made = await (def.built ? buildGear(def) : loadVariant(def));
+          if (epoch !== assetEpoch) throw new Error(`Slot "${itemId}" load aborted after dispose`);
+          slotCached.set(itemId, made);
+          return made;
+        }
 
         const [base, scene] = await Promise.all([
           loadBaseOperatorTemplate(),

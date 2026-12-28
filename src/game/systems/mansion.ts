@@ -60,6 +60,7 @@ export class Mansion {
   readonly secrets: Secrets;
   private readonly secretVisuals: SecretVisuals;
   private readonly life: Life;
+  private birdsDown = 0;
   private bomb: BombEvent | null = null;
   breath = BREATH;
   underwater = false;
@@ -140,6 +141,7 @@ export class Mansion {
   onSiren(): void {
     this.phase = 'siren';
     this.reactive.siren();
+    this.life.flock.scare(0, 6, 0, 200);
     this.stopwatch.setPhase('siren');
   }
 
@@ -176,6 +178,12 @@ export class Mansion {
   }
 
   /** Somebody opened fire here. */
+  /** Any explosion a person could have set off. */
+  onBlast(x: number, y: number, z: number, by: number): void {
+    this.reactive.onBlast(x, y, z, by);
+    this.life.flock.blast(x, y, z);
+  }
+
   onShotHeard(x: number, y: number, z: number): void {
     // An area, never an exact enemy.
     const snap = (v: number): number => Math.round(v / 5) * 5;
@@ -192,7 +200,7 @@ export class Mansion {
   onShot(path: ShotPath, ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, end: number, damage: number, by: number): void {
     this.reactive.onShot(path, ox, oy, oz, dx, dy, dz, end, damage, by);
     this.stopwatch.shotAt(ox, oy, oz, dx, dy, dz, end);
-    this.life.onShot(ox, oy, oz, dx, dy, dz, end);
+    if (this.life.onShot(ox, oy, oz, dx, dy, dz, end) && by === BY_PLAYER && this.birdsDown++ === 0) this.say(4, 'NICE SHOT', 'That pigeon did nothing to you');
     if (by === BY_PLAYER) this.secrets.onShot(ox, oy, oz, dx, dy, dz, end, by, this.bomb);
   }
 
@@ -337,6 +345,7 @@ export class Mansion {
     this.reactive.reset();
     this.stopwatch.reset();
     this.life.reset();
+    this.birdsDown = 0;
     this.dares.reset();
     this.visuals.setStage();
     this.visuals.reset();

@@ -52,8 +52,6 @@ export interface MapDef {
   /** 0 is how a match starts; later stages replace the layout mid-match. */
   stage: number;
   lastStage: number;
-  /** Up to 12 fighters: the road and the beach are shut. */
-  small?: boolean;
   /** Pools and flooded rooms: slow and loud. */
   wet: Water[];
   /** Climbing, sliding, doors, dares and the other rules only the mansion has. */

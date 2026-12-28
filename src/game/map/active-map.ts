@@ -47,12 +47,9 @@ const VAULT: MapDef = {
 
 const longSecond: MapDef[] = [];
 
-/** The most fighters the small size takes. */
-export const SMALL_MAP_FIGHTERS = 12;
-
 /** Map data by id. Each stage of the mansion is built the first time it is asked for. */
-export function getMapDef(id: MapId, stage = 0, small = ACTIVE_MAP.small ?? false): MapDef {
-  if (id === 'long-second') return (longSecond[stage + (small ? 10 : 0)] ??= buildLongSecond(stage, small));
+export function getMapDef(id: MapId, stage = 0): MapDef {
+  if (id === 'long-second') return (longSecond[stage] ??= buildLongSecond(stage));
   return VAULT;
 }
 
@@ -78,8 +75,8 @@ export function onMapChange(fn: () => void): void {
 }
 
 /** Load a map as it is at the start of a match. */
-export function setActiveMap(id: MapId, fighters = 20): void {
-  activate(getMapDef(id, 0, fighters <= SMALL_MAP_FIGHTERS));
+export function setActiveMap(id: MapId): void {
+  activate(getMapDef(id, 0));
 }
 
 /** Swap the active map's layout for another of its stages. */

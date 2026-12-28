@@ -50,10 +50,12 @@ export interface Bottles {
 }
 
 const TRUCK = 'Fireworks truck, jackknifed';
-const CARS = /saloon|Taxi|vintage car|sports car|Pickup/;
-const TRUCK_TOP = { x: 2, y: LIFT + 3.3, z: -30.2 };
+/** Seconds the floor burns where gas bottles went up. */
+export const BOTTLE_FIRE = 11;
+const CARS = /saloon|Taxi|vintage car|sports car|Pickup|^Parked /;
+const TRUCK_TOP = { x: 2, y: LIFT + 3.3, z: -52.2 };
 /** Where the evening's planned fireworks go up: over the sea. */
-const SEA_SHOW = { x: 0, y: 0.5, z: 38 };
+const SEA_SHOW = { x: 0, y: 0.5, z: 52 };
 export const VALVES: Spot3[] = [-1, 1].map((s) => ({ x: s * 10.9, y: LIFT + 1.1, z: 7.2 }));
 /** The terrace, where the sprinklers make their mist. */
 const MIST = { minX: -13, maxX: 13, minY: LIFT, maxY: LIFT + 3, minZ: -4, maxZ: 4 };
@@ -79,6 +81,7 @@ const SHOW_EVERY = 55;
 export class Reactive {
   doors: Door[] = [];
   bottles: Bottles[] = [];
+  private burning: { x: number; z: number; left: number }[] = [];
   /** Panes broken so far, by solid. */
   broken = new Set<AABB>();
   /** Seconds since the chandelier was cut loose, or -1. */
@@ -107,6 +110,7 @@ export class Reactive {
   /** New rockets for the visuals to draw this tick. */
   onRocket: ((x: number, y: number, z: number, burstY: number) => void) | null = null;
   onGlass: ((pane: AABB) => void) | null = null;
+  onBottles: ((x: number, z: number) => void) | null = null;
 
   constructor(private host: Host) {
     this.adopt();
@@ -158,6 +162,7 @@ export class Reactive {
       if (s.name === 'chandelier') setSunk(s, true);
     }
     this.bottles = [];
+    this.burning = [];
     this.adopt();
     this.lampT = -1;
     this.lampDown = false;
@@ -255,7 +260,7 @@ export class Reactive {
     if (this.zip >= 0) return null;
     const d = this.facedDoor();
     if (d) return d.want === 1 ? 'close' : 'door';
-    const near = !ACTIVE_MAP.small && Math.hypot(pos.x - ZIP.from.x, pos.z - ZIP.from.z) < 1.8 && pos.y > LIFT - 0.5 && pos.y < LIFT + 1.6;
+    const near = Math.hypot(pos.x - ZIP.from.x, pos.z - ZIP.from.z) < 1.8 && pos.y > LIFT - 0.5 && pos.y < LIFT + 1.6;
     return near ? 'zip' : null;
   }
 
@@ -493,7 +498,10 @@ export class Reactive {
       if (b.fuse > 0) continue;
       b.gone = true;
       setSunk(b.solid, true);
-      h.blast(b.x, LIFT + 0.6, b.z, 0.7, b.by);
+      this.burning.push({ x: b.x, z: b.z, left: BOTTLE_FIRE });
+      this.onBottles?.(b.x, b.z);
+      h.shake(0.3);
+      h.blast(b.x, LIFT + 0.6, b.z, 1.1, b.by);
     }
 
     if (this.alarm) {
@@ -524,7 +532,7 @@ export class Reactive {
       }
       if (f === TRUCK_TOP) {
         const close = (p: { x: number; y: number; z: number }): boolean =>
-          p.y > LIFT - 1 && p.y < LIFT + 4 && Math.hypot(Math.max(-1.5 - p.x, 0, p.x - 5.6), Math.max(-31.5 - p.z, 0, p.z + 29)) < 3;
+          p.y > LIFT - 1 && p.y < LIFT + 4 && Math.hypot(Math.max(-1.5 - p.x, 0, p.x - 5.6), Math.max(-53.5 - p.z, 0, p.z + 51)) < 3;
         this.scorch(dt, close, 10, 'FIREWORKS');
       }
     }
@@ -547,9 +555,12 @@ export class Reactive {
       if (this.powerCut === 0) h.sound.powerCut(true);
     }
 
-    if (ACTIVE_MAP.fires.length > 0) {
+    for (const f of this.burning) f.left -= dt;
+    if (this.burning.length > 0 && this.burning[0].left <= 0) this.burning.shift();
+    if (ACTIVE_MAP.fires.length > 0 || this.burning.length > 0) {
       const burning = (p: { x: number; y: number; z: number }): boolean =>
-        ACTIVE_MAP.fires.some((f) => Math.abs(p.y - f.y) < 1 && Math.hypot(p.x - f.x, p.z - f.z) < FIRE_RADIUS + 0.15);
+        ACTIVE_MAP.fires.some((f) => Math.abs(p.y - f.y) < 1 && Math.hypot(p.x - f.x, p.z - f.z) < FIRE_RADIUS + 0.15) ||
+        this.burning.some((f) => Math.abs(p.y - LIFT) < 1 && Math.hypot(p.x - f.x, p.z - f.z) < FIRE_RADIUS + 0.3);
       this.scorch(dt, burning, 8, 'FIRE');
     }
 

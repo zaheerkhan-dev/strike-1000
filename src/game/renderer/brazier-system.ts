@@ -44,7 +44,7 @@ const GRAVITY = 14.5;
 
 /* ------------------------------------------- 3D volumetric fire shader */
 
-const FIRE_VERT = /* glsl */ `
+export const FIRE_VERT = /* glsl */ `
   attribute float aSeed;
   attribute float aKind;
   attribute vec3 iOffset;
@@ -93,7 +93,7 @@ const FIRE_VERT = /* glsl */ `
   }
 `;
 
-const FIRE_FRAG = /* glsl */ `
+export const FIRE_FRAG = /* glsl */ `
   uniform float uTime;
   uniform sampler2D uNoiseLut;
   varying vec2 vUv;
@@ -178,7 +178,7 @@ const FIRE_FRAG = /* glsl */ `
 
 /* ----------------------------------------------------- GLSL smoke shader */
 
-const SMOKE_VERT = /* glsl */ `
+export const SMOKE_VERT = /* glsl */ `
   attribute vec3 iOffset;
   attribute vec2 iScale;
   attribute float iPhase;
@@ -205,7 +205,7 @@ const SMOKE_VERT = /* glsl */ `
   }
 `;
 
-const SMOKE_FRAG = /* glsl */ `
+export const SMOKE_FRAG = /* glsl */ `
   uniform float uTime;
   uniform sampler2D uNoiseLut;
   varying vec2 vUv;
@@ -275,7 +275,7 @@ const HALO_FRAG = /* glsl */ `
  * the woven basket's inner radius (r < 0.16 m) with local y = 0 seated deep
  * among the logs at +0.128 m (6.7 cm below the basket rim -> zero floating gap).
  */
-function buildVolumetricFireGeometry(): THREE.InstancedBufferGeometry {
+export function buildVolumetricFireGeometry(): THREE.InstancedBufferGeometry {
   const pos: number[] = [];
   const nor: number[] = [];
   const uv: number[] = [];

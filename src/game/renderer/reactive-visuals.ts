@@ -1,15 +1,16 @@
 /**
  * How the mansion's reacting things look: doors that swing, the chandelier,
- * glass, frozen fire, mist, rockets, gas bottles and the zip line.
+ * glass, fire, mist, rockets, gas bottles and the zip line.
  */
 import * as THREE from '../three';
 import { ACTIVE_MAP } from '../map/active-map';
 import { isSunk } from '../map/map-def';
 import { CHANDELIER, LIFT, ZIP } from '../map/map-long-second';
 import type { AABB } from '../types';
-import { LAMP_Y, VALVES, type Door, type Reactive } from '../systems/reactive';
+import { BOTTLE_FIRE, LAMP_Y, VALVES, type Door, type Reactive } from '../systems/reactive';
 import { bottleCluster } from './bottle-model';
 import { doorLeaf } from './door-model';
+import { FlameField, type Flame } from './flame-field';
 import type { PerfProfile } from './perf-config';
 import { glowDisc, SparkCloud } from './spark-cloud';
 
@@ -22,6 +23,11 @@ const MIST_PUFFS = 150;
 
 interface Rocket {
   x: number; y: number; z: number; top: number; t: number; color: number;
+}
+
+/** A gas bottle on its way somewhere else. */
+interface Flyer {
+  mesh: THREE.Mesh; v: THREE.Vector3; spin: THREE.Vector3; t: number; flame: Flame;
 }
 
 export class ReactiveVisuals {
@@ -39,6 +45,11 @@ export class ReactiveVisuals {
   private trolley: THREE.Mesh;
   private rockets: Rocket[] = [];
   private fireGlow: THREE.SpriteMaterial[] = [];
+  private flames = new FlameField();
+  private flyers: Flyer[] = [];
+  private jet: Flame | null = null;
+  private emberWait = 0;
+  private bottleGeo = new THREE.CapsuleGeometry(0.15, 0.78, 6, 16);
 
   private wood = new THREE.MeshStandardMaterial({ color: 0x6b3f22, roughness: 0.55 });
   private brass = new THREE.MeshStandardMaterial({ color: 0xc99a3f, metalness: 0.85, roughness: 0.3 });
@@ -50,12 +61,11 @@ export class ReactiveVisuals {
   private doorBrass = new THREE.MeshStandardMaterial({ vertexColors: true, metalness: 0.85, roughness: 0.3 });
   private char = new THREE.MeshStandardMaterial({ color: 0x1c130e, roughness: 0.95 });
   private ember = new THREE.MeshBasicMaterial({ color: 0xff7a1e, fog: false });
-  private flame = new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, fog: false });
   private soot = new THREE.MeshBasicMaterial({ color: 0x0b0706, transparent: true, opacity: 0.75, depthWrite: false });
 
   constructor(private things: Reactive, private profile: PerfProfile, private reducedFx: () => boolean) {
     this.group.name = 'reactive';
-    this.group.add(this.sparks.points, this.stageGroup, this.lamp);
+    this.group.add(this.sparks.points, this.stageGroup, this.lamp, this.flames.group);
     this.buildLamp();
     this.chain = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 1, 6), this.brass);
     this.group.add(this.chain);
@@ -76,7 +86,7 @@ export class ReactiveVisuals {
     this.group.add(this.mist, this.alarm);
 
     this.trolley = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.07, 0.07), this.red);
-    if (!ACTIVE_MAP.small) this.buildZip();
+    this.buildZip();
     for (const v of VALVES) {
       const wheel = new THREE.Mesh(new THREE.TorusGeometry(0.15, 0.028, 8, 20), this.red);
       wheel.position.set(v.x, v.y, v.z);
@@ -111,7 +121,81 @@ export class ReactiveVisuals {
         this.sparks.add(at(p.minX, p.maxX), at(p.minY, p.maxY), at(p.minZ, p.maxZ), (Math.random() - 0.5) * 2.4, Math.random() * 1.2, (Math.random() - 0.5) * 2.4, 0x9fc7cf, 0.7 + Math.random() * 0.4, 9);
       }
     };
+    things.onBottles = (x, z) => this.blowBottles(x, z);
     this.setStage();
+  }
+
+  /** The bottles go off: flame and sparks up, two of them take off, and the floor burns. */
+  private blowBottles(x: number, z: number): void {
+    const y = LIFT;
+    const small = this.reducedFx() || this.profile.id === 'turbo';
+    this.sparks.burst(x, y + 0.7, z, small ? 50 : 150, 13, 0xffb04a, 1.1, 7);
+    this.sparks.burst(x, y + 0.7, z, small ? 20 : 60, 7, 0xff5a1c, 1.7, 1.5);
+    this.flames.pile(x, y, z, 0.95, BOTTLE_FIRE, small);
+    for (let i = 0; i < 6; i++) {
+      const a = i * 1.05 + Math.random();
+      const r = 1.3 + Math.random() * 1.7;
+      this.flames.add(x + Math.cos(a) * r, y, z + Math.sin(a) * r, 0.8 + Math.random() * 0.7, 3 + Math.random() * 4, false);
+    }
+    for (let i = 0; i < 2; i++) {
+      const mesh = new THREE.Mesh(this.bottleGeo, this.red);
+      mesh.castShadow = true;
+      mesh.position.set(x, y + 0.8, z);
+      const a = Math.random() * Math.PI * 2;
+      this.group.add(mesh);
+      this.flyers.push({ mesh, t: 0, v: new THREE.Vector3(Math.cos(a) * 4.5, 12 + i * 4, Math.sin(a) * 4.5), spin: new THREE.Vector3(7 + Math.random() * 6, 0, 5 + Math.random() * 6), flame: this.flames.add(x, y + 0.8, z, 1.5, 6, true, 1.3) });
+    }
+  }
+
+  private stepBottles(dt: number): void {
+    // One about to go: a roaring jet from the valve while the cluster rattles.
+    const lit = this.things.bottles.find((b) => b.fuse > 0 && !b.gone);
+    if (lit) {
+      const k = 1 - lit.fuse;
+      this.jet ??= this.flames.add(lit.x, LIFT + 1.22, lit.z, 0.6, 2, false, 1.3);
+      this.jet.scale = 0.7 + k * 2.6;
+      this.jet.left = 2;
+      for (const b of this.bottles) {
+        if (b.userData.solid !== lit.solid) continue;
+        b.rotation.set((Math.random() - 0.5) * 0.13 * (0.3 + k), 0, (Math.random() - 0.5) * 0.13 * (0.3 + k));
+        b.position.y = LIFT + Math.random() * 0.05 * k;
+      }
+      for (let i = 0; i < 3; i++) this.sparks.add(lit.x, LIFT + 1.3, lit.z, (Math.random() - 0.5) * 2.4, 5 + Math.random() * 5, (Math.random() - 0.5) * 2.4, i ? 0xffa03c : 0xdfe8ea, 0.5, 2);
+    } else if (this.jet) {
+      this.jet.left = 0;
+      this.jet = null;
+    }
+    for (let i = this.flyers.length - 1; i >= 0; i--) {
+      const f = this.flyers[i];
+      f.t += dt;
+      const p = f.mesh.position;
+      f.v.y -= 15 * dt;
+      p.addScaledVector(f.v, dt);
+      f.mesh.rotation.x += f.spin.x * dt;
+      f.mesh.rotation.z += f.spin.z * dt;
+      if (p.y < LIFT + 0.16 && f.v.y < 0) {
+        p.y = LIFT + 0.16;
+        f.v.set(f.v.x * 0.5, Math.abs(f.v.y) > 2 ? -f.v.y * 0.34 : 0, f.v.z * 0.5);
+        f.spin.multiplyScalar(0.45);
+        if (f.v.y === 0) f.mesh.rotation.x = Math.PI / 2;
+      }
+      f.flame.x = p.x;
+      f.flame.y = p.y;
+      f.flame.z = p.z;
+      if (f.t < 1.6) this.sparks.add(p.x, p.y, p.z, (Math.random() - 0.5) * 2, -1, (Math.random() - 0.5) * 2, 0xffa03c, 0.6, 2);
+      if (f.t < 14) continue;
+      this.group.remove(f.mesh);
+      this.flyers.splice(i, 1);
+    }
+  }
+
+  /** Sparks lifting off everything that burns. */
+  private stepEmbers(dt: number): void {
+    this.emberWait -= dt;
+    if (this.emberWait > 0 || this.flames.flames.length === 0 || this.reducedFx()) return;
+    this.emberWait = 0.07;
+    const f = this.flames.flames[Math.floor(Math.random() * this.flames.flames.length)];
+    this.sparks.add(f.x + (Math.random() - 0.5) * 0.3, f.y + f.scale * 0.3, f.z + (Math.random() - 0.5) * 0.3, (Math.random() - 0.5) * 0.7, 1.2 + Math.random() * 1.6, (Math.random() - 0.5) * 0.7, 0xff8a2c, 1.4, -0.5);
   }
 
   private buildLamp(): void {
@@ -200,6 +284,8 @@ export class ReactiveVisuals {
     this.doors = [];
     this.bottles = [];
     this.fireGlow = [];
+    this.flames.clear();
+    this.jet = null;
     for (const d of this.things.doors) this.addDoor(d);
     for (const b of this.things.bottles) this.addBottles(b.solid, b.x, b.z);
     for (const f of ACTIVE_MAP.fires) this.addFire(f.x, f.y, f.z);
@@ -244,40 +330,9 @@ export class ReactiveVisuals {
     this.bottles.push(g);
   }
 
-  /** Flames stopped in mid-flicker: the shape is fixed, only the glow breathes. */
+  /** A bonfire of the house's own timber, with its glow. */
   private addFire(x: number, y: number, z: number): void {
-    const pos: number[] = [];
-    const col: number[] = [];
-    const tongues = this.profile.id === 'turbo' ? 9 : 17;
-    for (let i = 0; i < tongues; i++) {
-      const a = i * 2.4;
-      const r = 0.78 * Math.sqrt((i + 0.4) / tongues);
-      const cx = Math.cos(a) * r;
-      const cz = Math.sin(a) * r;
-      const tall = (1.15 - r * 0.75) * (0.75 + ((i * 37) % 10) / 20);
-      const wide = 0.17 + (1 - r) * 0.1;
-      const lean = Math.sin(i * 1.7) * 0.22;
-      for (const turn of [a, a + Math.PI / 2]) {
-        const ux = Math.cos(turn) * wide;
-        const uz = Math.sin(turn) * wide;
-        // A tongue: wide low down, bent, ending in a point.
-        const rows: [number, number, number][] = [[0, 0.7, 0], [0.32, 1, 0.25], [0.68, 0.55, 0.7], [1, 0, 1.5]];
-        for (let k = 0; k < 3; k++) {
-          const [h0, w0, l0] = rows[k];
-          const [h1, w1, l1] = rows[k + 1];
-          const v = (h: number, w: number, l: number, s: number): number[] => [cx + ux * w * s + lean * l * 0.5, h * tall, cz + uz * w * s + lean * l * 0.3];
-          const c = (h: number): number[] => [1, 0.3 - h * 0.24, 0.02 * (1 - h)].map((q) => q * (0.42 - h * 0.16));
-          pos.push(...v(h0, w0, l0, -1), ...v(h0, w0, l0, 1), ...v(h1, w1, l1, 1), ...v(h0, w0, l0, -1), ...v(h1, w1, l1, 1), ...v(h1, w1, l1, -1));
-          col.push(...c(h0), ...c(h0), ...c(h1), ...c(h0), ...c(h1), ...c(h1));
-        }
-      }
-    }
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pos), 3));
-    geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(col), 3));
-    const fire = new THREE.Mesh(geo, this.flame);
-    fire.position.set(x, y + 0.02, z);
-    fire.renderOrder = 4;
+    this.flames.pile(x, y, z, 0.85, Infinity, this.profile.id === 'turbo');
     const burnt = new THREE.Mesh(new THREE.CircleGeometry(1.05, 24).rotateX(-Math.PI / 2), this.soot);
     burnt.position.set(x, y + 0.015, z);
     burnt.renderOrder = 1;
@@ -301,7 +356,7 @@ export class ReactiveVisuals {
       ember.rotation.set(a, a * 2, 0);
       this.stageGroup.add(ember);
     }
-    this.stageGroup.add(burnt, fire, glow);
+    this.stageGroup.add(burnt, glow);
   }
 
   update(dt: number, time: number): void {
@@ -327,9 +382,6 @@ export class ReactiveVisuals {
     }
 
     for (const b of this.bottles) b.visible = !isSunk(b.userData.solid as AABB);
-    for (const b of t.bottles) {
-      if (b.fuse > 0 && !b.gone) this.sparks.add(b.x, LIFT + 1.2, b.z, (Math.random() - 0.5) * 3, 2 + Math.random() * 2, (Math.random() - 0.5) * 3, 0xcfd8dc, 0.4, 1);
-    }
 
     this.mist.visible = t.mist > 0.01;
     this.mistMat.opacity = t.mist * 0.34;
@@ -343,7 +395,7 @@ export class ReactiveVisuals {
     this.trolley.position.set(ZIP.from.x + (ZIP.to.x - ZIP.from.x) * k, ZIP.from.y + (ZIP.to.y - ZIP.from.y) * k + 0.06, ZIP.from.z + (ZIP.to.z - ZIP.from.z) * k);
 
     const calm = this.reducedFx();
-    for (const m of this.fireGlow) m.opacity = calm ? 0.35 : 0.36 + Math.sin(time * 1.3) * 0.05;
+    for (const m of this.fireGlow) m.opacity = calm ? 0.35 : 0.4 + Math.sin(time * 9.1) * 0.05 + Math.sin(time * 14.7) * 0.04;
     for (let i = this.rockets.length - 1; i >= 0; i--) {
       const r = this.rockets[i];
       r.t += dt;
@@ -354,6 +406,9 @@ export class ReactiveVisuals {
       this.sparks.burst(r.x, r.top, r.z, calm || this.profile.id === 'turbo' ? 34 : 80, 8, r.color, 1.5, 2.4);
       this.rockets.splice(i, 1);
     }
+    this.stepBottles(dt);
+    this.stepEmbers(dt);
+    this.flames.update(dt, time);
     this.sparks.update(dt);
   }
 
@@ -368,12 +423,19 @@ export class ReactiveVisuals {
   reset(): void {
     this.sparks.clear();
     this.rockets.length = 0;
+    for (const f of this.flyers) this.group.remove(f.mesh);
+    this.flyers.length = 0;
+    this.flames.clear();
+    this.jet = null;
+    for (const f of ACTIVE_MAP.fires) this.flames.pile(f.x, f.y, f.z, 0.85, Infinity, this.profile.id === 'turbo');
   }
 
   dispose(): void {
     this.sparks.dispose();
+    this.flames.dispose();
+    this.bottleGeo.dispose();
     this.group.traverse((o) => (o as THREE.Mesh).geometry?.dispose());
-    for (const m of [this.wood, this.brass, this.steel, this.red, this.label, this.cylinders, this.doorWood, this.doorBrass, this.char, this.ember, this.flame, this.soot, this.candles, this.mistMat, this.alarm.material, ...this.fireGlow]) m.dispose();
+    for (const m of [this.wood, this.brass, this.steel, this.red, this.label, this.cylinders, this.doorWood, this.doorBrass, this.char, this.ember, this.soot, this.candles, this.mistMat, this.alarm.material, ...this.fireGlow]) m.dispose();
     this.group.removeFromParent();
   }
 }

@@ -1,14 +1,16 @@
 /**
- * Procedural WebAudio synth — no samples, no external files.
- * AK punch, M4 crack (+ suppressed thwip), MP5 snap, Deagle pop,
- * AWP thunder + bolt cycle, reload clicks, stone footsteps, landing thud,
- * headshot dink, kill chime, hurt thud, weapon draw, round horn,
- * plus stereo-panned distance-attenuated spatial voices for enemy audio.
+ * Everything you hear. What things sound like is in `foley.ts` (made once,
+ * played from memory); this decides when, how loud, and from where. The bomb's
+ * long story sounds and the few interface notes are still shaped live.
  */
+import { Foley, type Play, type Sound } from './foley';
 import { Music, TUNE, type MusicState } from './music';
+
+const GUNS: Record<number, [Sound, number]> = { 1: ['ak', 0.78], 2: ['m4', 0.7], 3: ['mp5', 0.55], 4: ['deagle', 0.8], 5: ['awp', 0.98] };
 
 export class SoundEngine {
   private music: Music | null = null;
+  private foley: Foley | null = null;
   private musicVolume = 0.5;
   private ctx: AudioContext | null = null;
   private master: GainNode | null = null;
@@ -76,6 +78,7 @@ export class SoundEngine {
     const data = buf.getChannelData(0);
     for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
     this.noise = buf;
+    this.foley = new Foley(ctx, worldBus);
     this.music = new Music(ctx, deafFilter, buf);
     this.music.setVolume(this.musicVolume);
     this.started = true;
@@ -218,159 +221,102 @@ export class SoundEngine {
     return raw * edge;
   }
 
+  private play(name: Sound, gain: number, pan = 0, how?: Play): void {
+    this.foley?.play(name, gain, pan, how);
+  }
+
+  /** A sound out in the world: quieter, duller and more echo the further off it is. */
+  private from(name: Sound, gain: number, dist: number, pan: number, near: number, reach: number, how: Play = {}): void {
+    const g = this.atten(dist, near, reach) * gain;
+    if (g > 0.008) this.play(name, g, pan, { far: Math.min(1, dist / (reach * 1.15)), room: 0.22 + (dist / reach) * 0.4, ...how });
+  }
+
   /* ------------------------------------------------------------- weapons */
-  shot(weapon: number, silenced = false, gainScale = 1, pan = 0, freqScale = 1): void {
+  shot(weapon: number, silenced = false, gainScale = 1, pan = 0, far = 0): void {
     if (!this.ctx || gainScale <= 0.01) return;
     this.music?.duck(gainScale * 1.3);
-    const g = gainScale;
-    const f = freqScale;
-    switch (weapon) {
-      case 1: // AK — hard punch + bright crack
-        this.noiseVoice(0.16, 1500 * f, 0.8, 0.55 * g, 'bandpass', 1, pan);
-        this.noiseVoice(0.1, 420 * f, 0.6, 0.5 * g, 'lowpass', 1, pan);
-        this.tone(150, 55, 0.13, 0.42 * g, 'triangle', 0, pan);
-        break;
-      case 2: // M4 — sharper, tighter
-        if (silenced) {
-          this.noiseVoice(0.075, 950 * f, 2.4, 0.2 * g, 'bandpass', 0.8, pan);
-          this.tone(230, 120, 0.05, 0.1 * g, 'sine', 0, pan);
-        } else {
-          this.noiseVoice(0.12, 2100 * f, 0.9, 0.45 * g, 'bandpass', 1.05, pan);
-          this.tone(190, 70, 0.09, 0.3 * g, 'triangle', 0, pan);
-        }
-        break;
-      case 3: // MP5 — snappy
-        this.noiseVoice(0.075, 2400 * f, 1.2, 0.32 * g, 'bandpass', 1.15, pan);
-        this.tone(260, 110, 0.06, 0.2 * g, 'square', 0, pan);
-        break;
-      case 4: // Deagle — sharp pop
-        this.noiseVoice(0.18, 1200 * f, 0.7, 0.5 * g, 'bandpass', 0.95, pan);
-        this.tone(120, 45, 0.16, 0.45 * g, 'sawtooth', 0, pan);
-        break;
-      case 5: // AWP — thunder
-        this.noiseVoice(0.42, 700 * f, 0.5, 0.7 * g, 'lowpass', 0.9, pan);
-        this.noiseVoice(0.2, 2600 * f, 0.9, 0.45 * g, 'bandpass', 0.85, pan);
-        this.tone(90, 32, 0.36, 0.55 * g, 'triangle', 0, pan);
-        this.tone(58, 26, 0.5, 0.35 * g, 'sine', 0.02, pan);
-        break;
-      default:
-        this.noiseVoice(0.12, 1600 * f, 1, 0.4 * g, 'bandpass', 1, pan);
-    }
+    const [name, gain] = (silenced ? ['quiet', 0.42] : GUNS[weapon] ?? GUNS[2]) as [Sound, number];
+    this.play(name, gain * gainScale, pan, { far, room: 0.16 + far * 0.5 });
   }
 
   /** Spatialized gunshot from another combatant (distance rolloff + stereo pan + air dulling). */
   shotAt(weapon: number, silenced: boolean, dist: number, pan: number): void {
-    const maxDist = weapon === 5 ? 48 : silenced ? 22 : 38;
-    const gain = this.atten(dist, weapon === 5 ? 11 : 7.5, maxDist) * 0.72;
+    const maxDist = weapon === 5 ? 110 : silenced ? 26 : 85;
+    const gain = this.atten(dist, weapon === 5 ? 16 : 11, maxDist) * 0.8;
     if (gain <= 0.015) return;
     const nowMs = typeof performance !== 'undefined' ? performance.now() : 0;
     if (nowMs - this.lastShotAtMs < 24 && dist > 8) return;
     this.lastShotAtMs = nowMs;
-    const freqScale = Math.max(0.48, 1 - (dist / maxDist) * 0.45);
-    this.shot(weapon, silenced, gain, pan, freqScale);
+    this.shot(weapon, silenced, gain, pan, Math.min(1, dist / maxDist));
   }
 
   bolt(): void {
-    this.noiseVoice(0.04, 3200, 3, 0.16, 'bandpass', 1.2, 0, 0);
-    this.tone(420, 180, 0.05, 0.12, 'square', 0.16);
-    this.noiseVoice(0.05, 2400, 3, 0.18, 'bandpass', 1.1, 0, 0.24);
-    this.tone(300, 140, 0.05, 0.14, 'square', 0.3);
+    this.play('bolt', 0.4);
   }
 
   reload(): void {
-    this.noiseVoice(0.05, 1800, 2.5, 0.16, 'bandpass', 1, 0, 0);
-    this.tone(220, 120, 0.06, 0.1, 'square', 0.22);
-    this.noiseVoice(0.06, 1200, 2, 0.18, 'bandpass', 0.9, 0, 0.46);
-    this.tone(340, 160, 0.05, 0.12, 'square', 0.5);
+    this.play('reload', 0.4);
   }
 
   weaponDraw(): void {
-    this.noiseVoice(0.045, 2200, 2.4, 0.1, 'bandpass', 1.15);
-    this.tone(260, 410, 0.045, 0.055, 'triangle', 0.02);
+    this.play('handle', 0.3);
   }
 
   empty(): void {
-    this.noiseVoice(0.03, 2600, 4, 0.14, 'bandpass', 1.3);
+    this.play('click', 0.3);
   }
 
   /** Metallic thread twist when attaching or removing the M4A1 suppressor. */
   suppressorToggle(attached: boolean): void {
-    this.noiseVoice(0.09, attached ? 1450 : 1950, 2.8, 0.11, 'bandpass', attached ? 0.9 : 1.15);
-    this.tone(attached ? 420 : 620, attached ? 280 : 410, 0.06, 0.07, 'triangle', 0.03);
+    this.play('twist', 0.3, 0, { rate: attached ? 0.9 : 1.1 });
   }
 
   /** Crisp magazine/ammo refill click when crossing a weapon pad. */
   ammoPickup(): void {
-    this.noiseVoice(0.055, 2100, 2.2, 0.12, 'bandpass', 1.1);
-    this.tone(520, 760, 0.065, 0.08, 'triangle', 0.02);
+    this.play('reload', 0.26, 0, { rate: 1.25 });
   }
 
   /** Dull clack when the muzzle is jammed against a wall. */
   muzzleBlocked(): void {
-    this.noiseVoice(0.04, 520, 2.2, 0.16, 'bandpass', 0.85);
-    this.tone(190, 120, 0.05, 0.09, 'triangle');
+    this.play('click', 0.28, 0, { rate: 0.6 });
   }
 
   zoom(): void {
-    this.noiseVoice(0.03, 4200, 5, 0.1, 'bandpass', 1.4);
-    this.tone(880, 620, 0.04, 0.05, 'sine');
+    this.play('click', 0.14, 0, { rate: 1.3 });
   }
 
   hit(): void {
-    this.tone(1350, 900, 0.035, 0.14, 'square');
-    this.noiseVoice(0.03, 3000, 3, 0.1, 'bandpass', 1.2);
+    this.play('flesh', 0.42, 0, { room: 0 });
   }
 
   headshot(): void {
-    this.tone(2100, 1500, 0.09, 0.16, 'sine');
-    this.tone(3100, 2400, 0.07, 0.1, 'sine', 0.01);
-    this.noiseVoice(0.05, 4200, 6, 0.14, 'bandpass', 1.3);
+    this.play('helmet', 0.48, 0, { room: 0.1 });
   }
 
   killConfirm(headshot: boolean, heavy = false): void {
-    if (headshot) {
-      this.tone(1480, 1980, 0.08, 0.1, 'triangle', 0.03);
-      this.tone(2220, 2640, 0.11, 0.08, 'sine', 0.07);
-    } else {
-      this.tone(980, 1320, 0.075, 0.085, 'triangle', 0.025);
-    }
-    if (heavy) {
-      // Deep sub-bass kinetic thump on AWM / high-caliber kills so the stopping power lands physically.
-      this.tone(112, 36, 0.21, 0.24, 'triangle', 0.008);
-      this.noiseVoice(0.11, 460, 0.85, 0.2, 'lowpass', 0.85, 0, 0.005);
-    }
+    this.play('thud', heavy ? 0.6 : 0.34, 0, { rate: heavy ? 0.75 : 1.15, room: 0 });
+    this.play('helmet', headshot ? 0.26 : 0.1, 0, { rate: headshot ? 1.35 : 0.8, delay: 0.05, room: 0.1 });
   }
 
   /** Spatialized heavy-caliber ballistic impact thud (AWM / .50 AE body strike). */
   heavyImpact(dist: number, pan: number, isKill: boolean): void {
-    const gain = this.atten(dist, 9.0, 38) * (isKill ? 0.95 : 0.62);
-    if (gain <= 0.015) return;
-    this.tone(105, 38, 0.18, 0.24 * gain, 'triangle', 0, pan);
-    this.noiseVoice(0.12, 680, 0.9, 0.22 * gain, 'lowpass', 0.88, pan);
-    if (isKill) {
-      // Secondary body-slam thud ~0.48 s later when the thrown torso impacts the stone floor
-      this.tone(78, 32, 0.14, 0.14 * gain, 'triangle', 0.48, pan);
-      this.noiseVoice(0.1, 310, 0.9, 0.12 * gain, 'lowpass', 0.8, pan, 0.48);
-    }
+    this.from('flesh', isKill ? 0.6 : 0.4, dist, pan, 9, 38, { rate: 0.75 });
+    if (isKill) this.from('body', 0.34, dist, pan, 9, 38, { delay: 0.2 });
   }
 
   hurt(): void {
-    this.tone(145, 62, 0.11, 0.22, 'triangle');
-    this.noiseVoice(0.07, 620, 1.0, 0.16, 'lowpass', 0.9);
+    this.play('flesh', 0.5, 0, { rate: 0.8, room: 0 });
   }
 
   footstep(gainScale = 1, pan = 0): void {
     if (gainScale <= 0.01) return;
     this.music?.duck(gainScale * 0.6);
-    this.noiseVoice(0.055, 320 + Math.random() * 140, 1.1, 0.11 * gainScale, 'lowpass', 0.85, pan);
-    this.noiseVoice(0.03, 1400, 2, 0.045 * gainScale, 'bandpass', 1, pan);
+    this.play(Math.random() < 0.3 ? 'stepGravel' : 'stepStone', 0.2 * gainScale, pan, { room: 0.1 });
   }
 
   /** A running step in knee-deep water. */
   splash(gainScale = 1, pan = 0): void {
-    if (gainScale <= 0.01) return;
-    this.noiseVoice(0.2, 900 + Math.random() * 500, 0.8, 0.13 * gainScale, 'bandpass', 0.9, pan);
-    this.noiseVoice(0.12, 2600, 0.9, 0.05 * gainScale, 'bandpass', 1.1, pan, 0.03);
+    this.play('stepWet', 0.24 * gainScale, pan, { room: 0.1 });
   }
 
   footstepAt(dist: number, pan: number, wet = false): void {
@@ -385,29 +331,18 @@ export class SoundEngine {
 
   land(intensity: number): void {
     const g = Math.max(0.2, Math.min(1, intensity));
-    this.tone(95, 42, 0.12, 0.18 * g, 'triangle');
-    this.noiseVoice(0.08, 280, 0.9, 0.16 * g, 'lowpass', 0.8);
+    this.play('thud', 0.36 * g, 0, { room: 0.1 });
+    this.play('stepGravel', 0.26 * g, 0, { rate: 0.8 });
   }
 
   crackle(): void {
-    this.noiseVoice(0.02 + Math.random() * 0.03, 2600 + Math.random() * 2400, 3, 0.02, 'bandpass', 1.4);
+    this.play('crackle', 0.05, (Math.random() - 0.5) * 0.4, { rate: 0.7 + Math.random() * 0.7 });
   }
 
   /** Spatialized cast-iron clang + basket shatter + fire whoosh + floor bounce clatter. */
   brazierDestroy(dist: number, pan: number): void {
-    const gain = this.atten(dist, 8.0, 36) * 0.95;
-    if (gain <= 0.015) return;
-    // Sharp metallic iron ring + impact transient
-    this.tone(740, 520, 0.22, 0.24 * gain, 'triangle', 0, pan);
-    this.tone(1190, 960, 0.16, 0.15 * gain, 'sine', 0.005, pan);
-    this.tone(1840, 1420, 0.11, 0.09 * gain, 'sine', 0.008, pan);
-    // Woven wood/charcoal burst + extinguishing fire whoosh
-    this.noiseVoice(0.18, 1650, 1.4, 0.26 * gain, 'bandpass', 1.05, pan);
-    this.noiseVoice(0.34, 480, 0.7, 0.24 * gain, 'lowpass', 0.85, pan);
-    // Delayed metallic bowl clatter when it hits the earthen floor (~0.36 s later)
-    this.tone(420, 290, 0.14, 0.13 * gain, 'triangle', 0.36, pan);
-    this.tone(680, 510, 0.10, 0.08 * gain, 'sine', 0.38, pan);
-    this.tone(360, 260, 0.09, 0.06 * gain, 'triangle', 0.54, pan);
+    this.from('iron', 0.6, dist, pan, 8, 40);
+    this.from('crumble', 0.3, dist, pan, 8, 40);
   }
 
   /** Subtle crisp sandstone chip when a bullet weakens an intact stone wall slab. */
@@ -417,38 +352,21 @@ export class SoundEngine {
     const nowMs = typeof performance !== 'undefined' ? performance.now() : 0;
     if (nowMs - this.lastChipAtMs < 28 && dist > 5) return;
     this.lastChipAtMs = nowMs;
-    this.noiseVoice(0.055, 2100 + Math.random() * 650, 1.8, 0.14 * gain, 'bandpass', 1.1, pan);
-    this.tone(310 + Math.random() * 80, 140, 0.045, 0.08 * gain, 'triangle', 0, pan);
+    this.from('chip', 0.34, dist, pan, 6.5, 30);
   }
 
   /** Bright steel clink when a round strikes a rifle lying on the arena floor. */
   metalHit(dist: number, pan: number): void {
-    const gain = this.atten(dist, 6.5, 28) * 0.62;
-    if (gain <= 0.015) return;
-    this.tone(1480 + Math.random() * 260, 980, 0.11, 0.11 * gain, 'triangle', 0, pan);
-    this.tone(2340 + Math.random() * 320, 1760, 0.075, 0.07 * gain, 'sine', 0.004, pan);
-    this.noiseVoice(0.045, 3400, 2.6, 0.09 * gain, 'bandpass', 1.3, pan);
+    this.from('metal', 0.36, dist, pan, 6.5, 30);
   }
 
   /** Heavy sandstone fracture + tumbling broken stone rubble clatter onto arena floor. */
   stoneBreak(dist: number, pan: number): void {
-    const gain = this.atten(dist, 8.5, 36) * 0.95;
-    if (gain <= 0.015) return;
-    // Deep masonry crack + gritty sandstone crumble burst
-    this.tone(135, 48, 0.16, 0.28 * gain, 'triangle', 0, pan);
-    this.noiseVoice(0.20, 920, 0.9, 0.28 * gain, 'bandpass', 0.92, pan);
-    this.noiseVoice(0.14, 2400, 1.6, 0.18 * gain, 'bandpass', 1.15, pan);
-    // Delayed falling stone rubble hits on the arena floor
-    this.tone(190, 95, 0.08, 0.11 * gain, 'triangle', 0.28, pan);
-    this.noiseVoice(0.08, 1250, 1.5, 0.12 * gain, 'bandpass', 0.95, pan, 0.28);
-    this.tone(240, 130, 0.065, 0.08 * gain, 'triangle', 0.40, pan);
-    this.tone(165, 90, 0.06, 0.055 * gain, 'triangle', 0.52, pan);
+    this.from('crumble', 0.65, dist, pan, 8.5, 42);
   }
 
   death(gainScale = 1, pan = 0): void {
-    if (gainScale <= 0.015) return;
-    this.tone(180, 60, 0.4, 0.16 * gainScale, 'triangle', 0, pan);
-    this.noiseVoice(0.3, 500, 0.8, 0.14 * gainScale, 'lowpass', 0.9, pan);
+    this.play('body', 0.42 * gainScale, pan);
   }
 
   deathAt(dist: number, pan: number): void {
@@ -472,143 +390,104 @@ export class SoundEngine {
 
   /** Hands on a ledge, a grunt of cloth, boots landing on top. */
   climb(): void {
-    this.noiseVoice(0.09, 700, 1, 0.13, 'lowpass', 0.8);
-    this.noiseVoice(0.22, 1700, 0.8, 0.06, 'bandpass', 1, 0, 0.08);
-    this.tone(105, 55, 0.09, 0.12, 'triangle', 0.38);
+    this.play('cloth', 0.3);
+    this.play('stepStone', 0.3, 0, { delay: 0.36 });
   }
 
   slide(): void {
-    this.noiseVoice(0.55, 1300, 0.6, 0.16, 'bandpass', 0.75);
-    this.noiseVoice(0.3, 420, 0.7, 0.12, 'lowpass', 0.7);
+    this.play('slide', 0.34);
   }
 
   /** Into or out of deep water; `big` for a dive. */
   plunge(big: boolean, dist = 0, pan = 0): void {
-    const g = this.atten(dist, 6, 26) * (big ? 1 : 0.5);
-    this.noiseVoice(0.5, 700, 0.6, 0.34 * g, 'lowpass', 0.8, pan);
-    this.noiseVoice(0.8, 2300, 0.7, 0.16 * g, 'bandpass', 1, pan, 0.06);
-    if (big) this.tone(150, 45, 0.3, 0.24 * g, 'sine', 0, pan);
+    this.from('plunge', big ? 0.75 : 0.36, dist, pan, 6, 30, { rate: big ? 0.85 : 1.15 });
   }
 
   gasp(): void {
-    this.noiseVoice(0.42, 1900, 1.4, 0.16, 'bandpass', 0.9);
+    this.play('breath', 0.36);
   }
 
   glassBreak(dist: number, pan: number): void {
-    const g = this.atten(dist, 8, 34);
-    if (g <= 0.015) return;
-    this.noiseVoice(0.12, 5200, 0.8, 0.34 * g, 'highpass', 1.2, pan);
-    for (let i = 0; i < 5; i++) this.tone(2600 + Math.random() * 2800, 2000, 0.07 + Math.random() * 0.1, 0.05 * g, 'triangle', 0.04 + i * 0.05 + Math.random() * 0.04, pan);
+    this.from('glass', 0.62, dist, pan, 8, 42);
   }
 
   door(kicked: boolean, dist: number, pan: number): void {
-    const g = this.atten(dist, kicked ? 7 : 2.5, kicked ? 26 : 9);
-    if (g <= 0.015) return;
-    if (kicked) {
-      this.tone(120, 48, 0.16, 0.42 * g, 'triangle', 0, pan);
-      this.noiseVoice(0.16, 900, 0.8, 0.36 * g, 'bandpass', 0.9, pan);
-    } else {
-      this.tone(230, 310, 0.34, 0.035 * g, 'sawtooth', 0.05, pan);
-      this.noiseVoice(0.05, 1800, 2, 0.1 * g, 'bandpass', 1, pan);
-    }
+    if (kicked) this.from('kick', 0.8, dist, pan, 7, 32);
+    else this.from('latch', 0.3, dist, pan, 2.5, 11);
   }
 
   /** A clock tick: the Stopwatch, and the warning for camping. */
   clockTick(gain = 1, pan = 0): void {
-    this.tone(2100, 1700, 0.03, 0.1 * gain, 'square', 0, pan);
-    this.noiseVoice(0.02, 4200, 2, 0.08 * gain, 'bandpass', 1.2, pan);
+    this.play('tock', 0.3 * gain, pan);
   }
 
   boltFire(dist: number, pan: number): void {
-    const g = this.atten(dist, 9, 40);
-    if (g <= 0.015) return;
-    this.tone(620, 1900, 0.09, 0.2 * g, 'triangle', 0, pan);
-    this.tone(90, 60, 0.12, 0.2 * g, 'sine', 0, pan);
-    // It stops dead: the note bends down to nothing.
-    this.tone(1900, 180, 0.4, 0.09 * g, 'sine', 0.09, pan);
+    this.from('crossbow', 0.6, dist, pan, 9, 40);
   }
 
   boltRelease(dist: number, pan: number): void {
-    const g = this.atten(dist, 12, 46);
-    if (g <= 0.015) return;
-    this.tone(160, 2400, 0.12, 0.26 * g, 'sawtooth', 0, pan);
-    this.noiseVoice(0.25, 2600, 0.8, 0.24 * g, 'bandpass', 1.3, pan, 0.05);
+    this.from('crossbow', 0.7, dist, pan, 12, 46, { rate: 1.3 });
+    this.from('whoosh', 0.6, dist, pan, 12, 46, { rate: 1.6 });
   }
 
   firework(dist: number, pan: number, burst: boolean): void {
-    const g = this.atten(dist, 22, 90);
-    if (g <= 0.01) return;
-    if (burst) {
-      this.tone(90, 34, 0.32, 0.36 * g, 'sine', 0, pan);
-      this.noiseVoice(0.7, 3200, 0.6, 0.18 * g, 'highpass', 1, pan, 0.08);
-    } else {
-      this.tone(700, 2300, 0.55, 0.06 * g, 'sine', 0, pan);
-      this.noiseVoice(0.4, 2400, 1, 0.1 * g, 'bandpass', 1.1, pan);
-    }
+    this.from(burst ? 'shell' : 'rocket', burst ? 0.7 : 0.25, dist, pan, 24, 130, { delay: burst ? 0.65 : 0 });
   }
 
   carAlarm(dist: number, pan: number, high: boolean): void {
-    const g = this.atten(dist, 12, 50);
-    if (g <= 0.015) return;
-    this.tone(high ? 880 : 620, high ? 880 : 620, 0.24, 0.13 * g, 'square', 0, pan);
+    this.from('horn', 0.42, dist, pan, 12, 60, { rate: high ? 1.06 : 0.94 });
   }
 
   gasHiss(dist: number, pan: number): void {
-    const g = this.atten(dist, 8, 30);
-    this.noiseVoice(1, 6200, 0.7, 0.3 * g, 'highpass', 1.2, pan);
+    this.from('gas', 0.7, dist, pan, 8, 36);
   }
 
   mist(dist: number, pan: number): void {
-    const g = this.atten(dist, 9, 34);
-    this.noiseVoice(0.9, 4200, 0.5, 0.09 * g, 'bandpass', 1, pan);
+    this.from('spray', 0.26, dist, pan, 9, 34);
   }
 
   chandelier(dist: number, pan: number): void {
-    const g = this.atten(dist, 12, 46);
-    this.tone(105, 38, 0.4, 0.5 * g, 'triangle', 0, pan);
-    this.glassBreak(dist * 0.6, pan);
-    for (let i = 0; i < 6; i++) this.tone(3100 + Math.random() * 1800, 2600, 0.2, 0.05 * g, 'sine', 0.1 + i * 0.09, pan);
+    this.from('iron', 0.6, dist, pan, 12, 50, { rate: 0.8 });
+    this.from('glass', 0.8, dist, pan, 12, 50, { rate: 0.9 });
+    this.from('glass', 0.4, dist, pan, 12, 50, { rate: 1.2, delay: 0.3 });
   }
 
   powerCut(back: boolean): void {
-    if (back) this.tone(60, 120, 0.5, 0.14, 'sawtooth');
-    else this.tone(140, 28, 0.9, 0.2, 'sawtooth');
+    this.play('kick', 0.3, 0, { rate: 0.7 });
+    this.tone(back ? 48 : 100, back ? 100 : 26, back ? 0.5 : 0.9, 0.12, 'sine');
   }
 
   zip(dist: number, pan: number): void {
-    const g = this.atten(dist, 8, 34);
-    this.noiseVoice(0.32, 3300, 3, 0.16 * g, 'bandpass', 1.2, pan);
-    this.tone(900, 980, 0.3, 0.05 * g, 'sawtooth', 0, pan);
+    this.from('rope', 0.32, dist, pan, 8, 34);
   }
 
   /** Pigeons going up all at once. */
   flutter(dist: number, pan: number): void {
-    const g = this.atten(dist, 10, 40);
-    if (g <= 0.015) return;
-    for (let i = 0; i < 12; i++) this.noiseVoice(0.06, 1400 + Math.random() * 900, 1.2, 0.17 * g, 'bandpass', 1, pan, i * 0.055);
+    this.from('wings', 0.5, dist, pan, 10, 45);
+  }
+
+  birdHit(dist: number, pan: number): void {
+    this.from('birdHit', 0.55, dist, pan, 12, 60);
+    this.from('wings', 0.3, dist, pan, 10, 45, { rate: 1.2, delay: 0.05 });
+  }
+
+  birdLands(dist: number, pan: number): void {
+    this.from('birdLands', 0.4, dist, pan, 7, 30);
   }
 
   /** Glass hanging in the air, brushed past. */
   chime(dist: number, pan: number): void {
-    const g = this.atten(dist, 8, 30);
-    const f = 1900 + Math.floor(Math.random() * 6) * 260;
-    this.tone(f, f * 0.995, 0.7, 0.05 * g, 'sine', 0, pan);
-    this.tone(f * 1.5, f * 1.49, 0.45, 0.025 * g, 'sine', 0.03, pan);
+    this.from('chime', 0.26, dist, pan, 8, 30);
   }
 
   /** A mic left on throws a shot back, late and thin. */
   micEcho(dist: number, pan: number): void {
-    const g = this.atten(dist, 7, 30);
-    if (g <= 0.015) return;
-    for (let i = 0; i < 3; i++) this.noiseVoice(0.12, 1800, 1.6, (0.26 * g) / (i + 1), 'bandpass', 1, pan, i * 0.24);
-    this.tone(2700, 2700, 0.5, 0.012 * g, 'sine', 0.1, pan);
+    for (let i = 0; i < 3; i++) this.from('bang', 0.22 / (i + 1), dist, pan, 7, 34, { delay: 0.12 + i * 0.24, rate: 1.3, room: 0.6 });
   }
 
   /** A billiard ball, or a globe set spinning. */
   clack(dist: number, pan: number): void {
-    const g = this.atten(dist, 5, 22);
-    if (g <= 0.015) return;
-    this.tone(1500, 900, 0.05, 0.16 * g, 'triangle', 0, pan);
+    this.from('ball', 0.45, dist, pan, 5, 24);
   }
 
   /** A dare finished. */
@@ -620,68 +499,41 @@ export class SoundEngine {
 
   /** Crisp metallic cotter-pin slide & ring tug when priming a grenade. */
   pinPull(): void {
-    this.tone(1950, 2850, 0.045, 0.08, 'triangle', 0);
-    this.noiseVoice(0.055, 4200, 3.2, 0.075, 'bandpass', 1.25);
-    this.tone(3400, 2900, 0.06, 0.065, 'sine', 0.055);
+    this.play('pin', 0.34);
   }
 
   /** Spring-loaded safety spoon ping + metallic flutter on grenade release. */
   spoonPing(): void {
-    this.tone(2450, 1980, 0.09, 0.09, 'sine', 0);
-    this.tone(4120, 3650, 0.07, 0.055, 'triangle', 0.008);
-    this.noiseVoice(0.04, 5200, 2.4, 0.06, 'highpass', 1.2);
+    this.play('spoon', 0.3);
   }
 
   /** Arm swing whoosh when releasing an overhand throw or underhand lob. */
   grenadeThrow(underhand: boolean): void {
-    this.noiseVoice(underhand ? 0.11 : 0.16, underhand ? 520 : 780, 1.1, underhand ? 0.09 : 0.14, 'bandpass', 0.9);
+    this.play('whoosh', underhand ? 0.24 : 0.38, 0, { rate: underhand ? 0.85 : 1.05 });
     this.spoonPing();
   }
 
   /** Tactical metal-rack chime when picking up a floor grenade. */
   grenadePickup(): void {
-    this.tone(540, 740, 0.07, 0.08, 'triangle', 0);
-    this.tone(1180, 1480, 0.09, 0.07, 'sine', 0.055);
-    this.noiseVoice(0.045, 3100, 2.5, 0.05, 'bandpass', 1.1);
+    this.play('can', 0.3);
+    this.play('handle', 0.22, 0, { delay: 0.05 });
   }
 
   /** Distance-attenuated metallic canister bounce off stone/brick floors & walls. */
   grenadeBounce(kind: 'he' | 'flash' | 'smoke', dist: number, pan: number, speed: number): void {
     const velScale = Math.min(1, Math.max(0.2, speed / 9.0));
-    const gain = this.atten(dist, 5.5, 24) * 0.65 * velScale;
-    if (gain <= 0.015) return;
-    const baseFreq = kind === 'he' ? 680 : kind === 'flash' ? 1120 : 540;
-    const jitter = 0.92 + Math.random() * 0.16;
-    this.tone(baseFreq * jitter, baseFreq * 0.72 * jitter, 0.085, 0.13 * gain, 'triangle', 0, pan);
-    this.tone(baseFreq * 2.15 * jitter, baseFreq * 1.8 * jitter, 0.065, 0.075 * gain, 'sine', 0.004, pan);
-    this.noiseVoice(0.05, 2600, 2.0, 0.11 * gain, 'bandpass', 1.05, pan);
+    this.from('can', 0.5 * velScale, dist, pan, 5.5, 26, { rate: kind === 'he' ? 0.85 : kind === 'flash' ? 1.2 : 0.7 });
   }
 
   /** Multi-layer sub-bass thump + concussive blast crack + stone debris rain for M67 HE. */
   heExplode(dist: number, pan: number): void {
-    const gain = this.atten(dist, 12.0, 46);
-    if (gain <= 0.01) return;
-    // Sub-bass pressure wave punch
-    this.tone(118, 28, 0.58, 0.56 * gain, 'sine', 0, pan);
-    this.tone(185, 42, 0.36, 0.34 * gain, 'triangle', 0.005, pan);
-    // Supersonic initial crack + low cavern detonation roar
-    this.noiseVoice(0.14, 2400, 0.7, 0.52 * gain, 'bandpass', 1.0, pan);
-    this.noiseVoice(0.85, 360, 0.55, 0.55 * gain, 'lowpass', 0.72, pan);
-    this.noiseVoice(1.25, 190, 0.45, 0.36 * gain, 'lowpass', 0.55, pan);
-    // Shrapnel & stone grit rain ~0.28-0.65 s after blast
-    this.noiseVoice(0.28, 3200, 1.3, 0.15 * gain, 'bandpass', 1.15, pan, 0.26);
-    this.tone(240, 110, 0.09, 0.1 * gain, 'triangle', 0.28, pan);
-    this.tone(310, 145, 0.08, 0.08 * gain, 'triangle', 0.44, pan);
+    this.from('blast', 1.1, dist, pan, 18, 130);
+    if (dist < 16) this.play('bigBlast', 0.5 * (1 - dist / 16), pan, { room: 0.1 });
   }
 
   /** Blinding supersonic magnesium crack of an M84 Stun / Flashbang in world space. */
   flashBang(dist: number, pan: number): void {
-    const gain = this.atten(dist, 11.0, 42);
-    if (gain <= 0.01) return;
-    this.tone(195, 52, 0.22, 0.42 * gain, 'triangle', 0, pan);
-    this.noiseVoice(0.12, 3400, 0.65, 0.58 * gain, 'highpass', 1.15, pan);
-    this.noiseVoice(0.42, 950, 0.7, 0.38 * gain, 'bandpass', 0.9, pan);
-    this.tone(2800, 1200, 0.16, 0.18 * gain, 'sine', 0, pan);
+    this.from('bang', 0.95, dist, pan, 13, 70);
   }
 
   /**
@@ -829,14 +681,7 @@ export class SoundEngine {
 
   /** Initial ignition pop + sustained pressurized vent hiss of an M18 Smoke canister. */
   smokePop(dist: number, pan: number): void {
-    const gain = this.atten(dist, 9.0, 32);
-    if (gain <= 0.015) return;
-    // Ignition cap pop
-    this.tone(240, 88, 0.11, 0.22 * gain, 'triangle', 0, pan);
-    this.noiseVoice(0.16, 1600, 1.1, 0.24 * gain, 'bandpass', 1.0, pan);
-    // Pressurized 6-port vent hiss billowing out
-    this.noiseVoice(1.85, 2900, 0.9, 0.22 * gain, 'bandpass', 0.95, pan);
-    this.noiseVoice(2.3, 1150, 0.7, 0.16 * gain, 'lowpass', 0.85, pan);
+    this.from('vent', 0.5, dist, pan, 9, 36);
   }
 
   /* --------------------------------------------------------------- bomb */
@@ -922,7 +767,7 @@ export class SoundEngine {
 
   /** The chute snaps open, then a thin falling note until the flash. */
   bombDrop(seconds: number): void {
-    this.noiseVoice(0.35, 700, 0.6, 0.2, 'lowpass', 0.8, 0, 0.7);
+    this.play('cloth', 0.6, 0, { rate: 0.6, delay: 0.7, room: 0.6 });
     this.storyVoice('sine', [[0, 1250], [seconds, 420]], [[0, 0], [1.5, 0.018], [seconds - 0.2, 0.045], [seconds, 0]]);
   }
 
@@ -938,9 +783,8 @@ export class SoundEngine {
 
   nuke(): void {
     this.stopStory();
-    this.tone(90, 22, 2.6, 0.75, 'sine');
-    this.tone(150, 30, 1.2, 0.5, 'triangle');
-    this.noiseVoice(0.4, 2600, 0.5, 0.6, 'lowpass');
+    this.play('bigBlast', 1.3, 0, { rate: 0.55, room: 0.5 });
+    this.tone(74, 22, 2.6, 0.7, 'sine');
     this.storyVoice('noise', [[0, 2400], [0.5, 700], [1.96, 160]], [[0, 0.75], [0.4, 0.6], [1.94, 0.42], [2, 0]]);
   }
 
@@ -953,9 +797,7 @@ export class SoundEngine {
   }
 
   private tick(gain: number, delay = 0): void {
-    this.tone(2100, 900, 0.05, 0.3 * gain, 'square', delay);
-    this.noiseVoice(0.03, 5200, 1.4, 0.24 * gain, 'bandpass', 1, 0, delay);
-    this.tone(320, 160, 0.12, 0.16 * gain, 'triangle', delay);
+    this.play('tock', 0.75 * gain, 0, { rate: 0.8, delay, room: 0.5 });
   }
 
   /** Three seconds of ticks that come faster and louder. */
@@ -966,7 +808,7 @@ export class SoundEngine {
 
   /** Half a second of the blast at full speed, then a hard stop. */
   timeSlips(): void {
-    this.tone(110, 34, 0.9, 0.55, 'sine');
+    this.play('bigBlast', 0.8, 0, { rate: 0.8 });
     this.storyVoice('noise', [[0, 500], [0.45, 2200]], [[0, 0.1], [0.42, 0.6], [0.5, 0]]);
     this.noiseVoice(0.7, 380, 0.5, 0.5, 'lowpass', 0.7, 0, 0.48);
     this.tick(1, 0.52);
@@ -1024,6 +866,8 @@ export class SoundEngine {
   dispose(): void {
     this.music?.dispose();
     this.music = null;
+    this.foley?.dispose();
+    this.foley = null;
     this.stopTinnitusNodes();
     try {
       this.ambienceSource?.stop();

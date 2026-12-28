@@ -394,6 +394,9 @@ function angDelta(a: number, b: number): number {
   return d;
 }
 
+/** The mansion's three lanes, north to south, as strips of z. */
+const LANES: [number, number][] = [[-60, -23], [-23, 5], [5, 46]];
+
 const scratchNormal = { x: 0, y: 0, z: 0 };
 const shotPath = newPath();
 /** Module-local shot direction — never shares scratch with the engine. */
@@ -940,11 +943,19 @@ export class BotController {
     const spot = this.worldRef?.hotspot;
     if (ACTIVE_MAP.lively && spot) {
       const roll = Math.random();
-      if (roll < 0.45) {
+      // Three lanes: each bot has one it favours, and pushes along it towards the other side.
+      if (roll < 0.5) {
+        const lane = LANES[bot.id % LANES.length];
+        const ahead = this.worldRef?.mode === 'FFA' ? (Math.random() < 0.5 ? 1 : -1) : bot.team === 'CT' ? 1 : -1;
+        const from = bot.pos.x * ahead;
+        this.repath(bot, randomNode((w) => w.z > lane[0] && w.z < lane[1] && w.x * ahead > from + 4 && w.x * ahead < from + 30));
+        return;
+      }
+      if (roll < 0.68) {
         this.repath(bot, randomNode((w) => Math.hypot(w.x - spot.x, w.z - spot.z) < 8 && Math.abs((w.y ?? 0) - spot.y) < 1.5));
         return;
       }
-      if (roll < 0.8) {
+      if (roll < 0.9) {
         // The road less travelled: of a few places, the one with the fewest friends.
         let best = -1;
         let fewest = Infinity;

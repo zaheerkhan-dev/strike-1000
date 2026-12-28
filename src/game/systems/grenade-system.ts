@@ -1089,7 +1089,7 @@ export class GrenadeSystem {
   /* --------------------------------------------------- detonation VFX */
 
   /** Spawn the full 6-layer M67 HE detonation visuals + part any nearby smoke clouds. */
-  triggerHeVfx(x: number, y: number, z: number): void {
+  triggerHeVfx(x: number, y: number, z: number, power = 1): void {
     const gy = Math.max(0.18, y);
 
     // Raycast down to find the real supporting surface (floor or brick top)
@@ -1102,20 +1102,20 @@ export class GrenadeSystem {
     this.fireballCursor = (this.fireballCursor + 1) % MAX_FIREBALLS;
     fb.active = true;
     fb.age = 0;
-    fb.dur = 0.28;
+    fb.dur = 0.34 * power;
     fb.shockMesh.position.set(x, surfY + 0.045, z);
     fb.shockMesh.scale.setScalar(0.35);
     fb.shockMat.opacity = 0.34;
     fb.shockMesh.visible = true;
 
     // 2. Dynamic warm blast PointLight
-    this.spawnBlastLight(x, gy + 0.55, z, 0xff9238, 24, 0.44);
+    this.spawnBlastLight(x, gy + 0.55, z, 0xff9238, 46 * power, 0.55);
 
     // 3. Persistent carbon scorch decal only if detonation occurred close to a real surface
     if (hitFloorDist <= 0.6) {
       const sc = this.scorchMeshes[this.scorchCursor];
       this.scorchCursor = (this.scorchCursor + 1) % MAX_SCORCH_DECALS;
-      const scScale = 1.75 + Math.random() * 0.4;
+      const scScale = (2.4 + Math.random() * 0.5) * power;
       sc.position.set(x, surfY + 0.013, z);
       sc.rotation.y = Math.random() * Math.PI * 2;
       sc.scale.setScalar(scScale);
@@ -1125,8 +1125,8 @@ export class GrenadeSystem {
     // 4a. 22 dark billowing charcoal & warm-underlit detonation smoke clouds (outer mushroom collar!)
     for (let k = 0; k < 22; k++) {
       const ang = (k / 22) * Math.PI * 2 + (Math.random() - 0.5) * 0.35;
-      const spd = 2.0 + Math.random() * 3.9;
-      const up = 1.7 + Math.random() * 3.6;
+      const spd = (2.6 + Math.random() * 4.6) * power;
+      const up = (1.9 + Math.random() * 4.2) * power;
       const tone = 0.14 + Math.random() * 0.13;
       this.spawnBlastPuff(
         x + Math.cos(ang) * (0.28 + Math.random() * 0.32),
@@ -1137,7 +1137,7 @@ export class GrenadeSystem {
         Math.sin(ang) * spd,
         2.3 + Math.random() * 1.4,
         0.95 + Math.random() * 0.45,
-        2.55 + Math.random() * 1.15,
+        (3.1 + Math.random() * 1.4) * power,
         tone,
         tone * 0.92,
         tone * 0.86,
@@ -1158,14 +1158,44 @@ export class GrenadeSystem {
         Math.cos(ang) * spd,
         up,
         Math.sin(ang) * spd,
-        0.38 + Math.random() * 0.24,
-        0.55 + Math.random() * 0.35,
-        1.85 + Math.random() * 0.85,
+        0.5 + Math.random() * 0.28,
+        (0.8 + Math.random() * 0.45) * power,
+        (2.7 + Math.random() * 1.1) * power,
         0.15,
         0.1,
         0.08,
         2.45 + Math.random() * 0.45,
       );
+    }
+
+    // 4c. A rolling ball of flame that climbs out of the smoke and burns to soot
+    for (let k = 0; k < 10; k++) {
+      const ang = Math.random() * Math.PI * 2;
+      const r = Math.random() * 0.45 * power;
+      this.spawnBlastPuff(
+        x + Math.cos(ang) * r,
+        gy + (0.4 + k * 0.12) * power,
+        z + Math.sin(ang) * r,
+        Math.cos(ang) * 0.9,
+        (2.8 + k * 0.42) * power,
+        Math.sin(ang) * 0.9,
+        0.75 + k * 0.07,
+        (0.7 + Math.random() * 0.3) * power,
+        (2.0 + Math.random() * 0.7) * power,
+        0.12,
+        0.08,
+        0.06,
+        2.2 - k * 0.1,
+      );
+    }
+
+    // 4d. Dust kicked out flat along the floor
+    if (hitFloorDist <= 1.2) {
+      for (let k = 0; k < 14; k++) {
+        const ang = (k / 14) * Math.PI * 2 + Math.random() * 0.3;
+        const spd = (7 + Math.random() * 3) * power;
+        this.spawnBlastPuff(x + Math.cos(ang) * 0.5, surfY + 0.22, z + Math.sin(ang) * 0.5, Math.cos(ang) * spd, 0.35, Math.sin(ang) * spd, 1.1 + Math.random() * 0.5, 0.5, (1.7 + Math.random() * 0.6) * power, 0.42, 0.37, 0.31, 0);
+      }
     }
 
     // 5. 44 incandescent shrapnel sparks streaking outward

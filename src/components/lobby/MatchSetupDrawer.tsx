@@ -6,7 +6,7 @@
  */
 import { useEffect } from 'react';
 import { X } from 'lucide-react';
-import { MAX_COMBATANTS } from '../../game/constants';
+import { MAX_BOTS, MAX_COMBATANTS } from '../../game/constants';
 import { MAP_CARDS } from '../../game/map/map-list';
 import type { BotDifficulty, MatchMode, MatchSettings, SillyMode } from '../../game/types';
 import { WEAPONS } from '../../game/weapons/weapon-specs';
@@ -97,8 +97,8 @@ export function MatchSetupDrawer({
                       role="radio"
                       aria-checked={active}
                       data-testid={`map-${m.id}`}
-                      // The big map wants a fuller lobby: the road and beach open at 13.
-                      onClick={() => onChange({ ...settings, map: m.id, botCount: m.id === 'long-second' ? Math.max(settings.botCount, 11) : settings.botCount })}
+                      // The estate is built for ten a side.
+                      onClick={() => onChange({ ...settings, map: m.id, botCount: m.id === 'long-second' ? MAX_BOTS : settings.botCount })}
                       className={`relative h-[84px] overflow-hidden rounded-[6px] border bg-[#0b0e14] text-left transition-colors ${
                         active
                           ? 'border-[var(--orunk-accent)]'
