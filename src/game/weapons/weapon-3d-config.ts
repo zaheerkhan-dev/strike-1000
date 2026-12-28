@@ -1,5 +1,5 @@
 /**
- * STRIKE 1000 — Single Declarative 3D Weapon Contract (`WEAPON_3D_CONFIGS`).
+ * STRIKE 1000 â€” Single Declarative 3D Weapon Contract (`WEAPON_3D_CONFIGS`).
  *
  * Every per-weapon 3D transform, magazine motion, recoil spring profile, ADS FOV, sprint
  * cant, crouch roll and draw roll in one table. A new weapon needs one entry here, its GLB

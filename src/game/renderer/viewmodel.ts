@@ -1,5 +1,5 @@
 /**
- * STRIKE 1000 — First-person viewmodel: weapon and grenade motion, lighting, muzzle flash.
+ * STRIKE 1000 â€” First-person viewmodel: weapon and grenade motion, lighting, muzzle flash.
  *
  * Weapons are posed in camera space from `WEAPON_3D_CONFIGS` (hip, ADS, sprint, recoil,
  * reload); `FirstPersonArmsRig` then wraps the player's own arms around whatever is held.

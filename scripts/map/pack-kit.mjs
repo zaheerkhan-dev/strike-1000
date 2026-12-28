@@ -208,7 +208,7 @@ for (const [group, list] of Object.entries(files)) {
   console.log(`${group}: ${list.length} models, ${count} files, ${(total / 1e6).toFixed(2)} MB, ${sum('near') | 0} triangles near, ${sum('far') | 0} far`);
 }
 const round = (v) => Math.round(v * 1000) / 1000;
-const rows = Object.entries(files).flatMap(([group, list]) => list.map((p) => `  '${p.name}': ['${group}', ${[...p.at.slice(1), ...p.origin].map(round).join(', ')}],`));
+const rows = Object.entries(files).flatMap(([group, list]) => list.map((p) => `  ${JSON.stringify(p.name)}: ['${group}', ${[...p.at.slice(1), ...p.origin].map(round).join(', ')}],`));
 const lists = Object.entries(made).map(([group, names]) => `  ${group}: [${names.map((n) => `'${n}'`).join(', ')}],`);
 writeFileSync(`${root}src/game/renderer/kit-files.ts`, `/** Written by \`scripts/map/pack-kit.mjs\`. Do not edit. */
 export type KitGroup = ${Object.keys(files).map((g) => `'${g}'`).join(' | ')};

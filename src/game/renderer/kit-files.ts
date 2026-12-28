@@ -38,7 +38,7 @@ export const KIT_MODELS: Record<string, readonly [group: KitGroup, mx: number, m
   'o:Pergola piers': ['party', -0.031, 1.371, 14.002, 0, 0, 19.45],
   'o:Stilt boathouse': ['party', -0.004, 1.544, 13.899, -1, -2.6, 30.05],
   'o:Driftwood': ['party', -0.011, 0.219, 13.981, 0.3, -2.6, 27.4],
-  'o:Smugglers' crates': ['party', -15.991, 0.811, 13.691, -5, -2.6, 28.7],
+  "o:Smugglers' crates": ['party', -15.991, 0.811, 13.691, -5, -2.6, 28.7],
   'car': ['party', 0, 1, 0],
   'saloon': ['party', 0, 1, 0],
   'taxi': ['party', 0, 1, 0],

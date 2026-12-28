@@ -1,5 +1,5 @@
 /**
- * STRIKE 1000 — First-person arms.
+ * STRIKE 1000 â€” First-person arms.
  *
  * The player's own modular operator (sleeves, gloves, or bare forearms and hands from
  * `CharacterLoadout`) with the shoulders fixed just behind the camera. The weapon or grenade

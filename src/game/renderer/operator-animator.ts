@@ -1,5 +1,5 @@
 /**
- * STRIKE 1000 — Two-layer operator animation controller.
+ * STRIKE 1000 â€” Two-layer operator animation controller.
  *
  *   - Lower body: crossfaded loops for the hips; while moving, `gait.ts` says where each
  *     foot goes and the legs are solved to reach it, so boots stay planted at any speed.
