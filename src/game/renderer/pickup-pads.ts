@@ -12,6 +12,7 @@ export const PAD_COLORS: Record<WeaponId, number> = {
   3: 0x63ff86, // MP5
   4: 0xffd23f, // Deagle
   5: 0xc877ff, // AWP
+  7: 0xe9eef3, // Knife: never on a pad
 };
 
 /** Flat shapes lying on the floor, merged: positions only, normals straight up. */

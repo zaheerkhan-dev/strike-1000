@@ -19,7 +19,7 @@ import { DEFAULT_CT_LOADOUT, type CharacterLoadout } from './character-catalog';
 import { sampleGrenade, createGrenadeSample } from './grenade-timeline';
 import type { GrenadeParts } from './grenade-models';
 import type { Reach } from './body-acts';
-import { GUIDE, RELEASE, resolveGrip } from './hand-grips';
+import { GUARD, GUIDE, RELEASE, resolveGrip } from './hand-grips';
 import { HandRig } from './hand-rig';
 import { createReloadSample, sampleReload } from './reload-timeline';
 import type { WeaponViewModelRig } from './weapon-models';
@@ -408,6 +408,36 @@ export class FirstPersonArmsRig {
     this.handL.solve(mTarget.multiplyMatrices(mObject, this.reload.hand), POLE_L, 'extend', WEAPON_MAX_WRIST_BEND, WEAPON_WRIST_BIAS);
     this.handL.poseFingers(fore.fingers, mag.fingers, this.reload.hold);
     this.carryMagazine(rig);
+  }
+
+  /**
+   * One hand on the knife, the other kept up as a guard. `lift` raises the guard hand (m);
+   * the shoulders go only part of the way with a swing, the arm does the rest.
+   */
+  applyKnifePose(rig: WeaponViewModelRig, restPos: THREE.Vector3, lift: number): void {
+    if (this.disposed) return;
+    const { group, weaponId } = rig;
+    const dx = group.position.x - restPos.x;
+    const dy = group.position.y - restPos.y;
+    this.placeShoulders(dx * 0.35, dy * 0.6, (group.position.z - restPos.z) * 0.5);
+    group.updateMatrix();
+    mObject.makeScale(VM_SCALE, VM_SCALE, VM_SCALE).premultiply(group.matrix).premultiply(mRootInv);
+
+    const right = resolveGrip(weaponId, 'right', this.gloved);
+    mTarget.multiplyMatrices(mObject, right.hand);
+    this.handR.solve(this.toward(this.reach?.right), POLE_R, 'extend', WEAPON_MAX_WRIST_BEND, WEAPON_WRIST_BIAS);
+    this.handR.poseFingers(right.fingers);
+    this.loosen(this.handR, right.fingers, this.reach?.right);
+
+    // Camera space, before the arms' own scale.
+    GUARD.hand.decompose(vHold, qHold, vScale);
+    vHold.multiplyScalar(VM_SCALE);
+    vHold.x -= dx * 0.12;
+    vHold.y += lift + dy * 0.5;
+    mTarget.compose(vHold, qHold, vScale.setScalar(VM_SCALE)).premultiply(mRootInv);
+    this.handL.solve(this.toward(this.reach?.left), POLE_L, 'extend', WEAPON_MAX_WRIST_BEND, WEAPON_WRIST_BIAS);
+    this.handL.poseFingers(GUARD.fingers);
+    this.loosen(this.handL, GUARD.fingers, this.reach?.left);
   }
 
   private seatMagazine(rig: WeaponViewModelRig): void {

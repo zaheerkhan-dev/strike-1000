@@ -16,6 +16,7 @@ import * as THREE from '../three';
 import type { SkinId, WeaponId } from '../types';
 import { VM_SCALE, WEAPON_3D_CONFIGS } from '../weapons/weapon-3d-config';
 import { getFile } from './files';
+import { buildKnifeRig, disposeKnifeModel, knifeWorldModel } from './knife-model';
 import { SKINS } from './skins';
 import { addWeaponDetails } from './weapon-detail-geo';
 
@@ -56,7 +57,8 @@ interface WeaponAssetDef {
   suppressor?: SuppressorSpec;
 }
 
-const WEAPON_REGISTRY: Record<WeaponId, WeaponAssetDef> = {
+/** Every weapon with files of its own; the knife (7) is built in code. */
+const WEAPON_REGISTRY: Record<number, WeaponAssetDef> = {
   1: {
     id: 1,
     lod0GlbUrl: '/models/weapons/ak47-lod0.glb',
@@ -762,6 +764,7 @@ function buildHollowOpticGeo(
  * pistol grip) times `VM_SCALE`; the same socket fit places the weapon in a bot's hands.
  */
 export async function loadWeaponViewModel(id: WeaponId): Promise<WeaponViewModelRig> {
+  if (id === 7) return buildKnifeRig();
   const def = WEAPON_REGISTRY[id];
   const fit = WEAPON_3D_CONFIGS[id].socketFit;
 
@@ -928,6 +931,7 @@ export function loadWeaponWorldLod(
   id: WeaponId,
   targetBounds: THREE.Box3,
 ): Promise<THREE.Group | null> {
+  if (id === 7) return Promise.resolve(knifeWorldModel());
   let p = worldLodCache.get(id);
   if (!p) {
     p = (async () => {
@@ -991,6 +995,7 @@ export function loadWeaponWorldLod(
  * and optic visibility toggles.
  */
 export function loadWeaponSocketLod(id: WeaponId): Promise<THREE.Group | null> {
+  if (id === 7) return Promise.resolve(knifeWorldModel());
   let p = socketLodCache.get(id);
   if (!p) {
     const gen = weaponAssetGen;
@@ -1073,6 +1078,7 @@ export function setWeaponWorldOptic(id: WeaponId, visible: boolean): void {
 export async function loadWeaponPickupGeometry(
   id: WeaponId,
 ): Promise<{ geometry: THREE.BufferGeometry; material: THREE.MeshStandardMaterial } | null> {
+  if (id === 7) return null;
   const def = WEAPON_REGISTRY[id];
   try {
     const [parts, res] = await Promise.all([getParsedLod2(id), getSharedResources(id)]);
@@ -1182,6 +1188,7 @@ export function setWeaponAnisotropy(cap: number): void {
 /** Release all cached weapon geometries, textures, and materials on engine teardown. */
 export function disposeAllWeaponAssets(): void {
   weaponAssetGen++;
+  disposeKnifeModel();
   resourceCache.forEach((p) => {
     void p
       .then((res) => {

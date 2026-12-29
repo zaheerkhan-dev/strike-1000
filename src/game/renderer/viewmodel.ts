@@ -6,7 +6,9 @@
  */
 import * as THREE from '../three';
 import { clockModel } from './clock-model';
-import { WEAPON_ORDER, WEAPONS } from '../weapons/weapon-specs';
+import { KNIFE, WEAPON_ORDER, WEAPONS } from '../weapons/weapon-specs';
+import type { KnifeMove } from '../weapons/knife';
+import { KNIFE_HOLD_POS, KnifeMotion } from './knife-timeline';
 import { VM_FOV_HIP, WEAPON_3D_CONFIGS } from '../weapons/weapon-3d-config';
 import type { CharacterLoadout, GrenadeKind, SkinId, WeaponId } from '../types';
 import { DEFAULT_CT_LOADOUT } from './character-catalog';
@@ -480,6 +482,7 @@ export class ViewModel {
     this.flashFresh = false;
     this.flash.visible = false;
     this.recoil.reset();
+    if (id === KNIFE) this.knife.draw();
   }
 
   setSilenced(silenced: boolean): void {
@@ -488,8 +491,19 @@ export class ViewModel {
     if (m4) m4.tip.copy(m4.rig.setSilenced(silenced));
   }
 
+  private readonly knife = new KnifeMotion();
+
+  swingKnife(move: KnifeMove): void {
+    if (this.weaponId === KNIFE && !this.grenadeMode) this.knife.swing(move);
+  }
+
+  /** The blade met somebody, or something it cannot cut. */
+  knifeStruck(what: 'flesh' | 'hard'): void {
+    this.knife.struck(what);
+  }
+
   trigger(ads = false, suppressed = false): void {
-    if (this.grenadeMode || !this.current) return;
+    if (this.grenadeMode || !this.current || this.weaponId === KNIFE) return;
     const prof = WEAPON_3D_CONFIGS[this.weaponId].recoil;
     const adsMix = ads ? Math.max(0.7, this.adsBlend) : this.adsBlend;
     this.recoil.impulse(prof, adsMix, suppressed);
@@ -574,6 +588,10 @@ export class ViewModel {
       return;
     }
     if (!this.current) return;
+    if (this.weaponId === KNIFE) {
+      this.updateKnifeView(dt, s, this.current);
+      return;
+    }
     const b = this.current;
     const spec = WEAPONS[this.weaponId];
     const cfg = WEAPON_3D_CONFIGS[this.weaponId];
@@ -748,6 +766,48 @@ export class ViewModel {
         }
       }
     }
+  }
+
+  /** The knife: its own timeline, with the walk, the look and the walls laid over it. */
+  private updateKnifeView(dt: number, s: VmState, b: Build): void {
+    const { sprintPose, crouchCantRoll } = WEAPON_3D_CONFIGS[KNIFE];
+    this.adsBlend = 0;
+    this.drawT = 1;
+    this.syncViewmodelFov(dt, VM_FOV_HIP);
+    this.knife.update(dt, s.speed < 0.6 && s.grounded && s.wallDist > 0.9 && this.acts.stow < 0.01);
+
+    const free = 1 - this.knife.effort;
+    const sprint = s.grounded && !s.crouching && s.speed > 4.6 ? 1 : 0;
+    this.sprintBlend += (sprint - this.sprintBlend) * (1 - Math.exp(-9 * dt));
+    this.crouchBlend += ((s.crouching ? 1 : 0) - this.crouchBlend) * (1 - Math.exp(-12 * dt));
+    this.bobT += dt * (4.8 + s.speed * 1.28);
+    this.breathT += dt * 1.65;
+    const move = Math.min(1, s.speed / 4.2) * (0.35 + 0.65 * free);
+    this.swayAccX *= Math.exp(-12 * dt);
+    this.swayAccY *= Math.exp(-12 * dt);
+    this.landDip *= Math.exp(-11 * dt);
+    this.solveWallTuck(dt, s.wallDist, b.base.z, b.tip);
+
+    const sb = this.sprintBlend * free;
+    const stow = this.acts.stow;
+    b.group.position.copy(this.knife.pos);
+    b.group.quaternion.copy(this.knife.quat);
+    this.knife.shiver(dt, b.group.position, b.group.quaternion);
+    b.group.position.x += Math.sin(this.bobT) * 0.017 * move + Math.cos(this.breathT * 0.5) * 0.002 * free + this.swayAccX + sprintPose.pos[0] * sb + stow * 0.08;
+    b.group.position.y += (Math.sin(this.bobT * 2) * 0.5 + 0.5) * 0.013 * move + Math.sin(this.breathT) * 0.003 * free + this.swayAccY
+      + sprintPose.pos[1] * sb - this.crouchBlend * 0.012 - this.landDip - stow * 0.5;
+    b.group.position.z += sprintPose.pos[2] * sb + this.wallTuck * 0.3 * free;
+    // Turned about the hand from the outside, so a sway leans the whole fist.
+    this.vmEuler.set(
+      sprintPose.rot[0] * sb + this.wallTuck * free - this.landDip * 0.45 + Math.sin(this.breathT * 0.8) * 0.008 * free + stow * 0.5,
+      sprintPose.rot[1] * sb + this.swayAccX * 0.9,
+      sprintPose.rot[2] * sb + this.crouchBlend * crouchCantRoll * free - this.swayAccX * 1.6 + Math.sin(this.bobT) * 0.018 * move,
+    );
+    b.group.quaternion.premultiply(this.vmQuat.setFromEuler(this.vmEuler));
+    b.group.visible = true;
+    if (!this.fpArms) return;
+    this.fpArms.root.visible = true;
+    this.fpArms.applyKnifePose(b.rig, this.vmRest.set(...KNIFE_HOLD_POS), 0.05 * this.knife.effort - stow * 0.2);
   }
 
   /** Bob, sway and draw for a held grenade; the arms rig poses the grenade and both hands. */

@@ -10,6 +10,7 @@
  */
 import * as THREE from '../three';
 import type { WeaponId } from '../types';
+import { knifeColor, knifePieces } from './knife-model';
 
 export interface BotWeaponSpec {
   geo: THREE.BufferGeometry;
@@ -269,6 +270,17 @@ function buildAWP(): BotWeaponSpec {
   };
 }
 
+function buildKnife(): BotWeaponSpec {
+  return {
+    geo: paintAndMerge(knifePieces().map(({ geo, finish }) => ({ geo, color: knifeColor(finish) }))),
+    grip: new THREE.Vector3(0, 0, 0.055),
+    support: new THREE.Vector3(-0.2, 0, 0.05),
+    mag: new THREE.Vector3(-0.2, 0, 0.05),
+    muzzle: new THREE.Vector3(0, 0, -0.185),
+    restHalfWidth: 0.013,
+  };
+}
+
 const weaponCache = new Map<WeaponId, BotWeaponSpec>();
 
 export function getBotWeapon(id: WeaponId): BotWeaponSpec {
@@ -278,6 +290,7 @@ export function getBotWeapon(id: WeaponId): BotWeaponSpec {
     else if (id === 2) spec = buildM4A1();
     else if (id === 3) spec = buildMP5();
     else if (id === 4) spec = buildDeagle();
+    else if (id === 7) spec = buildKnife();
     else spec = buildAWP();
     weaponCache.set(id, spec);
   }

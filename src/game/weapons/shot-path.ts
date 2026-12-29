@@ -12,7 +12,7 @@ import type { AABB, WeaponId } from '../types';
 import { rayAABB, type SurfaceKind } from './ballistics';
 
 /** Share of the damage left after a door, crate, car door or thin wall. */
-const THROUGH_THIN: Record<WeaponId, number> = { 1: 0.55, 2: 0.45, 3: 0.2, 4: 0.45, 5: 0.75 };
+const THROUGH_THIN: Record<WeaponId, number> = { 1: 0.55, 2: 0.45, 3: 0.2, 4: 0.45, 5: 0.75, 7: 0 };
 const THROUGH_LEAVES = 0.95;
 /** A round makes it through two things at most, and nothing thicker than this. */
 const MAX_PASSES = 2;
@@ -41,7 +41,7 @@ export interface ShotPath {
 
 function keepOf(b: AABB, weapon: WeaponId): number {
   if (b.mat === 'glass') return 1;
-  if (b.mat === 'soft') return THROUGH_LEAVES;
+  if (b.mat === 'soft') return weapon === 7 ? 0 : THROUGH_LEAVES;
   if (b.mat === 'thin' || b.mat === 'plaster') return THROUGH_THIN[weapon];
   return 0;
 }

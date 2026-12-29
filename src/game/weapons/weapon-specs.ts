@@ -257,9 +257,43 @@ export const WEAPONS: Record<WeaponId, WeaponSpec> = {
     impactForce: 3.95,
     impactLift: 0.36,
   },
+  // Swings, reach and real damage are in `knife.ts`; this is what every weapon must have.
+  7: {
+    ...base,
+    id: 7,
+    name: 'Combat Knife',
+    short: 'KNIFE',
+    slot: 7,
+    mag: 1,
+    reserve: 0,
+    rpm: 133,
+    interval: 0.45,
+    damage: 40,
+    headMult: 1,
+    legMult: 1,
+    armorPen: 0.85,
+    maxSpeed: 6.2,
+    baseSpread: 0.004,
+    moveSpread: 0,
+    airSpread: 0,
+    burstSpread: 0,
+    crouchBonus: 0,
+    scopeSpreadMult: 1,
+    zoomFovs: [78],
+    rangeModifier: 1,
+    reloadTime: 0.1,
+    recoil: flat([[0, 0]]),
+    recoilRecovery: 12,
+    drawTime: 0.4,
+    tracerColor: 0xe9eef3,
+    impactForce: 0.7,
+    impactLift: 0,
+  },
 };
 
-export const WEAPON_ORDER: WeaponId[] = [1, 2, 3, 4, 5];
+/** Everybody has it, whatever else is locked; never on a pad and never a starting weapon. */
+export const KNIFE: WeaponId = 7;
+export const WEAPON_ORDER: WeaponId[] = [1, 2, 3, 4, 5, 7];
 
 export function patternAt(spec: WeaponSpec, shotIndex: number): [number, number] {
   const n = spec.recoil.length / 2;

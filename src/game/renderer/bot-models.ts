@@ -2022,7 +2022,7 @@ export class BotModel {
       this.skinned.applyAnimated(ai);
       this.prevYaw = p.yaw;
 
-      this.flash.visible = p.firing > 0;
+      this.flash.visible = p.firing > 0 && this.weaponId !== 7;
       if (p.firing > 0) {
         const s = 0.72 + p.firing * 0.62;
         this.flash.scale.set(s, s, s);
@@ -2248,7 +2248,7 @@ export class BotModel {
     }
 
     /* ---- per-bot crossed-plane muzzle flash --------------------------- */
-    this.flash.visible = p.firing > 0;
+    this.flash.visible = p.firing > 0 && this.weaponId !== 7;
     if (p.firing > 0) {
       const s = 0.72 + p.firing * 0.62;
       this.flash.scale.set(s, s, s);

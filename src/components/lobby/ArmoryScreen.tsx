@@ -9,7 +9,8 @@ import { Check, MoveHorizontal, Sparkles } from 'lucide-react';
 import { BASE_FOV } from '../../game/constants';
 import { SKINS, SKIN_ORDER } from '../../game/renderer/skins';
 import type { MatchSettings, WeaponId } from '../../game/types';
-import { WEAPONS, WEAPON_ORDER } from '../../game/weapons/weapon-specs';
+import { KNIFE, WEAPONS, WEAPON_ORDER } from '../../game/weapons/weapon-specs';
+import { knifeDamage } from '../../game/weapons/knife';
 import { Segmented, skinTriPalette } from './SettingsControls';
 import { WeaponStage3D } from './WeaponStage3D';
 
@@ -19,6 +20,7 @@ const WEAPON_ROLES: Record<WeaponId, string> = {
   3: 'Submachine Gun · Close Quarters',
   4: 'Heavy Pistol · High Armor Pen',
   5: 'Bolt-Action Sniper · One-Shot',
+  7: 'Combat Knife · Silent',
 };
 
 function StatBar({ label, value, pct }: { label: string; value: string; pct: number }) {
@@ -54,6 +56,7 @@ export function ArmoryScreen({
 
   const w = WEAPONS[inspectId];
   const isEquipped = settings.startWeapon === inspectId;
+  const isKnife = inspectId === KNIFE;
 
   const opticSupported = inspectId === 1 || inspectId === 2;
   const opticOn =
@@ -107,7 +110,7 @@ export function ArmoryScreen({
 
         {/* Bottom 5-Weapon Selector Rail */}
         <div className="relative z-10 border-t border-[var(--orunk-border)] bg-[rgba(8,10,14,0.78)] px-2.5 py-2.5 backdrop-blur-md sm:px-4 sm:py-3">
-          <div className="mx-auto grid max-w-[720px] grid-cols-5 gap-1 sm:gap-2">
+          <div className="mx-auto grid max-w-[720px] gap-1 sm:gap-2" style={{ gridTemplateColumns: `repeat(${WEAPON_ORDER.length}, minmax(0, 1fr))` }}>
             {WEAPON_ORDER.map((id) => {
               const item = WEAPONS[id];
               const viewing = inspectId === id;
@@ -133,7 +136,7 @@ export function ArmoryScreen({
                     {item.short}
                   </div>
                   <div className="font-mono-t text-[9px] text-[var(--orunk-muted)] sm:text-[9.5px]">
-                    {item.mag}/{item.reserve}
+                    {id === KNIFE ? 'Always' : `${item.mag}/${item.reserve}`}
                   </div>
                 </button>
               );
@@ -150,13 +153,22 @@ export function ArmoryScreen({
             <div className="flex items-center justify-between">
               <span className="panel-title">Ballistics</span>
               <span className="font-mono-t text-[10.5px] text-[var(--orunk-muted)]">
-                Zoom {zoomLabel} · Reload {w.reloadTime.toFixed(1)}s
+                {isKnife ? 'Left slash · Right stab' : `Zoom ${zoomLabel} · Reload ${w.reloadTime.toFixed(1)}s`}
               </span>
             </div>
             <StatBar label="Damage" value={`${w.damage}`} pct={damagePct} />
-            <StatBar label="Fire Rate" value={`${w.rpm} RPM`} pct={fireRatePct} />
-            <StatBar label="Accuracy" value={`${accuracyPct}`} pct={accuracyPct} />
-            <StatBar label="Mobility" value={`${mobilityPct}`} pct={mobilityPct} />
+            {isKnife ? (
+              <>
+                <StatBar label="Stab" value={`${knifeDamage('stab', false, false)}`} pct={(knifeDamage('stab', false, false) / 115) * 100} />
+                <StatBar label="From Behind" value="Stab kills" pct={100} />
+              </>
+            ) : (
+              <>
+                <StatBar label="Fire Rate" value={`${w.rpm} RPM`} pct={fireRatePct} />
+                <StatBar label="Accuracy" value={`${accuracyPct}`} pct={accuracyPct} />
+              </>
+            )}
+            <StatBar label="Mobility" value={`${Math.min(100, mobilityPct)}`} pct={mobilityPct} />
           </div>
 
           {/* 7 Live PBR Weapon Finishes */}
@@ -252,15 +264,19 @@ export function ArmoryScreen({
         <div className="border-t border-[var(--orunk-border)] pt-4">
           <button
             type="button"
-            disabled={isEquipped}
+            disabled={isEquipped || isKnife}
             onClick={() => onChange({ ...settings, startWeapon: inspectId })}
             className={
-              isEquipped
+              isEquipped || isKnife
                 ? 'flex w-full items-center justify-center gap-2 rounded-[5px] border border-[rgba(61,214,140,0.4)] bg-[rgba(61,214,140,0.12)] py-3 font-heading text-[13px] font-bold uppercase tracking-[0.14em] text-[#3dd68c]'
                 : 'deploy-btn flex w-full items-center justify-center gap-2 py-3 text-[14px]'
             }
           >
-            {isEquipped ? (
+            {isKnife ? (
+              <>
+                <Check size={15} /> ALWAYS ON YOUR BELT · PRESS X
+              </>
+            ) : isEquipped ? (
               <>
                 <Check size={15} /> STARTING WEAPON EQUIPPED
               </>

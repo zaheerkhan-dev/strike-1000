@@ -15,7 +15,8 @@ import {
 } from 'lucide-react';
 import type { GameEngine } from '../game/engine/game-engine';
 import type { MatchSettings, TouchState, WeaponId } from '../game/types';
-import { WEAPON_ORDER, WEAPONS } from '../game/weapons/weapon-specs';
+import { KnifeIcon } from './KnifeIcon';
+import { KNIFE, WEAPON_ORDER, WEAPONS } from '../game/weapons/weapon-specs';
 import { readStick } from '../game/input/touch-input';
 import { gyro } from '../game/input/gyro';
 import { actionMeta, type GlyphKey } from '../game/input/touch-actions';
@@ -160,12 +161,14 @@ function WeaponStrip({
   weapon,
   activeWeapon,
   allWeapons,
+  startWeapon,
 }: {
   def: TouchButtonDef;
   engine: GameEngine;
   weapon: WeaponId;
   activeWeapon: WeaponId | null;
   allWeapons: boolean;
+  startWeapon: WeaponId;
 }) {
   const tapStart = useRef({ id: -1, x: 0, y: 0 });
   return (
@@ -180,7 +183,8 @@ function WeaponStrip({
     >
       {WEAPON_IDS.map((id) => {
         // Keep the player's equipped weapon tappable even while holding a grenade in Single-Weapon mode.
-        const usable = allWeapons || weapon === id;
+        // The knife is always there, and so is the way back from it.
+        const usable = allWeapons || weapon === id || id === KNIFE || id === startWeapon;
         return (
           <button
             key={id}
@@ -206,7 +210,7 @@ function WeaponStrip({
             }}
             onContextMenu={(e) => e.preventDefault()}
           >
-            <span className="touch-slot-num">{id}</span>
+            <span className="touch-slot-num">{id === KNIFE ? <KnifeIcon width={22} /> : id}</span>
             <span className="touch-slot-name">{WEAPONS[id].short}</span>
           </button>
         );
@@ -612,6 +616,7 @@ export function TouchControls({
               weapon={ts.weapon}
               activeWeapon={ts.activeGrenade ? null : ts.weapon}
               allWeapons={settings.allWeapons}
+              startWeapon={settings.startWeapon}
             />
           );
         }

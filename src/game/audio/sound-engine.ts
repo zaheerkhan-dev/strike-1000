@@ -244,7 +244,7 @@ export class SoundEngine {
 
   /* ------------------------------------------------------------- weapons */
   shot(weapon: number, silenced = false, gainScale = 1, pan = 0, far = 0): void {
-    if (!this.ctx || gainScale <= 0.01) return;
+    if (!this.ctx || gainScale <= 0.01 || weapon === 7) return;
     this.music?.duck(gainScale * 1.3);
     const [name, gain] = (silenced ? ['quiet', 0.42] : GUNS[weapon] ?? GUNS[2]) as [Sound, number];
     this.play(name, gain * gainScale, pan, { far, room: 0.16 + far * 0.5 });
@@ -271,6 +271,24 @@ export class SoundEngine {
 
   weaponDraw(): void {
     this.play('handle', 0.3);
+  }
+
+  knifeDraw(): void {
+    this.play('knifeDraw', 0.24);
+  }
+
+  knifeSwing(stab: boolean): void {
+    this.play('knifeSwing', stab ? 0.36 : 0.3, 0, { rate: stab ? 0.8 : 1, delay: stab ? 0.12 : 0.02, room: 0.06 });
+  }
+
+  knifeHit(stab: boolean): void {
+    this.play('knifeHit', stab ? 0.6 : 0.48, 0, { rate: stab ? 0.86 : 1, room: 0.05 });
+  }
+
+  /** The blade stopped by something: a clink, or a rustle when it is only leaves. */
+  knifeWall(hard: boolean): void {
+    if (hard) this.play('knifeWall', 0.36);
+    else this.play('cloth', 0.26);
   }
 
   empty(): void {

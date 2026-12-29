@@ -15,7 +15,9 @@ import { WEAPON_3D_CONFIGS } from '../weapons/weapon-3d-config';
 import type { OperatorAnimationPack } from './character-assets';
 import type { ModularOperatorRig } from './character-assembler';
 import { Gait, type FootGoal } from './gait';
-import { resolveGrip, SHIELD_HANDS, type ResolvedGrip } from './hand-grips';
+import { GUARD, resolveGrip, SHIELD_HANDS, type ResolvedGrip } from './hand-grips';
+import { KNIFE } from '../weapons/weapon-specs';
+import { KnifeBody } from './knife-body';
 import { createReloadSample, sampleReload, smoothstep } from './reload-timeline';
 
 /** Loops that cover ground. */
@@ -164,6 +166,7 @@ export class OperatorAnimator {
   /** Clip-authored weapon socket under the right hand, before the grip is applied. */
   private readonly clipSocket = new THREE.Matrix4();
   private readonly reload = createReloadSample();
+  private readonly knife = new KnifeBody();
   /** 1 = support hand on the weapon, 0 = following the clip (blinded). */
   private support = 1;
 
@@ -367,6 +370,8 @@ export class OperatorAnimator {
     const locoScale = inStep ? 0 : 1;
     this.switchLower(locoClip, 0.15 * fadeScale, locoScale);
 
+    if (p.weapon === KNIFE) this.knife.step(dt, p.firing > this.prevFiring + 0.15);
+
     // 3. Detect rising-edge one-shot impulses (Hit_Flinch & Fire_Recoil)
     if (p.hitFlinch > 0.35 && p.hitFlinch > this.prevHitFlinch + 0.15 && !p.reloading && !blinded) {
       const flinchClip = this.pack.upperClips.get('Hit_Flinch');
@@ -377,7 +382,7 @@ export class OperatorAnimator {
         this.switchUpper('Hit_Flinch', 0.035 * fadeScale, 1, true);
       }
     } else if (p.firing > 0.55 && p.firing > this.prevFiring + 0.15 && !p.reloading && !blinded) {
-      if (this.oneShotName !== 'Hit_Flinch') {
+      if (this.oneShotName !== 'Hit_Flinch' && p.weapon !== KNIFE) {
         const recoilClip = this.pack.upperClips.get('Fire_Recoil');
         if (recoilClip) {
           this.oneShotName = 'Fire_Recoil';
@@ -496,12 +501,20 @@ export class OperatorAnimator {
     }
 
     const right = resolveGrip(weapon, 'right', gloved);
+    if (weapon === KNIFE) this.knife.hold(mWeapon, right);
     handR.solve(mTarget.multiplyMatrices(mWeapon, right.hand), POLE_R, 'clamp');
     handR.poseFingers(right.fingers);
     this.weaponSocket.matrix.copy(right.object);
     this.weaponSocket.updateMatrixWorld(true);
     mWeapon.multiplyMatrices(mRootInv, this.weaponSocket.matrixWorld);
 
+    if (weapon === KNIFE) {
+      this.resetReloadMagazines();
+      const up = support > 0.5;
+      handL.solve(up ? this.knife.guard(mClip, mTarget) : mClip, POLE_L, 'clamp');
+      handL.poseFingers(up ? GUARD.fingers : SHIELD_HANDS.left);
+      return;
+    }
     const fore = resolveGrip(weapon, 'support', gloved);
     if (reloadU >= 0) {
       this.reloadHand(weapon, reloadU, fore, resolveGrip(weapon, 'mag', gloved));
