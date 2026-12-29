@@ -15,6 +15,7 @@ import { BODY } from '../systems/vehicle-specs';
 import { raycastSolids } from '../weapons/ballistics';
 import { buildCar } from './car-model';
 import type { Flame, FlameField } from './flame-field';
+import type { GlassShards } from './glass-shards';
 import type { PerfProfile } from './perf-config';
 import type { Puffs } from './puffs';
 import { loadSkinnedCharacter, SkinnedBotRig, type SkinnedPoseInput } from './skinned-bot';
@@ -28,6 +29,7 @@ export interface Fx {
   sparks: SparkCloud;
   flames: FlameField;
   puffs: Puffs;
+  glass: GlassShards;
 }
 
 type Layer = 'paint' | 'parts' | 'glass' | 'lamps' | 'tails' | 'doorPaint' | 'doorParts' | 'doorGlass' | 'wheel' | 'helm';
@@ -93,6 +95,9 @@ export class CarFleet {
   /** The driver's head in car space, as last drawn. */
   private headAt = new THREE.Vector3();
   private asked = false;
+  /** Frames the driver is still drawn out of sight, so that the first drive does not stop to load anything. */
+  private rehearse = 4;
+  private eyeWas = new THREE.Vector3();
 
   private swap = 1;
   private wasDriving = false;
@@ -100,6 +105,7 @@ export class CarFleet {
   private lastTurn = new THREE.Quaternion();
   private fromPos = new THREE.Vector3();
   private fromTurn = new THREE.Quaternion();
+  private e2 = new THREE.Vector3();
   private lagYaw = 0;
   private back = 5;
   private kick = 0;
@@ -314,6 +320,16 @@ export class CarFleet {
   private stepDriver(alpha: number, time: number): void {
     const v = this.cars.driving;
     this.seat.visible = v !== null && this.rig !== null;
+    if (!v && this.rig && this.rehearse > 0) {
+      this.rehearse--;
+      this.seat.visible = true;
+      this.seat.position.set(0, -60, 0);
+      if (this.skids.count === 0) {
+        this.skids.setMatrixAt(0, this.m.makeScale(0, 0, 0));
+        this.skids.instanceMatrix.needsUpdate = true;
+        this.skids.count = 1;
+      }
+    }
     if (!v || !this.rig) return;
     this.pose(v, alpha);
     this.body.decompose(this.seat.position, this.seat.quaternion, this.s);
@@ -378,6 +394,9 @@ export class CarFleet {
    */
   view(camera: THREE.PerspectiveCamera, alpha: number, dt: number, yaw: number, pitch: number): void {
     const v = this.cars.driving;
+    // How far the eye on foot has come since the last frame: a glide that starts on the move keeps moving.
+    const [ex, ey, ez] = [camera.position.x - this.eyeWas.x, camera.position.y - this.eyeWas.y, camera.position.z - this.eyeWas.z];
+    this.eyeWas.copy(camera.position);
     if ((v !== null) !== this.wasDriving) {
       this.wasDriving = v !== null;
       this.swap = 0;
@@ -394,7 +413,8 @@ export class CarFleet {
       else this.fromBehind(camera, v, dt, yaw, pitch);
     }
     if (this.swap < 1) {
-      this.swap = Math.min(1, this.swap + dt / (v ? 0.55 : 0.32));
+      if (this.swap > 0 && Math.hypot(ex, ey, ez) < 0.6) this.fromPos.add(this.e2.set(ex, ey, ez));
+      this.swap = Math.min(1, this.swap + dt / (v ? 0.55 : 0.5));
       const k = this.swap * this.swap * (3 - 2 * this.swap);
       camera.position.lerpVectors(this.fromPos, camera.position, k);
       this.q.copy(camera.quaternion);
@@ -402,6 +422,11 @@ export class CarFleet {
     }
     this.lastPos.copy(camera.position);
     this.lastTurn.copy(camera.quaternion);
+  }
+
+  /** On the way between the seat and your own two feet. */
+  get gliding(): boolean {
+    return this.swap < 1;
   }
 
   private fromTheSeat(camera: THREE.PerspectiveCamera, v: Vehicle, yaw: number, pitch: number): void {
@@ -504,9 +529,11 @@ export class CarFleet {
   }
 
   private shatter(v: Vehicle): void {
-    for (let i = 0; i < 50; i++) {
-      const p = this.at(v, (Math.random() - 0.5) * 1.5, 1 + Math.random() * 0.25, (Math.random() - 0.5) * 1.7, this.handL);
-      this.fx.sparks.add(p.x, p.y, p.z, v.vx * 0.5 + (Math.random() - 0.5) * 3, Math.random() * 2, v.vz * 0.5 + (Math.random() - 0.5) * 3, 0xa9d2da, 0.6 + Math.random() * 0.4, 9);
+    // Car glass does not make knives: it goes to crumbs, all the way round the cabin.
+    for (let i = 0; i < 16; i++) {
+      const round = (i / 16) * Math.PI * 2;
+      const p = this.at(v, Math.cos(round) * 0.7, 1.08 + Math.random() * 0.2, Math.sin(round) * 0.95, this.handL);
+      this.fx.glass.crumbs(this.profile.id === 'turbo' ? 4 : 10, p.x, p.y, p.z, 0.16, v.vx * 0.75, 0.2, v.vz * 0.75, 1.1, 0.012);
     }
     const c = this.lastPos;
     this.sound.glassBreak(Math.hypot(v.x - c.x, v.z - c.z), 0);

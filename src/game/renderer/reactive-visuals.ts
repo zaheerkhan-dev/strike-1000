@@ -11,6 +11,7 @@ import { BOTTLE_FIRE, doorTurn, LAMP_Y, VALVES, type Door, type Reactive } from 
 import { bottleCluster } from './bottle-model';
 import { doorLeaf } from './door-model';
 import { FlameField, type Flame } from './flame-field';
+import { GlassShards } from './glass-shards';
 import type { PerfProfile } from './perf-config';
 import { Puffs } from './puffs';
 import { glowDisc, SparkCloud } from './spark-cloud';
@@ -36,6 +37,7 @@ export class ReactiveVisuals {
   /** Shared with the cars and anything else that burns, sparks or kicks up dust. */
   readonly sparks = new SparkCloud();
   readonly puffs: Puffs;
+  readonly glass: GlassShards;
   private doors: { door: Door; hinge: THREE.Group }[] = [];
   private stageGroup = new THREE.Group();
   private lamp = new THREE.Group();
@@ -68,7 +70,8 @@ export class ReactiveVisuals {
   constructor(private things: Reactive, private profile: PerfProfile, private reducedFx: () => boolean) {
     this.group.name = 'reactive';
     this.puffs = new Puffs(profile.id === 'turbo' ? 70 : 220);
-    this.group.add(this.puffs.mesh, this.sparks.points, this.stageGroup, this.lamp, this.flames.group);
+    this.glass = new GlassShards(profile.id === 'turbo');
+    this.group.add(this.glass.group, this.puffs.mesh, this.sparks.points, this.stageGroup, this.lamp, this.flames.group);
     this.buildLamp();
     this.chain = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 1, 6), this.brass);
     this.group.add(this.chain);
@@ -115,12 +118,7 @@ export class ReactiveVisuals {
     things.onRocket = (x, y, z, top) => {
       if (this.rockets.length < 14) this.rockets.push({ x, y, z, top, t: 0, color: ROCKET_COLORS[Math.floor(Math.random() * ROCKET_COLORS.length)] });
     };
-    things.onGlass = (p) => {
-      for (let i = 0; i < 26; i++) {
-        const at = (a: number, b: number): number => a + (b - a) * Math.random();
-        this.sparks.add(at(p.minX, p.maxX), at(p.minY, p.maxY), at(p.minZ, p.maxZ), (Math.random() - 0.5) * 2.4, Math.random() * 1.2, (Math.random() - 0.5) * 2.4, 0x9fc7cf, 0.7 + Math.random() * 0.4, 9);
-      }
-    };
+    things.onGlass = (p, hit) => this.glass.shatter(p, hit);
     things.onBottles = (x, z) => this.blowBottles(x, z);
     things.onKicked = (d) => this.splinter(d);
     this.setStage();
@@ -299,6 +297,7 @@ export class ReactiveVisuals {
 
   /** Rebuild what belongs to the stage that is live. */
   setStage(): void {
+    this.glass.clear();
     this.stageGroup.traverse((o) => (o as THREE.Mesh).geometry?.dispose());
     this.stageGroup.clear();
     this.doors = [];
@@ -425,6 +424,7 @@ export class ReactiveVisuals {
     this.stepEmbers(dt);
     this.flames.update(dt, time);
     this.sparks.update(dt);
+    this.glass.update(dt);
     this.puffs.update(dt);
   }
 
@@ -438,6 +438,7 @@ export class ReactiveVisuals {
 
   reset(): void {
     this.sparks.clear();
+    this.glass.clear();
     this.puffs.clear();
     this.rockets.length = 0;
     for (const f of this.flyers) this.group.remove(f.mesh);
@@ -449,6 +450,7 @@ export class ReactiveVisuals {
 
   dispose(): void {
     this.sparks.dispose();
+    this.glass.dispose();
     this.puffs.dispose();
     this.flames.dispose();
     this.bottleGeo.dispose();

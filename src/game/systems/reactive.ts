@@ -11,6 +11,7 @@ import { ACTIVE_MAP, SOLIDS } from '../map/active-map';
 import { isSunk, setSunk, type Spot3 } from '../map/map-def';
 import { CHANDELIER, FIRE_RADIUS, LIFT, ZIP } from '../map/map-long-second';
 import { OUT_NORTH } from '../map/spread';
+import type { GlassHit } from '../renderer/glass-shards';
 import type { AABB } from '../types';
 import { NO_HIT, rayAABB } from '../weapons/ballistics';
 import type { ShotPath } from '../weapons/shot-path';
@@ -125,7 +126,7 @@ export class Reactive {
   private sirens = false;
   /** New rockets for the visuals to draw this tick. */
   onRocket: ((x: number, y: number, z: number, burstY: number) => void) | null = null;
-  onGlass: ((pane: AABB) => void) | null = null;
+  onGlass: ((pane: AABB, hit: GlassHit) => void) | null = null;
   onBottles: ((x: number, z: number) => void) | null = null;
   /** The boot has just landed. */
   onKicked: ((d: Door) => void) | null = null;
@@ -252,7 +253,7 @@ export class Reactive {
   /** Something heavy drives into a box. Doors and panes give way; true means it did. */
   ram(box: AABB, x: number, z: number): boolean {
     if (box.mat === 'glass') {
-      this.breakGlass(box);
+      this.breakGlass(box, this.blow(box, x, box.minY + 0.7, z, 6));
       return true;
     }
     const d = box.name === 'door' ? this.doors.find((q) => q.solid === box) : undefined;
@@ -267,7 +268,7 @@ export class Reactive {
     for (const s of ACTIVE_MAP.solids) {
       if (s.mat !== 'glass' || isSunk(s) || DRIVE_NAME.test(s.name ?? '')) continue;
       if (x + r < s.minX || x - r > s.maxX || z + r < s.minZ || z - r > s.maxZ || y + height < s.minY || y > s.maxY - 0.05) continue;
-      this.breakGlass(s);
+      this.breakGlass(s, this.blow(s, x, y + height * 0.6, z, 4.5));
       hit = true;
     }
     return hit;
@@ -422,17 +423,17 @@ export class Reactive {
   }
 
   onShot(path: ShotPath, ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, end: number, damage: number, by: number): void {
-    const hit = (index: number): void => {
+    const hit = (index: number, t: number): void => {
       const s = SOLIDS[index];
       if (!s?.name) return;
       // A car looks after its own windows.
       if (DRIVE_NAME.test(s.name)) return;
-      if (s.mat === 'glass') this.breakGlass(s);
+      if (s.mat === 'glass') this.breakGlass(s, { x: ox + dx * t, y: oy + dy * t, z: oz + dz * t, dx, dy, dz, force: 2.4 + Math.min(2.2, damage / 45) });
       else if (s.name === TRUCK && s.mat === 'thin') this.hurtTruck(damage);
       else if (s.name === 'Gas bottles') this.hurtBottles(s, damage, by);
     };
-    for (const p of path.passes) if (p.tIn <= end) hit(p.index);
-    if (path.surface === 'solid' && path.t <= end + 0.05) hit(path.index);
+    for (const p of path.passes) if (p.tIn <= end) hit(p.index, p.tIn);
+    if (path.surface === 'solid' && path.t <= end + 0.05) hit(path.index, path.t);
     if (ACTIVE_MAP.stage === 0) {
       for (const b of this.lampT < 0 ? [CHAIN, LAMP] : []) {
         const t = rayAABB(ox, oy, oz, dx, dy, dz, b);
@@ -454,7 +455,7 @@ export class Reactive {
       if (!s.name || isSunk(s) || DRIVE_NAME.test(s.name)) continue;
       const mine = s.mat === 'glass' || s.name === TRUCK || s.name === 'Gas bottles';
       if (!mine || !reach(s)) continue;
-      if (s.mat === 'glass') this.breakGlass(s);
+      if (s.mat === 'glass') this.breakGlass(s, this.blow(s, x, y, z, 8));
       else if (s.name === TRUCK) this.hurtTruck(60);
       else this.hurtBottles(s, 40, by);
     }
@@ -462,12 +463,24 @@ export class Reactive {
     if (ACTIVE_MAP.stage === 0 && this.lampT < 0 && Math.hypot(x - CHANDELIER.x, y - LAMP_Y, z - CHANDELIER.z) < 3.5) this.dropLamp(by);
   }
 
-  private breakGlass(s: AABB): void {
+  /** Struck from (x, y, z) at the nearest point of the pane, straight through. */
+  private blow(s: AABB, x: number, y: number, z: number, force: number): GlassHit {
+    const at = { x: Math.max(s.minX, Math.min(s.maxX, x)), y: Math.max(s.minY, Math.min(s.maxY, y)), z: Math.max(s.minZ, Math.min(s.maxZ, z)) };
+    const mid = { x: (s.minX + s.maxX) / 2, y: (s.minY + s.maxY) / 2, z: (s.minZ + s.maxZ) / 2 };
+    const wx = s.maxX - s.minX;
+    const wy = s.maxY - s.minY;
+    const wz = s.maxZ - s.minZ;
+    const thin = wx <= wy && wx <= wz ? 'x' : wz <= wy ? 'z' : 'y';
+    const way = { x, y, z }[thin] <= mid[thin] ? 1 : -1;
+    return { ...at, dx: thin === 'x' ? way : 0, dy: thin === 'y' ? way : 0, dz: thin === 'z' ? way : 0, force };
+  }
+
+  private breakGlass(s: AABB, hit: GlassHit): void {
     if (this.broken.has(s)) return;
     this.broken.add(s);
     const n = this.host.near((s.minX + s.maxX) / 2, (s.minZ + s.maxZ) / 2);
     this.host.sound.glassBreak(n.dist, n.pan);
-    this.onGlass?.(s);
+    this.onGlass?.(s, hit);
     setSunk(s, true);
   }
 

@@ -27,10 +27,10 @@ export interface ActSpots {
   seconds?: number;
 }
 
-const LENGTH: Record<ActKind, number> = { open: 0.74, shut: 0.7, kick: 0.62, climb: 0.5 };
+const LENGTH: Record<ActKind, number> = { open: 0.74, shut: 0.7, kick: 0.95, climb: 0.5 };
 /** Seconds from the key press until the handle is down, or the boot lands. */
 export const HANDLE_AT = 0.17;
-export const KICK_AT = 0.2;
+export const KICK_AT = 0.32;
 
 const smooth = (a: number, b: number, t: number): number => {
   const k = Math.max(0, Math.min(1, (t - a) / (b - a)));
@@ -103,10 +103,14 @@ export class BodyActs {
 
     if (this.kind === 'kick') {
       this.kick = u;
-      const hit = smooth(this.kickHit * 0.5, this.kickHit, u) * (1 - smooth(0.5, 0.95, u));
-      this.stow = 0.34 * smooth(0, this.kickHit * 0.6, u) * (1 - smooth(0.62, 0.98, u));
-      this.nod = 0.035 * hit - 0.02 * smooth(0, this.kickHit * 0.6, u) * (1 - hit);
-      this.tilt = 0.04 * hit;
+      // Weight back onto the left leg, all of it through the heel, a jolt, then a step in through the door.
+      const back = smooth(0, KICK_AT * 0.75, t) * (1 - smooth(KICK_AT * 0.8, KICK_AT + 0.05, t));
+      const after = Math.max(0, t - KICK_AT);
+      const jolt = t > KICK_AT ? Math.exp(-after * 13) * Math.cos(after * 34) : 0;
+      const step = smooth(0.12, 0.34, after) * (1 - smooth(0.36, 0.6, after));
+      this.stow = 0.26 * smooth(0, KICK_AT * 0.8, t) * (1 - smooth(this.seconds - 0.36, this.seconds, t));
+      this.nod = 0.045 * back - 0.05 * jolt - 0.03 * step;
+      this.tilt = -0.045 * back + 0.02 * jolt - 0.018 * step;
       return;
     }
 

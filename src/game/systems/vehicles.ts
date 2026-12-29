@@ -293,7 +293,8 @@ export class Vehicles {
     const { body } = this.host;
     const s = Math.sin(v.yaw);
     const c = Math.cos(v.yaw);
-    const spots: [number, number, number][] = [[-1.45, 0, 0], [1.45, 0, 0], [-1.45, -1, 0], [1.45, -1, 0], [0, -2.9, 0], [0, 2.9, 0], [0, 0, 1.4 * v.spec.scale[1]]];
+    const spots: [number, number, number][] = [[-1.62, 0, 0], [1.62, 0, 0], [-1.62, -1, 0], [1.62, -1, 0], [0, -2.9, 0], [0, 2.9, 0], [0, 0, 1.4 * v.spec.scale[1]]];
+    let away = 0;
     for (const [side, along, up] of spots) {
       const x = v.x + c * side - s * along;
       const z = v.z - s * side - c * along;
@@ -303,12 +304,13 @@ export class Vehicles {
       body.pos.x = x;
       body.pos.y = y;
       body.pos.z = z;
+      away = Math.sign(side) * 1.7;
       break;
     }
-    // You leave at the speed you were going.
-    body.vel.x = v.vx * 0.85;
+    // You leave at the speed you were going, and clear of the car.
+    body.vel.x = v.vx * 0.92 + c * away;
     body.vel.y = 0;
-    body.vel.z = v.vz * 0.85;
+    body.vel.z = v.vz * 0.92 - s * away;
     body.grounded = false;
     body.stoodAt = body.pos.y;
     const n = this.host.near(v.x, v.z);

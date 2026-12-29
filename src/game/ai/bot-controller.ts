@@ -14,6 +14,7 @@ import {
   BOT_HEIGHT,
   BOT_RADIUS,
   GRAVITY,
+  GRENADE_GRAVITY,
   CEILING_Y,
   PLAYER_RADIUS,
 } from '../constants';
@@ -104,68 +105,114 @@ export interface BotParams {
   /** 0..1 — how wide a cone it will fire through */
   discipline: number;
   moveSpeed: number;
+  /** deg — how far off the first aim at somebody new is, and what is left of that once settled */
+  aimSnap: number;
+  aimFloor: number;
+  /** seconds for most of that error to go */
+  aimSettle: number;
+  /** seconds the aim trails behind somebody who moves across it */
+  aimLag: number;
+  /** 0..1 — share of the extra damage a hit on the player's head keeps, and of any hit's damage */
+  headShare: number;
+  hurtShare: number;
+  /** how many may aim their best at the player at once; the rest shoot wide */
+  duelists: number;
+  /** m — furthest it can make anybody out */
+  eyes: number;
 }
 
 export const DIFFICULTY: Record<BotDifficulty, BotParams> = {
   low: {
-    reaction: 0.58,
+    reaction: 0.95,
     turnSpeed: 110,
     jitter: 3.2,
-    headBias: 0.06,
+    headBias: 0.02,
     strafeChance: 0.12,
     crouchHp: 0,
     burst: 3,
     viewFov: 95,
     hearing: 14,
-    hearingErr: 0.34,
+    hearingErr: 0.45,
     recoilComp: 0.25,
     discipline: 0.12,
     moveSpeed: 3.4,
+    aimSnap: 7.5,
+    aimSettle: 1.7,
+    aimFloor: 1.7,
+    aimLag: 0.17,
+    headShare: 0.35,
+    hurtShare: 0.6,
+    duelists: 1,
+    eyes: 30,
   },
   medium: {
-    reaction: 0.34,
+    reaction: 0.62,
     turnSpeed: 190,
     jitter: 1.9,
-    headBias: 0.16,
+    headBias: 0.05,
     strafeChance: 0.35,
     crouchHp: 45,
     burst: 5,
     viewFov: 105,
-    hearing: 21,
-    hearingErr: 0.24,
+    hearing: 17,
+    hearingErr: 0.38,
     recoilComp: 0.5,
     discipline: 0.4,
     moveSpeed: 4.0,
+    aimSnap: 5.2,
+    aimSettle: 1.1,
+    aimFloor: 1.05,
+    aimLag: 0.11,
+    headShare: 0.55,
+    hurtShare: 0.75,
+    duelists: 2,
+    eyes: 42,
   },
   high: {
-    reaction: 0.23,
+    reaction: 0.42,
     turnSpeed: 280,
     jitter: 1.1,
-    headBias: 0.28,
+    headBias: 0.11,
     strafeChance: 0.6,
     crouchHp: 55,
     burst: 7,
     viewFov: 115,
-    hearing: 28,
-    hearingErr: 0.16,
+    hearing: 22,
+    hearingErr: 0.3,
     recoilComp: 0.7,
     discipline: 0.66,
     moveSpeed: 4.5,
+    aimSnap: 3.6,
+    aimSettle: 0.75,
+    aimFloor: 0.65,
+    aimLag: 0.075,
+    headShare: 0.8,
+    hurtShare: 0.9,
+    duelists: 2,
+    eyes: 52,
   },
   expert: {
-    reaction: 0.185,
+    reaction: 0.3,
     turnSpeed: 380,
     jitter: 0.6,
-    headBias: 0.42,
+    headBias: 0.2,
     strafeChance: 0.82,
     crouchHp: 65,
     burst: 9,
     viewFov: 125,
-    hearing: 35,
-    hearingErr: 0.1,
+    hearing: 28,
+    hearingErr: 0.22,
     recoilComp: 0.85,
     discipline: 0.86,
     moveSpeed: 4.9,
+    aimSnap: 2.4,
+    aimSettle: 0.5,
+    aimFloor: 0.4,
+    aimLag: 0.05,
+    headShare: 1,
+    hurtShare: 1,
+    duelists: 3,
+    eyes: 60,
   },
 };
 
@@ -319,6 +366,18 @@ export interface Bot {
   coverPeekT: number;
   lastTargetIsPlayer: boolean;
   lastTargetBot: Bot | null;
+  /* ---- a human's aim: off at first, wandering, late on a moving target ---- */
+  /** seconds spent aiming at this target */
+  aimT: number;
+  /** where round the target the error points, radians */
+  aimWay: number;
+  /** where the target was seen last step, and how fast it crosses, rad/s */
+  aimSeen: number;
+  aimCross: number;
+  /** more bots than allowed are on the player already: this one shoots wide */
+  crowded: boolean;
+  /** seconds until it may throw another grenade */
+  fragWait: number;
 }
 
 export interface BotWorld {
@@ -341,6 +400,10 @@ export interface BotWorld {
   noGuns?: boolean;
   /** Stopwatch bolts hanging in the air. */
   avoid?: { x: number; y: number; z: number }[];
+  /** Grenades lying about or in the air, and how long ago each was thrown. */
+  frags?: readonly { x: number; y: number; z: number; age: number }[];
+  /** A bot throws a grenade with this velocity. */
+  throwFrag?: (bot: Bot, vx: number, vy: number, vz: number) => void;
   /** How far bots can make anyone out; shorter in the dark. */
   sight?: number;
   /** Optional tactical M18 smoke cloud sightline check. */
@@ -474,7 +537,7 @@ export function createBot(
 ): Bot {
   const names = team === 'CT' ? CT_NAMES : T_NAMES;
   const weapon: WeaponId =
-    forcedWeapon ?? (index % 4 === 3 ? 5 : index % 3 === 2 ? 3 : team === 'CT' ? 2 : 1);
+    forcedWeapon ?? (index % 8 === 7 ? 5 : index % 3 === 2 ? 3 : team === 'CT' ? 2 : 1);
   const spec = WEAPONS[weapon];
   return {
     id,
@@ -575,6 +638,12 @@ export function createBot(
     coverPeekT: 0,
     lastTargetIsPlayer: false,
     lastTargetBot: null,
+    aimT: 0,
+    aimWay: Math.random() * Math.PI * 2,
+    aimSeen: NaN,
+    aimCross: 0,
+    crowded: false,
+    fragWait: 12 + Math.random() * 25,
   };
 }
 
@@ -686,11 +755,11 @@ export class BotController {
       const curDist = Math.hypot(b.lastKnownX - b.pos.x, b.lastKnownZ - b.pos.z);
       const noticeablyCloser = d < curDist * 0.6;
       if (b.hearingCooldown > 0 && !noticeablyCloser) continue;
-      b.hearingCooldown = 1.0 + Math.random() * 0.4;
+      b.hearingCooldown = 2.2 + Math.random() * 1.4;
 
-      const err = d * p.hearingErr;
+      const err = Math.max(2.5, d * p.hearingErr);
       const a = Math.random() * Math.PI * 2;
-      const r = Math.random() * err;
+      const r = (0.4 + Math.random() * 0.6) * err;
       b.lastKnownX = x + Math.cos(a) * r;
       b.lastKnownY = y;
       b.lastKnownZ = z + Math.sin(a) * r;
@@ -715,7 +784,7 @@ export class BotController {
     if (!bot.hasTarget) {
       const p = this.params;
       const d = Math.hypot(fromX - bot.pos.x, fromZ - bot.pos.z);
-      const err = d * p.hearingErr * 0.65;
+      const err = Math.max(2, d * p.hearingErr);
       const ang = Math.random() * Math.PI * 2;
       bot.lastKnownX = fromX + Math.cos(ang) * err * Math.random();
       bot.lastKnownY = fromY;
@@ -869,10 +938,22 @@ export class BotController {
     // Charge full reaction time on ANY brand-new target (even switching directly from target A -> B!)
     // or on contacts lost longer than REACQUIRE_GRACE.
     if (!samePrevTarget || (!wasTargeting && gap > REACQUIRE_GRACE)) {
-      bot.reactionT = p.reaction;
+      // Far off, at the edge of view, or crouching still: all of that takes longer to notice.
+      const off = Math.abs(angDelta(bot.yaw, Math.atan2(bot.pos.x - best.x, bot.pos.z - best.z)));
+      const small = best.height < BOT_HEIGHT * 0.85 || !best.chestVisible ? 0.3 : 0;
+      bot.reactionT = p.reaction * (0.8 + Math.random() * 0.45) * (1 + Math.min(1, best.dist / 45) * 0.7 + Math.min(1, off) * 0.4 + small);
+      if (bot.weapon === 5) bot.reactionT += p.reaction * 0.8;
+      bot.aimT = 0;
+      bot.aimWay = Math.random() * Math.PI * 2;
+      bot.aimSeen = NaN;
+      bot.aimCross = 0;
       bot.scopeSettleT = 0;
       // Nobody looks far up or down first: past 35 degrees takes a moment longer.
       if (ACTIVE_MAP.lively && Math.abs(Math.atan2(best.y + best.height * 0.6 - eyeY, Math.hypot(best.x - bot.pos.x, best.z - bot.pos.z))) > 0.61) bot.reactionT += 0.2;
+    } else if (!wasTargeting && gap > 0.22) {
+      // Somebody who popped behind a wall and out again has to be picked up again.
+      bot.reactionT = Math.max(bot.reactionT, p.reaction * 0.45);
+      bot.aimT *= 0.4;
     }
   }
 
@@ -897,7 +978,7 @@ export class BotController {
     const dx = x - bot.pos.x;
     const dz = z - bot.pos.z;
     const dist = Math.hypot(dx, dz);
-    if (dist > (world.sight ?? 58)) return;
+    if (dist > Math.min(world.sight ?? 58, this.params.eyes)) return;
 
     const isCurrent = (!isPlayer && other === bot.targetBot) || (isPlayer && bot.targetIsPlayer);
     const dot = (dx / (dist || 1)) * fx + (dz / (dist || 1)) * fz;
@@ -1433,7 +1514,8 @@ export class BotController {
           oz + dirZ * hitT,
         );
       } else if (hitPlayer) {
-        world.damagePlayer(dmg, headshot, isLeg, bot.weapon, bot.name, bot.team, bot.id, ox, oz);
+        const fair = headshot ? (1 + (spec.headMult - 1) * p.headShare) / spec.headMult : 1;
+        world.damagePlayer(dmg * fair * p.hurtShare, headshot, isLeg, bot.weapon, bot.name, bot.team, bot.id, ox, oz);
       }
     }
 
@@ -1449,7 +1531,7 @@ export class BotController {
   /** Lost sight of someone behind a hedge or a door a moment ago: keep shooting at it. */
   private suppress(bot: Bot, spec: WeaponSpec, cone: number, world: BotWorld, dt: number): void {
     if (world.noGuns) return;
-    if (!ACTIVE_MAP.lively || bot.lastKnownT > 1 || bot.reactionT > 0 || bot.reloadT > 0) return;
+    if (!ACTIVE_MAP.lively || bot.lastKnownT > 0.7 || this.params.discipline < 0.6 || bot.id % 2 === 1 || bot.reactionT > 0 || bot.reloadT > 0) return;
     if (!bot.lastTargetIsPlayer && !bot.lastTargetBot) return;
     const dx = bot.lastKnownX - bot.pos.x;
     const dy = bot.lastKnownY + 1.1 - bot.pos.y - bot.eye;
@@ -1463,7 +1545,27 @@ export class BotController {
     bot.pitch += Math.max(-turn, Math.min(turn, pitch - bot.pitch));
     if (Math.abs(off) > 0.12 || bot.mag <= 0 || bot.fireCooldown > 0 || bot.burstPause > 0) return;
     const path = traceShot(bot.pos.x, bot.pos.y + bot.eye, bot.pos.z, dx / d, dy / d, dz / d, d, world.solids, bot.weapon, scratchNormal, shotPath);
-    if (worthShooting(path, d)) this.fireRound(bot, spec, cone * 2 + 0.02, world);
+    if (worthShooting(path, d)) this.fireRound(bot, spec, cone * 2 + 0.07, world);
+  }
+
+  /** Somebody went to ground out of sight: now and then, a grenade after them. */
+  private lob(bot: Bot, world: BotWorld): void {
+    if (!world.throwFrag || world.noGuns || bot.fragWait > 0 || bot.reloadT > 0 || bot.state !== 'FLANK' || this.params.reaction > 0.9) return;
+    if (bot.lastKnownT < 0.9 || bot.lastKnownT > 3.5 || (!bot.lastTargetIsPlayer && !bot.lastTargetBot)) return;
+    // Never a second one while another is out.
+    if (world.frags && world.frags.length > 0) return;
+    const miss = 1.2 + Math.random() * 2;
+    const a = Math.random() * Math.PI * 2;
+    const dx = bot.lastKnownX + Math.cos(a) * miss - bot.pos.x;
+    const dz = bot.lastKnownZ + Math.sin(a) * miss - bot.pos.z;
+    const d = Math.hypot(dx, dz);
+    if (d < 9 || d > 24 || Math.abs(bot.lastKnownY - bot.pos.y) > 3) return;
+    for (const o of this.bots) if (o !== bot && o.alive && o.team === bot.team && world.mode !== 'FFA' && Math.hypot(o.pos.x - bot.lastKnownX, o.pos.z - bot.lastKnownZ) < 8) return;
+    bot.fragWait = 28 + Math.random() * 30;
+    // Up at about 45 degrees; it rolls the last bit by itself.
+    const v = Math.sqrt(GRENADE_GRAVITY * d * 0.82);
+    bot.yaw = Math.atan2(-dx, -dz);
+    world.throwFrag(bot, (dx / d) * v * 0.72, v * 0.69, (dz / d) * v * 0.72);
   }
 
   private solidsRef: AABB[] = [];
@@ -1476,8 +1578,20 @@ export class BotController {
     this.worldRef = world;
     const p = this.params;
 
+    // Only so many aim their best at the player at once, nearest first.
+    let onPlayer = 0;
+    for (const b of this.bots) {
+      b.crowded = false;
+      if (!b.alive || !b.hasTarget || !b.targetIsPlayer) continue;
+      let closer = 0;
+      for (const o of this.bots) if (o !== b && o.alive && o.hasTarget && o.targetIsPlayer && (o.targetDist < b.targetDist || (o.targetDist === b.targetDist && o.id < b.id))) closer++;
+      b.crowded = closer >= p.duelists;
+      onPlayer++;
+    }
+
     for (let i = 0; i < this.bots.length; i++) {
       const bot = this.bots[i];
+      bot.fragWait -= dt;
       bot.prevPos.x = bot.pos.x;
       bot.prevPos.y = bot.pos.y;
       bot.prevPos.z = bot.pos.z;
@@ -1810,7 +1924,14 @@ export class BotController {
         continue;
       }
 
-      switch (bot.state) {
+      /* A grenade at its feet outranks everything, once it has been seen. */
+      const frag = world.frags?.find((f) => f.age > 0.35 + p.reaction && Math.abs(f.y - bot.pos.y) < 3 && Math.hypot(f.x - bot.pos.x, f.z - bot.pos.z) < 8.5);
+      if (frag) {
+        const away = Math.atan2(bot.pos.z - frag.z, bot.pos.x - frag.x) + (bot.id % 2 ? 0.45 : -0.45);
+        bot.path.length = 0;
+        bot.running = true;
+        this.moveTowards(bot, bot.pos.x + Math.cos(away) * 3, bot.pos.z + Math.sin(away) * 3, Math.min(RUN_TOP, speed * RUN), dt);
+      } else switch (bot.state) {
         case 'PATROL':
         case 'FLANK': {
           if (bot.path.length === 0 || bot.pathIdx >= bot.path.length) {
@@ -2006,14 +2127,24 @@ export class BotController {
         const dx = bot.targetX - bot.pos.x;
         const dz = bot.targetZ - bot.pos.z;
         /* Aim at head height if only head peeks over brick cover, or when aimHigh is active. */
-        const aimRatio = !bot.targetChestVisible ? 0.91 : bot.aimHigh ? 0.93 : 0.68;
+        const aimRatio = !bot.targetChestVisible ? 0.9 : bot.aimHigh ? 0.92 : 0.58;
         const aimPointY = bot.targetY + bot.targetHeight * aimRatio;
         const dy = aimPointY - eyeY;
         const flat = Math.hypot(dx, dz) || 1;
-        const desiredYaw = Math.atan2(-dx, -dz);
-        const desiredPitch = Math.atan2(dy, flat);
+        /* Nobody's aim is on the spot at once. It lands somewhere near, wanders in,
+           and always runs a little behind somebody who crosses it. */
+        const straight = Math.atan2(-dx, -dz);
+        if (bot.reactionT <= 0) bot.aimT += dt;
+        bot.aimWay += (Math.random() - 0.5) * 5 * Math.sqrt(dt);
+        const cross = Number.isNaN(bot.aimSeen) ? 0 : angDelta(bot.aimSeen, straight) / Math.max(dt, 1e-3);
+        bot.aimSeen = straight;
+        bot.aimCross += (Math.max(-3, Math.min(3, cross)) - bot.aimCross) * (1 - Math.exp(-7 * dt));
+        const wide = (p.aimFloor + (p.aimSnap - p.aimFloor) * Math.exp(-bot.aimT / p.aimSettle)) * DEG * (bot.crowded ? 2.2 : 1) * (0.75 + Math.min(1, horizSpd / 4) * 0.6);
+        const desiredYaw = straight + Math.cos(bot.aimWay) * wide - bot.aimCross * p.aimLag;
+        const desiredPitch = Math.atan2(dy, flat) + Math.sin(bot.aimWay) * wide * 0.6;
 
-        const maxTurn = ((p.turnSpeed * Math.PI) / 180) * dt;
+        // Still working out what it saw: the head turns, but slowly.
+        const maxTurn = ((p.turnSpeed * Math.PI) / 180) * dt * (bot.reactionT > 0 ? 0.35 : 1);
         bot.yaw += Math.max(-maxTurn, Math.min(maxTurn, angDelta(bot.yaw, desiredYaw)));
         bot.pitch += Math.max(-maxTurn, Math.min(maxTurn, desiredPitch - bot.pitch));
 
@@ -2039,6 +2170,7 @@ export class BotController {
       } else {
         // idle scan
         bot.pitch += (0 - bot.pitch) * (1 - Math.exp(-6 * dt));
+        if (onPlayer < 3) this.lob(bot, world);
         this.suppress(bot, spec, coneNow, world, dt);
       }
 

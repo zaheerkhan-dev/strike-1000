@@ -102,6 +102,7 @@ import { edgeLight } from '../renderer/night';
 import { setCharacterAnisotropy } from '../renderer/character-assets';
 import { buildArenaEnvMap } from '../renderer/env-map';
 import { EffectsPool } from '../renderer/effects-pool';
+import { GrenadeWarning } from '../renderer/grenade-warning';
 import { checkFiles } from '../renderer/files';
 import { disposeGrenadeTemplates } from '../renderer/grenade-models';
 import { loadWorldWeaponGlb } from '../renderer/skinned-bot';
@@ -357,6 +358,7 @@ export class GameEngine {
     bombVeil: 0,
     bombVeilDim: false,
   };
+  private fragWarning = new GrenadeWarning();
   private scratchSmoke = { density: 0, warmth: 0.35 };
 
   /* input */
@@ -650,7 +652,7 @@ export class GameEngine {
           const sp = this.spatialOf(x, z);
           this.sound.grenadeBounce(kind, sp.dist, sp.pan, speed);
         },
-        onHeDetonate: (x, y, z, ownerIsPlayer) => this.handleHeDetonate(x, y, z, ownerIsPlayer),
+        onHeDetonate: (x, y, z, ownerIsPlayer, owner) => this.handleHeDetonate(x, y, z, ownerIsPlayer, 1, owner),
         onFlashDetonate: (x, y, z, ownerIsPlayer) => this.handleFlashDetonate(x, y, z, ownerIsPlayer),
         deepWater: deepSurface,
         onFizzle: (x, y, z) => {
@@ -667,7 +669,7 @@ export class GameEngine {
       },
       this.perfProfile,
     );
-    this.scene.add(this.grenades.group);
+    this.scene.add(this.grenades.group, this.fragWarning.group);
 
     this.viewmodel = new ViewModel(this.textures, this.settings.playerLoadout);
     this.viewmodel.setEnvironment(this.scene.environment ?? this.envMap);
@@ -713,6 +715,12 @@ export class GameEngine {
         this.onBotFired(bot, tx, ty, tz, hitWorld, nx, ny, nz),
       botStep: (bot) => this.onBotStep(bot),
       noGuns: this.silly === 'stopwatch',
+      throwFrag: (bot, vx, vy, vz) => {
+        const d = Math.hypot(vx, vz) || 1;
+        this.grenades.spawnThrow('he', bot.pos.x + (vx / d) * 0.4, bot.pos.y + bot.eye, bot.pos.z + (vz / d) * 0.4, vx, vy, vz, -vz / d, vx / d, false, bot.id);
+        const sp = this.spatialOf(bot.pos.x, bot.pos.z);
+        this.sound.grenadeBounce('he', sp.dist, sp.pan, 2);
+      },
     };
     this.applySilly();
 
@@ -1161,6 +1169,8 @@ export class GameEngine {
     if (this.paused || !this.alive || this.body.climb || this.finaleWinner || !this.mansion) return;
     const was = this.driving();
     this.mansion.use();
+    // Out of the car is a new place, not a very fast walk.
+    if (was && !this.driving()) Object.assign(this.prevPos, this.body.pos);
     if (was || !this.driving()) return;
     // Both hands on the wheel from here.
     this.scoped = 0;
@@ -1559,7 +1569,7 @@ export class GameEngine {
   }
 
   /** M67 HE Frag detonation: audio, 2-layer wall & brazier destruction, camera shock, & LOS blast damage. */
-  private handleHeDetonate(x: number, y: number, z: number, ownerIsPlayer: boolean, strength = 1): void {
+  private handleHeDetonate(x: number, y: number, z: number, ownerIsPlayer: boolean, strength = 1, owner?: number): void {
     const by = Math.max(0.2, y);
     const sp = this.spatialOf(x, z);
     this.sound.heExplode(sp.dist, sp.pan);
@@ -1570,7 +1580,11 @@ export class GameEngine {
       this.sound.plunge(true, sp.dist, sp.pan);
       this.mansion?.visuals.splash(x, surface, z);
     }
-    const ownerId = ownerIsPlayer ? PLAYER_REF : BLAST_REF;
+    const thrower = owner === undefined ? undefined : this.botById(owner);
+    const ownerId = ownerIsPlayer ? PLAYER_REF : (thrower?.id ?? BLAST_REF);
+    const ownerName = ownerIsPlayer ? 'YOU' : (thrower?.name ?? 'HE');
+    const ownerTeam: Team = ownerIsPlayer ? 'CT' : (thrower?.team ?? 'T');
+    const sides = this.settings.mode !== 'FFA';
     this.bots.alertBots(x, z, this.world, undefined, 1.4, y);
 
     // Physical arena destruction synergy: blast outer sandstone veneer & knock off wall braziers!
@@ -1599,7 +1613,7 @@ export class GameEngine {
     };
 
     // Player self-damage / blast damage (LOS checked against SOLIDS cover)
-    if (this.alive && pDist < reach) {
+    if (this.alive && pDist < reach && !(sides && thrower?.team === 'CT')) {
       const chestY = this.body.pos.y + this.body.height * 0.58;
       if (this.hasBlastLos(x, by + 0.22, z, this.body.pos.x, chestY, this.body.pos.z)) {
         const dmg = blastFalloff(pDist);
@@ -1609,8 +1623,8 @@ export class GameEngine {
             false,
             false,
             1,
-            ownerIsPlayer ? 'YOU' : 'HE',
-            ownerIsPlayer ? 'CT' : 'T',
+            ownerName,
+            ownerTeam,
             ownerId,
             x,
             z,
@@ -1626,7 +1640,7 @@ export class GameEngine {
     for (let i = 0; i < this.bots.bots.length; i++) {
       const b = this.bots.bots[i];
       if (!b.alive) continue;
-      if (ownerIsPlayer && this.settings.mode !== 'FFA' && b.team === 'CT') continue;
+      if (sides && (ownerIsPlayer ? b.team === 'CT' : thrower !== undefined && thrower !== b && b.team === thrower.team)) continue;
       const d = Math.hypot(b.pos.x - x, b.pos.y + b.height * 0.55 - by, b.pos.z - z);
       if (d >= reach) continue;
       if (!this.hasBlastLos(x, by + 0.22, z, b.pos.x, b.pos.y + b.height * 0.58, b.pos.z)) continue;
@@ -1638,8 +1652,8 @@ export class GameEngine {
         false,
         false,
         1,
-        ownerIsPlayer ? 'YOU' : 'HE',
-        ownerIsPlayer ? 'CT' : 'T',
+        ownerName,
+        ownerTeam,
         ownerId,
         ownerIsPlayer,
         x,
@@ -3654,6 +3668,7 @@ export class GameEngine {
     w.time = this.time;
     w.bombIn = this.bomb?.phase === 'siren' ? this.bomb.countdown : -1;
     w.hotspot = this.mansion?.hotspot() ?? null;
+    w.frags = this.grenades.liveFrags();
     if (this.combatLive) {
       this.bots.update(dt, w);
     } else {
@@ -3921,7 +3936,7 @@ export class GameEngine {
     else this.watchCamera();
 
     const targetFov = this.finaleWinner ? 62 : this.driving() ? Math.max(68, this.settings.baseFov - 6) + (this.mansion?.vehicles.kmh() ?? 0) * 0.09 : this.effectiveFov();
-    this.currentFov += (targetFov - this.currentFov) * (1 - Math.exp(-22 * dt));
+    this.currentFov += (targetFov - this.currentFov) * (1 - Math.exp(-(this.mansion?.fleet.gliding ? 5 : 22) * dt));
     if (Math.abs(this.currentFov - this.camera.fov) > 0.01) {
       this.camera.fov = this.currentFov;
       this.camera.updateProjectionMatrix();
@@ -3929,6 +3944,7 @@ export class GameEngine {
 
     /* Update camera frustum & look direction once per frame for brazier, light & bot culling */
     this.camera.updateMatrixWorld();
+    this.fragWarning.update(dt, this.grenades.liveFrags(), this.camera, this.alive && !this.paused && !this.finaleWinner && !this.replay);
     this.projScreenMat.multiplyMatrices(
       this.camera.projectionMatrix,
       this.camera.matrixWorldInverse,
@@ -5265,6 +5281,7 @@ export class GameEngine {
     disposeBotMaterials();
     this.effects.dispose();
     this.grenades.dispose();
+    this.fragWarning.dispose();
     this.mansion?.dispose();
     disposeGrenadeTemplates();
     this.screenFxListeners.clear();

@@ -125,12 +125,13 @@ export const GRENADE_PIN_TIME = 0.38;
 export const GRENADE_THROW_TIME = 0.36;
 /** When the simulated projectile replaces the grenade in the hand (s into the throw). */
 export const GRENADE_LAUNCH_TIME = 0.08;
-export const GRENADE_THROW_SPEED_OVER = 16.4;
-export const GRENADE_THROW_SPEED_UNDER = 7.9;
+export const GRENADE_THROW_SPEED_OVER = 22.5;
+export const GRENADE_THROW_SPEED_UNDER = 9.4;
 export const GRENADE_GRAVITY = 15.8;
 export const GRENADE_RADIUS = 0.085;
 
-export const HE_FUSE_TIME = 2.05;
+/** Long enough to see it land and get away from it. */
+export const HE_FUSE_TIME = 6;
 /** Kills outright within about four metres, hurts badly to six, and stings out to nine. */
 export const HE_MAX_DAMAGE = 190;
 export const HE_INNER_RADIUS = 2.6;
@@ -141,12 +142,13 @@ export const HE_BRAZIER_BLAST_RADIUS = 5;
 export const HE_PICKUP_BLAST_RADIUS = 5.6;
 export const HE_SMOKE_PART_RADIUS = 5.4;
 
-export const FLASH_FUSE_TIME = 1.45;
+export const FLASH_FUSE_TIME = 3;
 export const FLASH_MAX_RANGE = 19.0;
 export const FLASH_FULL_DURATION = 5.8;
 export const FLASH_BOT_MAX_DURATION = 5.8;
 
-export const SMOKE_FUSE_TIME = 1.5;
+/** Goes off as soon as it lies still; this is only for one that never does. */
+export const SMOKE_FUSE_TIME = 6;
 export const SMOKE_SETTLE_DELAY = 0.45;
 export const SMOKE_JET_TIME = 1.15;
 export const SMOKE_ACTIVE_TIME = 15.0;

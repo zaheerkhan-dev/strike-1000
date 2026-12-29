@@ -55,7 +55,8 @@ import {
 
 export interface GrenadeCallbacks {
   onBounce: (kind: GrenadeKind, x: number, y: number, z: number, speed: number) => void;
-  onHeDetonate: (x: number, y: number, z: number, ownerIsPlayer: boolean) => void;
+  /** `owner`: the bot that threw it, or undefined. */
+  onHeDetonate: (x: number, y: number, z: number, ownerIsPlayer: boolean, owner?: number) => void;
   onFlashDetonate: (x: number, y: number, z: number, ownerIsPlayer: boolean) => void;
   onSmokeIgnite: (x: number, y: number, z: number) => void;
   /** Surface height of deep water here, if any. Grenades sink and smokes fizzle out. */
@@ -307,6 +308,10 @@ interface ActiveProjectile {
   ay: number;
   az: number;
   fuse: number;
+  /** Seconds since it was thrown. */
+  age: number;
+  /** The bot that threw it. */
+  owner?: number;
   settledT: number;
   /** True once an M18 smoke canister has ignited and stays resting on the floor venting. */
   smokingCanister: boolean;
@@ -652,6 +657,7 @@ export class GrenadeSystem {
         ay: 0,
         az: 0,
         fuse: 0,
+        age: 0,
         settledT: 0,
         smokingCanister: false,
         canisterLife: 0,
@@ -984,6 +990,15 @@ export class GrenadeSystem {
     }));
   }
 
+  private frags: ActiveProjectile[] = [];
+
+  /** Every live frag grenade, for whoever has to run from one. */
+  liveFrags(): readonly ActiveProjectile[] {
+    this.frags.length = 0;
+    for (const p of this.projectiles) if (p.active && p.kind === 'he') this.frags.push(p);
+    return this.frags;
+  }
+
   /* ------------------------------------------------- throw & ballistics */
 
   /**
@@ -1001,6 +1016,7 @@ export class GrenadeSystem {
     rightX: number,
     rightZ: number,
     ownerIsPlayer: boolean,
+    owner?: number,
   ): void {
     // Pick a free slot (or recycle oldest smoking canister if full)
     let slot: ActiveProjectile | null = null;
@@ -1037,6 +1053,8 @@ export class GrenadeSystem {
     slot.active = true;
     slot.kind = kind;
     slot.ownerIsPlayer = ownerIsPlayer;
+    slot.owner = owner;
+    slot.age = 0;
     slot.x = ox;
     slot.y = oy;
     slot.z = oz;
@@ -1814,6 +1832,7 @@ export class GrenadeSystem {
 
       // Fuse countdown (smoke ignites promptly once settled on floor OR brick cover, or on fuse expiry)
       g.fuse -= safeDt;
+      g.age += safeDt;
       const spd = Math.hypot(g.vx, g.vy, g.vz);
       if (g.kind === 'smoke' && (grounded || g.y <= GRENADE_RADIUS + 0.04) && spd < 1.15) {
         g.settledT += safeDt;
@@ -1824,7 +1843,7 @@ export class GrenadeSystem {
       if (detonateNow) {
         if (g.kind === 'he') {
           this.triggerHeVfx(g.x, g.y, g.z);
-          this.cb.onHeDetonate(g.x, g.y, g.z, g.ownerIsPlayer);
+          this.cb.onHeDetonate(g.x, g.y, g.z, g.ownerIsPlayer, g.owner);
           g.active = false;
           if (g.parts) {
             this.group.remove(g.parts.root);

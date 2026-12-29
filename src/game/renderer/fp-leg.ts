@@ -89,19 +89,26 @@ export class FirstPersonLeg {
     const on = t > 0 && t < 1 && this.rig !== null;
     this.root.visible = on;
     if (!on || !this.rig) return;
-    // Knee up, drive the heel through, hold it there a blink, pull it back.
-    const lift = smooth(0, hit * 0.62, t) * (1 - smooth(0.66, 0.98, t));
-    const drive = smooth(hit * 0.6, hit, t) * (1 - smooth(hit + 0.14, 0.74, t));
+    // The knee comes up folded, the heel is driven straight out, faster and faster, until the door stops it.
+    const up = smooth(0, hit * 0.72, t);
+    const push = Math.max(0, Math.min(1, (t - hit * 0.62) / (hit * 0.38)));
+    const after = Math.max(0, t - hit);
+    // The knee gives as the door gives, and then the foot goes down in front: a step, not a kick played backwards.
+    const give = Math.sin(Math.PI * Math.min(1, after / 0.16)) * (after > 0 ? 1 : 0);
+    const down = smooth(0.09, 0.42, after);
+    const drive = push * push * push;
+    const lift = up * (1 - down);
     const p = this.pose;
-    p.legRHip = lift * (1.62 - drive * 0.06);
-    p.legRKnee = lift * (1.95 - drive * 1.78);
-    p.legRAnkle = lift * (0.12 + drive * 0.2);
-    p.legRSpread = -0.1 * lift;
-    p.pelvisYaw = drive * 0.32;
-    p.spinePitch = drive * 0.2;
+    p.legRHip = up * (1.38 + drive * 0.24) * (1 - down * 0.72);
+    p.legRKnee = up * (2.05 - drive * 1.87) * (1 - down) + give * 0.3 + down * (0.55 - 0.4 * smooth(0.36, 0.56, after));
+    // Toes pulled back, so that the heel and the flat of the sole meet the wood.
+    p.legRAnkle = lift * (0.18 + drive * 0.24) - down * 0.12;
+    p.legRSpread = -0.07 * lift;
+    p.pelvisYaw = drive * 0.4 * (1 - down);
+    p.spinePitch = -0.12 * up * (1 - drive) + drive * 0.12;
     this.root.rotation.x = -pitch * 0.85;
     // Closer to the eye than a real hip, or the boot would never be in the picture.
-    this.body.position.set(-0.03 - drive * 0.05, -1.38 - (1 - lift) * 0.34, 0.16 - drive * 0.16);
+    this.body.position.set(0.02 - drive * 0.06, -1.46 - (1 - up) * 0.4 - down * 0.24, 0.17 - drive * 0.2 - down * 0.08);
     this.root.updateWorldMatrix(true, true);
     this.rig.applyLiving(p);
   }

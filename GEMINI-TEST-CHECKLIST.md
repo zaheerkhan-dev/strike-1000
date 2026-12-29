@@ -75,3 +75,12 @@ For every problem, write: what you did, what you saw, what you expected, and any
 - [ ] Balloons (lanterns and doors): a hit bursts it, a hit on the string sets it free, a blast bursts those close by.
 - [ ] Bomb: walls break apart, fall and lie still; nothing hangs in mid-air by mistake or blocks a doorway.
 - [ ] Frame rate in the ten seconds after the bomb, on low settings too.
+
+## Fair bots, long fuses, breaking glass
+- [ ] First time in a car: no stutter. Getting out: the view glides to your feet, no jump, also at speed.
+- [ ] Door kick (F at a shut door): knee up, heel lands as the door flies open, foot goes down in front.
+- [ ] Panes crack from the bullet hole, fall in pieces, lie flat on the floor; a few teeth stay in the frame. Car windows go to crumbs.
+- [ ] Frag blows 6 s after the throw, flash after 3 s, smoke when it lies still. A long throw lands before it blows.
+- [ ] Red mark on a live frag within 12 m, on the screen edge when it is behind you. Bots run from it.
+- [ ] Bots on medium and up sometimes throw a frag where they last saw you; never two at once.
+- [ ] Easy, medium, hard and pro each feel clearly harder than the one before, and none of them kills you the moment you are seen.
