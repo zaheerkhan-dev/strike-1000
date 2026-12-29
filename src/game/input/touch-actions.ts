@@ -3,17 +3,16 @@
  *
  * One table describes every on-screen control so the overlay stays data-driven:
  * adding a button is a change here plus a handler, never a new JSX branch.
- * Framework-agnostic — `glyph` is a key the overlay maps to a lucide icon.
+ * Framework-agnostic — `glyph` is a key the overlay maps to a picture.
  */
 import type { TouchActionId } from './touch-layout';
 
 export type GlyphKey =
+  | 'bullet'
   | 'crosshair'
-  | 'zoom'
-  | 'chevronUp'
-  | 'chevronDown'
-  | 'rotate'
-  | 'repeat'
+  | 'jump'
+  | 'crouch'
+  | 'reload'
   | 'volumeX'
   | 'footprints'
   | 'compass'
@@ -34,30 +33,30 @@ export interface ActionMeta {
 export const ACTIONS: Record<TouchActionId, ActionMeta> = {
   fire: {
     label: 'FIRE',
-    glyph: 'crosshair',
+    glyph: 'bullet',
     tone: 'fire',
     hint: 'Hold for auto · tap for semi',
   },
   fireLeft: {
     label: 'FIRE',
-    glyph: 'crosshair',
+    glyph: 'bullet',
     tone: 'fire',
     hint: 'Left-index fire — three-finger play',
   },
   zoom: {
     label: 'ZOOM',
-    glyph: 'zoom',
+    glyph: 'crosshair',
     tone: 'zoom',
     hint: 'Scope · AWP cycles 3× → 8× → off',
   },
-  jump: { label: 'JUMP', glyph: 'chevronUp', tone: 'default', hint: 'Ceiling-clamped hop' },
+  jump: { label: 'JUMP', glyph: 'jump', tone: 'default', hint: 'Ceiling-clamped hop' },
   crouch: {
     label: 'CROUCH',
-    glyph: 'chevronDown',
+    glyph: 'crouch',
     tone: 'default',
     hint: 'Duck below the 1.35 m brick',
   },
-  reload: { label: 'RELOAD', glyph: 'rotate', tone: 'default', hint: 'Magazine change' },
+  reload: { label: 'RELOAD', glyph: 'reload', tone: 'default', hint: 'Magazine change' },
   lastWeapon: {
     label: 'KNIFE',
     glyph: 'knife',

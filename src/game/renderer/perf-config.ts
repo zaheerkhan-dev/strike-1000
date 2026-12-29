@@ -8,6 +8,12 @@
 import type { GraphicsMode } from '../types';
 
 export interface PerfProfile {
+  /** Below the low setting: for phones that cannot hold it. Fewer shadows, plainer surfaces, far models only. */
+  readonly lite?: boolean;
+  /** Played on a phone. */
+  readonly phone?: boolean;
+  /** Little things narrower than this many points on the screen are left out. 0 draws them all. */
+  readonly smallest?: number;
   readonly id: GraphicsMode;
   readonly label: string;
   /** Maximum renderer pixel ratio cap (clamped against `window.devicePixelRatio`). */
@@ -133,9 +139,16 @@ export function resolvePerfProfile(mode: string | undefined): PerfProfile {
  * enemy across the garden is made of that blur. So start sharp, and let the
  * governor take it back on a slow phone.
  */
-export function forPhone(p: PerfProfile): PerfProfile {
-  const sharp: Record<GraphicsMode, number> = { turbo: 1.5, balanced: 1.75, high: 2, ultra: 2.4 };
-  return { ...p, maxDpr: sharp[p.id], minDpr: Math.max(0.9, p.minDpr), botDetailDist: Math.max(12, p.botDetailDist), botIkFullDist: Math.max(18, p.botIkFullDist) };
+export function forPhone(p: PerfProfile, lite: boolean): PerfProfile {
+  if (lite) {
+    return {
+      ...PERF_PROFILES.turbo, lite: true, phone: true, smallest: 14, maxDpr: 1, minDpr: 0.55, botDetailDist: 7, botIkFullDist: 9,
+      arenaPointLights: 1, brazierMaxDist: 16, brazierEmberRate: 0, smokePuffsPerCloud: 10,
+    };
+  }
+  const sharp: Record<GraphicsMode, number> = { turbo: 1.25, balanced: 1.5, high: 1.75, ultra: 2.2 };
+  const smallest: Record<GraphicsMode, number> = { turbo: 9, balanced: 7, high: 5, ultra: 3 };
+  return { ...p, phone: true, smallest: smallest[p.id], maxDpr: sharp[p.id], minDpr: Math.min(0.8, p.minDpr), botDetailDist: Math.max(10, p.botDetailDist) };
 }
 
 /**
@@ -172,6 +185,19 @@ export class DynamicResolutionGovernor {
     return this.currentDpr;
   }
 
+  /** The window changed size. A phone's address bar does that all the time, so what was learned about its speed stays. */
+  resized(profile: PerfProfile, deviceDpr: number): number {
+    if (profile !== this.profile) return this.configure(profile, deviceDpr, this.enabled);
+    this.deviceDpr = Math.max(1, deviceDpr);
+    this.currentDpr = Math.min(this.currentDpr, this.deviceDpr, profile.maxDpr);
+    return this.currentDpr;
+  }
+
+  /** As blurred as this setting goes, and still slow. */
+  get spent(): boolean {
+    return this.emaMs > 30 && this.currentDpr <= Math.min(this.deviceDpr, this.profile.minDpr) + 0.02;
+  }
+
   /** Feed raw wall-clock frame ms; returns new DPR only when hysteresis trips. */
   sample(rawFrameMs: number, dt: number): number | null {
     if (!this.enabled) return null;
@@ -189,8 +215,8 @@ export class DynamicResolutionGovernor {
     if (this.emaMs > 19.2 && this.currentDpr > minCap + 0.01) {
       this.slowStreak++;
       this.fastStreak = 0;
-      if (this.slowStreak >= 24) {
-        this.currentDpr = Math.max(minCap, Math.round((this.currentDpr - 0.08) * 100) / 100);
+      if (this.slowStreak >= (this.emaMs > 27 ? 10 : 24)) {
+        this.currentDpr = Math.max(minCap, Math.round((this.currentDpr - (this.emaMs > 27 ? 0.2 : 0.08)) * 100) / 100);
         this.slowStreak = 0;
         this.cooldown = 1.25;
         return this.currentDpr;

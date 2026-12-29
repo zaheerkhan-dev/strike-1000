@@ -375,7 +375,7 @@ export class Mansion {
     if (car) v.enter(car);
   }
 
-  private ledge(): MansionHudState['ledge'] {
+  ledge(): MansionHudState['ledge'] {
     const { body, alive, yaw } = this.host;
     if (!alive || this.vehicles.driving || !body.grounded || body.climb) return null;
     const found = findLedge(body, -Math.sin(yaw), -Math.cos(yaw), SOLIDS);

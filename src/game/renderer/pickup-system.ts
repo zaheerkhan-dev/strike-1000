@@ -709,8 +709,35 @@ export class PickupSystem {
     b.rot[8] = e[10];
   }
 
+  /** Which floor guns are far enough off to leave out. */
+  private far: boolean[] = [];
+
+  /** On a phone, guns lying further off than `reach` are not drawn. */
+  lookFrom(x: number, y: number, z: number, reach: number): void {
+    let moved = false;
+    for (let i = 0; i < this.count; i++) {
+      const b = this.bodies[i];
+      const d = Math.hypot(b.x - x, b.y - y, b.z - z);
+      const far = d > (this.far[i] ? reach - 1 : reach);
+      if (far === (this.far[i] ?? false)) continue;
+      this.far[i] = far;
+      this.writeMatrix(i);
+      moved = true;
+    }
+    if (!moved) return;
+    // A gun shrunk to nothing still costs all its corners, so a kind that is nowhere near is not sent at all.
+    for (const mesh of this.authoredMeshes) mesh.visible = this.authored.some((a, i) => a?.mesh === mesh && !this.far[i]);
+  }
+
   private writeMatrix(i: number): void {
     const b = this.bodies[i];
+    if (this.far[i]) {
+      const kept = this.authored[i];
+      const mesh = kept ? kept.mesh : this.procedural;
+      mesh.setMatrixAt(kept ? kept.k : i, this.zeroMat);
+      mesh.instanceMatrix.needsUpdate = true;
+      return;
+    }
     sEuler.set(b.rx, b.ry, b.rz, 'YXZ');
     sQuat.setFromEuler(sEuler);
     sPos.set(b.x, b.y + b.yOffset, b.z);
@@ -764,6 +791,8 @@ export class PickupSystem {
       this.procedural.instanceMatrix.needsUpdate = true;
       this.group.add(inst);
       this.authoredMeshes.push(inst);
+      // Look again at who is near, now that these are drawn another way.
+      this.far.length = 0;
     });
   }
 

@@ -5,6 +5,7 @@
  */
 import { WEAPON_ORDER } from '../weapons/weapon-specs';
 import { TEAM_LOOKS } from '../renderer/character-catalog';
+import { isWeak } from './device';
 import { checkFiles, dropFiles, getFile } from '../renderer/files';
 import { KIT_FILES } from '../renderer/kit-files';
 import { resolvePerfProfile } from '../renderer/perf-config';
@@ -54,7 +55,8 @@ export function loadEarly({ map, graphics, botCount }: MatchSettings): () => voi
   const run = async (): Promise<void> => {
     // Let the lobby settle first.
     await new Promise((go) => setTimeout(go, 900));
-    await Promise.all([lane(jobs), lane(jobs), lane(jobs)]);
+    // Unpacking models takes memory, and a small phone has little: one at a time there.
+    await Promise.all(isWeak() ? [lane(jobs)] : [lane(jobs), lane(jobs), lane(jobs)]);
     await lane(tidy);
   };
   // Someone counting their megabytes only downloads what they play.

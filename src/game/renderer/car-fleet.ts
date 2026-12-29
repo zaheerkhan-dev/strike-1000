@@ -242,7 +242,7 @@ export class CarFleet {
       this.ball.center.set(v.x, v.y + 0.6, v.z);
       this.ball.radius = 3;
       if (v !== this.cars.driving && !frustum.intersectsSphere(this.ball)) continue;
-      const near = Math.hypot(v.x - eye.x, v.z - eye.z) < (lean ? FAR * 0.55 : FAR);
+      const near = Math.hypot(v.x - eye.x, v.z - eye.z) < (this.profile.lite ? (v === this.cars.driving ? 1e3 : 3) : this.profile.phone ? FAR * 0.3 : lean ? FAR * 0.55 : FAR);
       this.drawCar(v, alpha, near ? this.close : this.far, near);
     }
     this.stepLoose(dt);

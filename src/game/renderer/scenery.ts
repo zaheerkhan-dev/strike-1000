@@ -137,7 +137,7 @@ export class Scenery {
   constructor(
     renderer: THREE.WebGLRenderer,
     private readonly material: THREE.Material,
-    private readonly profile: PerfProfile,
+    public profile: PerfProfile,
     /** Something that throws a shadow has appeared. */
     private readonly redraw: () => void,
   ) {
@@ -301,7 +301,8 @@ export class Scenery {
     // A cut to somewhere else: what was hidden there says nothing about here.
     const cut = eye.lengthSq() > 9;
     eye.set(x, y, z);
-    const near = NEAR[this.profile.id];
+    // A phone's screen is too small to tell the simpler models from the full ones a few steps off.
+    const near = this.profile.lite ? -9 : this.profile.phone ? Math.min(4, NEAR[this.profile.id]) : NEAR[this.profile.id];
     const { gl } = this;
     for (const c of this.now) {
       if (!c.mesh || !c.peek) continue;
@@ -316,7 +317,9 @@ export class Scenery {
       } else {
         c.peek.visible = !c.asked && (c.blind > 0 || (this.tick + c.slot) % LOOK_EVERY === 0);
       }
-      c.distant = away > near + (c.distant ? -1.5 : 1.5);
+      // The wide chunks have you standing inside them nearly everywhere.
+      const wide = this.profile.phone && (c.group === 'country' || c.group === 'own');
+      c.distant = (wide && c.far > 0) || away > near + (c.distant ? -1.5 : 1.5);
       const hidden = c.blind >= BLIND || (c.group === 'fine' && away > FINE[this.profile.id]);
       c.from = c.distant ? c.near : 0;
       c.count = hidden ? 0 : c.distant ? c.far : c.near;

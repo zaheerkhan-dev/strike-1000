@@ -101,7 +101,7 @@ import { BotModel, disposeBotMaterials, type BotPose } from '../renderer/bot-mod
 import { BestPlay, Replayer, type ActorFrame, type Frame } from '../systems/replay';
 import type { Goods } from '../systems/supply-drop';
 import { ClipVideo } from './clip-video';
-import { edgeLight } from '../renderer/night';
+import { edgeLight, tintEnemy } from '../renderer/night';
 import { setCharacterAnisotropy } from '../renderer/character-assets';
 import { buildArenaEnvMap } from '../renderer/env-map';
 import { EffectsPool } from '../renderer/effects-pool';
@@ -122,6 +122,8 @@ import {
   setWeaponAnisotropy,
   setWeaponWorldOptic,
 } from '../renderer/weapon-models';
+import { SmallThings } from '../renderer/small-things';
+import { hasCrashed, isWeak, matchSettled, noteCrash, noteSlow } from './device';
 import { ViewModel, type VmState } from '../renderer/viewmodel';
 import { GrenadeSystem } from '../systems/grenade-system';
 import { FireBombs } from '../systems/fire-bomb';
@@ -228,6 +230,8 @@ export interface EngineOptions {
   onMatchOver: (winner: string) => void;
   /** The match is decided and its closing shot begins: put the controls away. */
   onFinale?: () => void;
+  /** The match cannot go on: the graphics card gave up, or the game keeps failing. Called once. */
+  onTrouble?: (why: string) => void;
 }
 
 interface WeaponState {
@@ -428,8 +432,13 @@ export class GameEngine {
     grenades: { he: GRENADE_START_COUNT, flash: GRENADE_START_COUNT, smoke: GRENADE_START_COUNT, fire: GRENADE_START_COUNT },
     priming: false,
     other: null,
+    gun: 1,
     driving: false,
-    reload: 0,
+    inside: false,
+    use: null,
+    ledge: false,
+    watch: 0,
+    reloadTime: 0,
   };
 
   /* bots */
@@ -624,6 +633,7 @@ export class GameEngine {
     this.onPause = opts.onPause;
     this.onMatchOver = opts.onMatchOver;
     this.onFinale = opts.onFinale;
+    this.onTrouble = opts.onTrouble;
     this.touchMode = opts.settings.touchControls;
 
     setActiveMap(opts.settings.map);
@@ -637,11 +647,19 @@ export class GameEngine {
       opts.settings.dynamicRes ?? true,
     );
 
-    this.renderer = new THREE.WebGLRenderer({
-      canvas: opts.canvas,
-      antialias: this.perfProfile.antialias,
-      powerPreference: 'high-performance',
-    });
+    this.canvas.addEventListener('webglcontextlost', this.onContextLost);
+    try {
+      this.renderer = new THREE.WebGLRenderer({
+        canvas: opts.canvas,
+        antialias: this.perfProfile.antialias,
+        powerPreference: 'high-performance',
+      });
+    } catch {
+      // Some phones turn that down, and take the plainest there is.
+      this.renderer = new THREE.WebGLRenderer({ canvas: opts.canvas, antialias: false });
+    }
+    // Asking every shader whether it is well makes the page wait for each of a hundred.
+    this.renderer.debug.checkShaderErrors = import.meta.env.DEV;
     this.renderer.setPixelRatio(this.drsGovernor.dpr);
     this.renderer.setSize(window.innerWidth, window.innerHeight, false);
     this.renderer.autoClear = false;
@@ -731,6 +749,7 @@ export class GameEngine {
     setWeaponWorldOptic(2, m4Optic);
 
     if (this.bomb) this.mansion = this.buildMansion();
+    if (this.mansion) this.small = new SmallThings(this.mansion.visuals.group, this.perfProfile.smallest ?? 0);
     this.resetWeapons();
     this.spawnPlayer(true);
     this.buildBots();
@@ -2225,7 +2244,56 @@ export class GameEngine {
 
   private profileFor(graphics: string): PerfProfile {
     const p = resolvePerfProfile(graphics);
-    return this.touchMode ? forPhone(p) : p;
+    // A device that lost a match goes easy whatever is picked; a slow one only on the lowest setting.
+    if (hasCrashed() || (this.touchMode && p.id === 'turbo' && isWeak())) return forPhone(p, true);
+    return this.touchMode ? forPhone(p, false) : p;
+  }
+
+  private small: SmallThings | null = null;
+  /** Height of the picture, in points. */
+  private viewHeight = 400;
+  /** Seconds on end that the lowest setting was still too much. */
+  private slowFor = 0;
+  /** Seconds this match has run. */
+  private ranFor = 0;
+  /** Frames in a row in which something failed. */
+  private failed = 0;
+  private troubled = false;
+  private readonly onTrouble?: (why: string) => void;
+
+  private trouble(why: string): void {
+    if (this.troubled || this.disposed) return;
+    this.troubled = true;
+    noteCrash();
+    this.onTrouble?.(why);
+  }
+
+  private onContextLost = (e: Event): void => {
+    e.preventDefault();
+    this.trouble('The graphics card ran out of room');
+  };
+
+  /** Run a part of the frame. A mistake in it costs that part, not the match. */
+  private guard(part: () => void): boolean {
+    try {
+      part();
+      return true;
+    } catch (err) {
+      if (this.failed === 0) console.error('[frame]', err);
+      return false;
+    }
+  }
+
+  /** The least there is to lower was not enough: go lighter now, and lighter still next match. */
+  private easeOff(dt: number): void {
+    if (!this.touchMode || this.perfProfile.lite) return;
+    this.slowFor = this.drsGovernor.spent ? this.slowFor + dt : 0;
+    if (this.slowFor < 6) return;
+    noteSlow();
+    this.perfProfile = forPhone(this.perfProfile, true);
+    this.staticScene.setProfile(this.perfProfile);
+    if (this.small) this.small.pixels = this.perfProfile.smallest ?? 0;
+    this.renderer.setPixelRatio(this.drsGovernor.configure(this.perfProfile, window.devicePixelRatio || 1, true));
   }
 
   /**
@@ -4763,15 +4831,8 @@ export class GameEngine {
     this.markEnemies();
     if (ACTIVE_MAP.lastStage > 0) this.markTeam();
     if (ACTIVE_MAP.lastStage > 0 || this.touchMode) {
-      // Enemies get a thin ice-blue edge, a red one on a phone. Their models arrive late, so look again now and then.
-      if ((this.rimIn -= dt) <= 0) {
-        this.rimIn = 1;
-        for (const b of this.bots.bots) {
-          const m = this.botModels.get(b.id);
-          if (m && (this.settings.mode === 'FFA' || b.team !== 'CT')) edgeLight(m.group, true, this.touchMode);
-        }
-        if (this.night && this.stand && !this.touchMode) edgeLight(this.stand.group, true);
-      }
+      // Models may arrive late, so look again now and then.
+      if ((this.rimIn -= dt) <= 0) this.showEnemies();
     }
     this.staticScene.update(this.time, dt, this.frustum, this.camera.position.x, this.camera.position.z, this.camFwd.x, this.camFwd.z, this.camera.position.y);
     this.grenades.cullPickups(this.frustum, px, pz, Math.min(20, this.perfProfile.brazierMaxDist));
@@ -4779,6 +4840,7 @@ export class GameEngine {
     this.fires.draw(dt, this.time);
     this.effects.update(dt);
 
+    this.small?.update(this.camera.position, this.camera.fov, this.viewHeight);
     this.renderer.clear();
     this.renderer.render(this.scene, this.camera);
     const worldCalls = this.renderer.info.render.calls;
@@ -5137,25 +5199,39 @@ export class GameEngine {
     if (nextDpr !== null) {
       this.renderer.setPixelRatio(nextDpr);
     }
+    this.easeOff(dt);
     this.accumulator += dt;
     let steps = 0;
+    let fine = true;
     while (this.accumulator >= FIXED_DT && steps < MAX_STEPS) {
       this.prevPos.x = this.body.pos.x;
       this.prevPos.y = this.body.pos.y;
       this.prevPos.z = this.body.pos.z;
       this.prevEye = this.body.eye;
-      this.fixedStep(FIXED_DT);
+      if (!this.guard(this.step)) {
+        fine = false;
+        this.accumulator = 0;
+        break;
+      }
       this.accumulator -= FIXED_DT;
       steps++;
     }
     if (steps === MAX_STEPS) this.accumulator = 0;
     this.alpha = this.accumulator / FIXED_DT;
 
-    this.render(dt);
+    if (!this.guard(() => this.render(dt))) fine = false;
+    this.failed = fine ? 0 : this.failed + 1;
+    if (this.failed > 90) this.trouble('Something in the match kept failing');
+    if (this.ranFor < 10) {
+      this.ranFor += dt;
+      if (this.ranFor >= 10) matchSettled();
+    }
     this.doChores(1);
     // Once the siren is up there is no more time to lose.
     this.prepareMap(this.bomb?.phase === 'party' ? 1.2 : 4);
   };
+
+  private step = (): void => this.fixedStep(FIXED_DT);
 
   /** Build the map's later stages in spare moments, long before the bomb needs them. */
   private prepareMap(budgetMs: number): void {
@@ -5216,10 +5292,24 @@ export class GameEngine {
     report(1, 'Ready');
   }
 
+  /** Enemies get a thin ice-blue edge. On a phone, a touch of red instead. */
+  private showEnemies(): void {
+    this.rimIn = 1;
+    for (const b of this.bots.bots) {
+      const m = this.botModels.get(b.id);
+      if (!m || (this.settings.mode !== 'FFA' && b.team === 'CT')) continue;
+      if (this.touchMode) tintEnemy(m.group);
+      else edgeLight(m.group, true);
+    }
+    if (this.night && this.stand && !this.touchMode) edgeLight(this.stand.group, true);
+  }
+
   /** Shaders, textures and meshes of what is on show now. Those of everything else become chores. */
   private async prepareGraphics(clock: LoadClock, report: (share: number) => void): Promise<void> {
     const r = this.renderer;
     this.lookOut();
+    // Before the shaders are made, or every enemy's would be made twice.
+    if (ACTIVE_MAP.lastStage > 0 || this.touchMode) this.showEnemies();
     const shown: THREE.Mesh[] = [];
     const known = new Set<string>();
     const shaders: Promise<unknown>[] = [];
@@ -5232,14 +5322,18 @@ export class GameEngine {
         const mesh = o as THREE.Mesh;
         if (mesh.material) {
           if (on && scene === this.scene) shown.push(mesh);
+          // One material makes another shader for each of these.
+          const g = mesh.geometry;
+          const shape = `${(o as THREE.SkinnedMesh).isSkinnedMesh},${(o as THREE.InstancedMesh).isInstancedMesh},${!!(o as THREE.InstancedMesh).instanceColor},${mesh.receiveShadow},${Object.keys(g?.attributes ?? {}).sort().join()},${Object.entries(g?.morphAttributes ?? {}).map(([k, v]) => k + v.length).join()}`;
           for (const m of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
-            const kind = `${m.uuid},${(o as THREE.SkinnedMesh).isSkinnedMesh},${(o as THREE.InstancedMesh).isInstancedMesh}`;
+            const kind = `${m.uuid},${shape}`;
             if (known.has(kind) && !on) continue;
             const maps = Object.values(m).filter((v) => (v as THREE.Texture | null)?.isTexture && !(v as { isRenderTargetTexture?: boolean }).isRenderTargetTexture) as THREE.Texture[];
             if (on) maps.forEach((t) => textures.add(t));
             if (known.has(kind)) continue;
             known.add(kind);
-            if (on) {
+            // Soldiers stay hidden until the match runs, and then stand in the very first frame.
+            if (on || (o as THREE.SkinnedMesh).isSkinnedMesh) {
               first.push(mesh);
               continue;
             }
@@ -5333,7 +5427,7 @@ export class GameEngine {
     this.running = true;
     this.paused = true;
     this.pausedRenderDirty = true;
-    this.pausedWarmFrames = 90;
+    this.pausedWarmFrames = this.touchMode ? 4 : 90;
     this.lastTime = 0;
     this.raf = requestAnimationFrame(this.frame);
   }
@@ -5447,11 +5541,8 @@ export class GameEngine {
     const rect = this.canvas.getBoundingClientRect();
     const w = Math.max(1, Math.round(rect.width) || window.innerWidth);
     const h = Math.max(1, Math.round(rect.height) || window.innerHeight);
-    const dpr = this.drsGovernor.configure(
-      this.perfProfile,
-      window.devicePixelRatio || 1,
-      true,
-    );
+    this.viewHeight = h;
+    const dpr = this.drsGovernor.resized(this.perfProfile, window.devicePixelRatio || 1);
     this.renderer.setPixelRatio(dpr);
     this.renderer.setSize(w, h, false);
     this.camera.aspect = w / h;
@@ -5501,6 +5592,7 @@ export class GameEngine {
     this.staticScene.setProfile(this.perfProfile);
     this.grenades.setProfile(this.perfProfile);
     this.fires.setProfile(this.perfProfile);
+    if (this.small) this.small.pixels = this.perfProfile.smallest ?? 0;
 
     const akOptic = safeNext.akOptic ?? false;
     const m4Optic = safeNext.m4Optic ?? true;
@@ -5761,7 +5853,13 @@ export class GameEngine {
     t.priming = this.grenadePriming;
     t.other = this.spareGun();
     t.driving = this.driving();
-    t.reload = this.reloadTimer > 0 && this.reloadTotal > 0 ? 1 - this.reloadTimer / this.reloadTotal : 0;
+    t.gun = this.gunInHand();
+    t.reloadTime = this.reloadTotal;
+    const m = this.mansion;
+    t.inside = m?.vehicles.inside ?? false;
+    t.use = m?.prompt() ?? null;
+    t.ledge = m ? m.ledge() !== null : false;
+    t.watch = m?.stopwatch.heldByPlayer && !this.stopwatchOut ? m.stopwatch.bolts : 0;
     return t;
   }
 
@@ -5935,6 +6033,8 @@ export class GameEngine {
     this.disposed = true;
     this.running = false;
     cancelAnimationFrame(this.raf);
+    if (!this.troubled) matchSettled();
+    this.canvas.removeEventListener('webglcontextlost', this.onContextLost);
     this.clearReplay();
     this.video.clear();
     window.removeEventListener('resize', this.resize);

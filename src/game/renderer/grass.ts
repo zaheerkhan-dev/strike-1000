@@ -25,6 +25,8 @@ interface Ring {
   width: number;
 }
 
+/** For phones that struggle: enough to say that this is a lawn. */
+const LITE: Ring[] = [{ reach: 4, tufts: 5, blades: 4, segments: 1, width: 0.02 }];
 const RINGS: Record<PerfProfile['id'], Ring[]> = {
   ultra: [{ reach: 9, tufts: 30, blades: 9, segments: 3, width: 0.008 }, { reach: 30, tufts: 9, blades: 5, segments: 1, width: 0.02 }],
   high: [{ reach: 7, tufts: 22, blades: 9, segments: 2, width: 0.009 }, { reach: 18, tufts: 11, blades: 5, segments: 1, width: 0.018 }],
@@ -210,7 +212,7 @@ export interface Grass {
 export function buildGrass(profile: PerfProfile, surfaces: Surfaces, kind: (x: number, z: number) => 'lawn' | 'wild' | 'none'): Grass {
   const group = new THREE.Group();
   group.name = 'grass';
-  const rings = RINGS[profile.id];
+  const rings = profile.lite ? LITE : RINGS[profile.id];
   const masks = new Map<boolean, THREE.DataTexture>();
   const shared: Record<string, THREE.IUniform> = {
     uMask: { value: null },

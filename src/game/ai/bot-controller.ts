@@ -683,7 +683,8 @@ export class BotController {
   };
 
   setDifficulty(d: BotDifficulty): void {
-    this.params = DIFFICULTY[d];
+    // A level nobody has heard of must not stop the match.
+    this.params = DIFFICULTY[d] ?? DIFFICULTY.low;
   }
 
   reset(): void {

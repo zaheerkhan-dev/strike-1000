@@ -100,9 +100,21 @@ For every problem, write: what you did, what you saw, what you expected, and any
 - [ ] Butterflies are spread over the hedges, trellises and planters, fly about and land. None fly through walls.
 - [ ] No car starts in or against a wall, before or after the bomb. Car corners stop at walls when you drive into them at an angle.
 - [ ] A car left jammed against a wall is back at its parking place later, and you never see it jump.
-- [ ] Phone: enemies look clearly bigger than before, with a red edge and a red mark. No mark through walls or smoke.
+- [ ] Phone: enemies look clearly bigger than before, with a red tint and a red mark. No mark through walls or smoke.
 - [ ] Phone: view slows and follows near an enemy, and never moves when both thumbs are off. Try Soft, Strong and Off.
 - [ ] Phone: slow drag aims finely, a flick turns you round. View Width and Auto Fire in Touch settings work.
 - [ ] Phone: no buttons overlap on a small phone, a long phone with a notch, and a tablet. All five layouts and the editor.
-- [ ] Phone: gun card (tap = all guns, right half = swap), knife, grenades, handbrake in the car, push far up to keep running.
+- [ ] Phone: tap a gun to hold it, tap the held gun for all guns. Knife, grenades, handbrake in the car. Push up to the runner to keep running.
 - [ ] Phone: sharp picture and still smooth on a middling phone.
+
+## Phones: icon buttons, weak phones, no freezing
+
+- [ ] Every button is an icon, no words. The open, kick, get in and get out buttons all work when tapped.
+- [ ] Joystick stays put while the thumb moves, and is easy to run and stop with.
+- [ ] Car: gas and brake left, steering right, handbrake, camera and exit all work with two thumbs.
+- [ ] Death screen and the small map can be tapped.
+- [ ] A phone that never opened the game before: pick any map, the clock runs and bots move.
+- [ ] Oldest, cheapest phone you can find: both maps load, no freeze after Tap to deploy, playable for a whole match.
+- [ ] Weak phone: far guns, small items and shadows look plainer but nothing important is missing.
+- [ ] Close the browser during loading, open again: the game starts, maybe in lighter graphics. Changing Graphics resets that.
+- [ ] Computer: graphics look the same as before.

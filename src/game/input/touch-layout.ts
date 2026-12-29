@@ -7,8 +7,9 @@
  *
  * Placement rule: the HUD owns the top-left radar, the score in the top middle and
  * the kill feed top right, so no default button may sit under them. Buttons lie in
- * an arc around the right thumb, the biggest where it rests, and the weapon card
- * sits in the bottom middle, over the health bar.
+ * an arc around the right thumb, the biggest where it rests. The gun slots, the
+ * grenade and the reload run along the bottom, over the health bar. The space
+ * right of the crosshair is kept for doors, cars and crates: see `USE_SPOT`.
  *
  * No React, no three.js, no allocation in the hot path.
  */
@@ -47,7 +48,7 @@ export interface TouchStickDef {
 }
 
 export interface TouchLayout {
-  version: 2;
+  version: 3;
   /** Preset id, or `custom` once the player moves anything. */
   preset: string;
   buttons: TouchButtonDef[];
@@ -62,7 +63,7 @@ export const BASE_SIZE: Record<TouchActionId, number> = {
   zoom: 62,
   jump: 58,
   crouch: 56,
-  reload: 50,
+  reload: 48,
   lastWeapon: 54,
   grenade: 52,
   walk: 48,
@@ -75,6 +76,10 @@ export const BASE_SIZE: Record<TouchActionId, number> = {
 export const ALL_ACTIONS = Object.keys(BASE_SIZE) as TouchActionId[];
 
 export const STICK_BASE = 124;
+
+/** Where buttons for the thing in front of you appear, first and second. */
+export const USE_SPOT = [{ x: 0.625, y: 0.6 }, { x: 0.71, y: 0.6 }] as const;
+export const USE_SIZE = 58;
 
 /** Buttons are sized for a screen 800 by 390 points, and grow and shrink with it so they never touch. */
 export function screenScale(width: number, height: number): number {
@@ -94,7 +99,9 @@ export const LIMITS = {
 } as const;
 
 export const LAYOUT_KEY = 'strike1000.layout.v1';
-export const DEFAULT_PRESET = 'three-finger';
+export const DEFAULT_PRESET = 'two-finger';
+/** Goes up whenever the presets move their buttons. */
+const VERSION = 3;
 
 /* ------------------------------------------------------------- helpers */
 function mk(
@@ -164,60 +171,44 @@ function layout(
   buttons: TouchButtonDef[],
   stick: TouchStickDef,
 ): TouchLayout {
-  return { version: 2, preset, buttons, stick, snap: true };
+  return { version: VERSION, preset, buttons, stick, snap: true };
 }
 
 /* ------------------------------------------------------------- presets */
 
-/**
- * `three-finger` — the shipped default. `fireLeft` sits on the left edge under
- * the radar, so a left finger can fire while the left thumb keeps the stick
- * and the right thumb aims + fires independently.
- */
-function threeFinger(): TouchLayout {
-  return layout(
-    'three-finger',
-    [
-      mk('pause', 0.966, 0.085, 0.9),
-      mk('weaponStrip', 0.5, 0.865, 1),
-      mk('fireLeft', 0.085, 0.42, 1),
-      mk('gyroRecenter', 0.67, 0.2, 0.9),
-      mk('fire', 0.855, 0.66, 1),
-      mk('zoom', 0.95, 0.42, 1),
-      mk('jump', 0.957, 0.64, 1),
-      mk('crouch', 0.93, 0.87, 1),
-      mk('reload', 0.8, 0.89, 1),
-      mk('lastWeapon', 0.745, 0.66, 1),
-      mk('grenade', 0.77, 0.425, 1),
-      /* Analog stick tilt already walks silently, so this starts hidden. */
-      mk('walk', 0.27, 0.9, 1, 1, false),
-      mk('suppressor', 0.695, 0.88, 1),
-    ],
-    { x: 0.155, y: 0.76, size: 1 },
-  );
-}
+/** What every preset shares: the slots, the grenade and the way out along the edges. */
+const EDGE = (): TouchButtonDef[] => [
+  mk('pause', 0.966, 0.085, 0.9),
+  mk('weaponStrip', 0.5, 0.865, 1),
+  mk('grenade', 0.705, 0.87, 1),
+  mk('gyroRecenter', 0.67, 0.2, 0.9),
+  /* The slots hold the knife, and a stick tilted a little already walks. */
+  mk('lastWeapon', 0.745, 0.68, 1, 1, false),
+  mk('walk', 0.27, 0.9, 1, 1, false),
+  mk('suppressor', 0.745, 0.5, 1, 1, false),
+];
 
-/** `two-finger` — right thumb aims and fires; no left fire, cleanest HUD. */
+/** `two-finger` — the shipped default: one thumb moves, the other aims, fires and does the rest. */
 function twoFinger(): TouchLayout {
   return layout(
     'two-finger',
     [
-      mk('pause', 0.966, 0.085, 0.9),
-      mk('weaponStrip', 0.5, 0.865, 1),
+      ...EDGE(),
       mk('fireLeft', 0.085, 0.42, 1, 1, false),
-      mk('gyroRecenter', 0.67, 0.2, 0.9),
-      mk('fire', 0.85, 0.65, 1.12),
-      mk('zoom', 0.95, 0.4, 1),
-      mk('jump', 0.96, 0.63, 0.95),
+      mk('fire', 0.852, 0.64, 1.08),
+      mk('zoom', 0.952, 0.39, 1),
+      mk('jump', 0.96, 0.63, 1),
       mk('crouch', 0.935, 0.87, 1),
-      mk('reload', 0.795, 0.9, 1),
-      mk('lastWeapon', 0.735, 0.66, 1),
-      mk('grenade', 0.765, 0.41, 1),
-      mk('walk', 0.27, 0.9, 1, 1, false),
-      mk('suppressor', 0.69, 0.89, 1),
+      mk('reload', 0.79, 0.89, 1),
     ],
-    { x: 0.155, y: 0.76, size: 1.05 },
+    { x: 0.15, y: 0.73, size: 1.08 },
   );
+}
+
+/** `three-finger` — a second fire button under the radar, for the left index finger. */
+function threeFinger(): TouchLayout {
+  const src = twoFinger();
+  return layout('three-finger', src.buttons.map((b) => (b.id === 'fireLeft' ? { ...b, visible: true } : b)), src.stick);
 }
 
 /** `four-claw` — both index fingers on shoulder buttons, jump on the left thumb. */
@@ -225,50 +216,38 @@ function fourClaw(): TouchLayout {
   return layout(
     'four-claw',
     [
-      mk('pause', 0.966, 0.085, 0.85),
-      mk('weaponStrip', 0.5, 0.865, 1),
+      ...EDGE(),
       mk('fireLeft', 0.085, 0.42, 1.15),
-      mk('gyroRecenter', 0.67, 0.2, 0.9),
-      mk('fire', 0.865, 0.7, 1.05),
-      mk('zoom', 0.94, 0.4, 1.15),
-      mk('crouch', 0.96, 0.87, 1),
+      mk('fire', 0.862, 0.66, 1.05),
+      mk('zoom', 0.945, 0.39, 1.15),
+      mk('crouch', 0.95, 0.87, 1),
       mk('jump', 0.29, 0.9, 1),
-      mk('reload', 0.77, 0.89, 1),
-      mk('lastWeapon', 0.75, 0.66, 1),
-      mk('grenade', 0.79, 0.43, 1),
-      mk('walk', 0.235, 0.5, 1, 1, false),
-      mk('suppressor', 0.69, 0.88, 1),
+      mk('reload', 0.79, 0.89, 1),
     ],
-    { x: 0.155, y: 0.75, size: 1.05 },
+    { x: 0.15, y: 0.73, size: 1.08 },
   );
 }
 
-/** `sniper` — big zoom target adjacent to crouch, oversized left fire. */
+/** `sniper` — a big scope button beside a left fire. */
 function sniper(): TouchLayout {
   return layout(
     'sniper',
     [
-      mk('pause', 0.966, 0.085, 0.85),
-      mk('weaponStrip', 0.5, 0.865, 1),
+      ...EDGE(),
       mk('fireLeft', 0.085, 0.42, 1.15),
-      mk('gyroRecenter', 0.67, 0.2, 0.9),
-      mk('fire', 0.855, 0.7, 1),
-      mk('zoom', 0.9, 0.38, 1.45),
-      mk('crouch', 0.93, 0.89, 0.95),
-      mk('jump', 0.957, 0.66, 0.95),
-      mk('reload', 0.8, 0.91, 0.95),
-      mk('lastWeapon', 0.745, 0.7, 1),
-      mk('grenade', 0.765, 0.45, 1),
-      mk('walk', 0.27, 0.9, 1, 1, false),
-      mk('suppressor', 0.695, 0.9, 0.95),
+      mk('fire', 0.85, 0.68, 1),
+      mk('zoom', 0.9, 0.36, 1.45),
+      mk('crouch', 0.935, 0.88, 0.95),
+      mk('jump', 0.957, 0.65, 0.95),
+      mk('reload', 0.79, 0.9, 0.95),
     ],
-    { x: 0.155, y: 0.76, size: 1 },
+    { x: 0.15, y: 0.73, size: 1.08 },
   );
 }
 
 /** `left-handed` — mirror of the default; stick lives on the right. */
 function leftHanded(): TouchLayout {
-  const src = threeFinger();
+  const src = twoFinger();
   const buttons = src.buttons.map((b) =>
     b.id === 'pause' ? clampButton({ ...b }) : clampButton({ ...b, x: 1 - b.x }),
   );
@@ -284,12 +263,12 @@ export interface PresetEntry {
 export const PRESETS: Record<string, PresetEntry> = {
   'three-finger': {
     label: '3-FINGER',
-    note: 'Left index fire · left thumb stick · right thumb aim',
+    note: 'A second fire button for the left index finger',
     build: threeFinger,
   },
   'two-finger': {
     label: '2-FINGER',
-    note: 'Right thumb aims and fires together',
+    note: 'Left thumb moves · right thumb aims and fires',
     build: twoFinger,
   },
   'four-claw': {
@@ -310,8 +289,8 @@ export const PRESETS: Record<string, PresetEntry> = {
 };
 
 export const PRESET_ORDER = [
-  'three-finger',
   'two-finger',
+  'three-finger',
   'four-claw',
   'sniper',
   'left-handed',
@@ -352,7 +331,8 @@ export function loadLayout(): TouchLayout {
         : DEFAULT_PRESET;
     const base = applyPreset(presetId);
     // Presets saved before the layout was redone take the new places. A layout somebody made stays theirs.
-    if ((parsed.version as number) !== 2 && parsed.preset !== 'custom') return base;
+    // The old default had two fire buttons, and nearly nobody had chosen it.
+    if ((parsed.version as number) !== VERSION && parsed.preset !== 'custom') return presetId === 'three-finger' ? applyPreset(DEFAULT_PRESET) : base;
 
     const saved = Array.isArray(parsed.buttons) ? parsed.buttons : [];
     const byId = new Map<TouchActionId, TouchButtonDef>();
@@ -379,7 +359,7 @@ export function loadLayout(): TouchLayout {
       : base.stick;
 
     return {
-      version: 2,
+      version: VERSION,
       preset: typeof parsed.preset === 'string' ? parsed.preset : DEFAULT_PRESET,
       buttons,
       stick,
@@ -393,7 +373,7 @@ export function loadLayout(): TouchLayout {
 /** Deep-ish clone with a fresh button array, for editor drafts. */
 export function cloneLayout(l: TouchLayout): TouchLayout {
   return {
-    version: 2,
+    version: VERSION,
     preset: l.preset,
     buttons: l.buttons.map((b) => ({ ...b })),
     stick: { ...l.stick },

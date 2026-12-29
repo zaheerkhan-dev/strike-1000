@@ -182,9 +182,6 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
           <span className="font-heading text-[8px] font-semibold tracking-[0.12em] text-[var(--orunk-muted)]">
             {snap.place}
           </span>
-          <span className="font-heading text-[8px] font-semibold tracking-[0.12em] text-[var(--orunk-accent)]">
-            BOARD
-          </span>
         </div>
       )}
     </button>
@@ -545,7 +542,7 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
   // The closing shot is clear of everything but what the story itself has to say.
   if (snap.cinematic)
     return snap.story ? (
-      <div className="hud-layer">
+      <div className="hud-layer" data-compact={compact}>
         <div className="absolute inset-x-0 top-[14%] px-4 text-center text-[#f4f6f8] [text-shadow:0_2px_8px_rgba(0,0,0,0.8)]">
           <div className="text-3xl font-bold">{snap.story.title}</div>
           <div className="mt-1 text-base">{snap.story.detail}</div>
@@ -554,7 +551,7 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
     ) : null;
 
   return (
-    <div className="hud-layer">
+    <div className="hud-layer" data-compact={compact}>
       {/* damage vignette */}
       {(lowHp || snap.hurtFlash > 0) && snap.alive && (
         <div

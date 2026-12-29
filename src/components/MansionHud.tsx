@@ -70,8 +70,6 @@ export function MansionHud({ snap, engine, compact }: { snap: HudSnapshot; engin
   if (!m) return null;
   const use = m.prompt;
   const { car, ledge } = m;
-  const tap = (fn: () => void) => ({ onPointerDown: (e: React.PointerEvent) => { e.stopPropagation(); fn(); } });
-  const touchButton = 'pointer-events-auto min-h-[48px] rounded-[24px] border border-[rgba(255,255,255,0.5)] bg-[rgba(9,12,17,0.72)] px-5 font-heading text-[15px] font-bold text-white';
   return (
     <>
       {m.underwater && snap.alive && (
@@ -132,12 +130,8 @@ export function MansionHud({ snap, engine, compact }: { snap: HudSnapshot; engin
             </div>
           </div>
           {car.burning && <span className="text-[14px] font-bold text-[#ff8a76]">On fire. Get out!</span>}
-          {compact ? (
-            <div className="flex gap-2">
-              <button type="button" className={touchButton} {...tap(() => engine.useThing())}>Get out</button>
-              <button type="button" className={touchButton} {...tap(() => engine.toggleCarView())}>View</button>
-            </div>
-          ) : (
+          {/* On a phone these are buttons, in `TouchControls`. */}
+          {!compact && (
             <div className="flex items-center gap-4 text-[13px] font-semibold">
               <span className="flex items-center gap-1.5"><Key>E</Key>Get out</span>
               <span className="flex items-center gap-1.5"><Key>Space</Key>Handbrake</span>
@@ -148,25 +142,13 @@ export function MansionHud({ snap, engine, compact }: { snap: HudSnapshot; engin
       )}
 
       {/* what the use key does here, and the Stopwatch when it is on your belt */}
-      {snap.alive && !car && (use || ledge || (m.stopwatch && !m.stopwatch.out)) && (
-        <div className={`absolute left-1/2 flex -translate-x-1/2 items-center gap-3 whitespace-nowrap text-[13px] font-semibold text-white ${compact ? 'bottom-[27%]' : 'bottom-[118px]'}`} style={SHADOW}>
-          {compact ? (
-            <>
-              {use && <button type="button" className={touchButton} {...tap(() => engine.useThing())}>{USES[use]}</button>}
-              {use === 'door' && <button type="button" className={touchButton} {...tap(() => engine.kickOrStopwatch())}>Kick</button>}
-              {m.stopwatch && !m.stopwatch.out && m.stopwatch.bolts > 0 && use !== 'door' && (
-                <button type="button" className={touchButton} {...tap(() => engine.toggleStopwatch())}>Stopwatch {m.stopwatch.bolts}</button>
-              )}
-            </>
-          ) : (
-            <>
-              {use && <span className="flex items-center gap-1.5"><Key>E</Key>{USES[use]}</span>}
-              {ledge && !use && <span className="flex items-center gap-1.5"><Key>Space</Key>{LEDGES[ledge]}</span>}
-              {use === 'door' && <span className="flex items-center gap-1.5"><Key>F</Key>Kick in</span>}
-              {m.stopwatch && !m.stopwatch.out && m.stopwatch.bolts > 0 && use !== 'door' && (
-                <span className="flex items-center gap-1.5"><Key>F</Key>Stopwatch ({m.stopwatch.bolts})</span>
-              )}
-            </>
+      {snap.alive && !car && !compact && (use || ledge || (m.stopwatch && !m.stopwatch.out)) && (
+        <div className={`absolute left-1/2 flex -translate-x-1/2 items-center gap-3 whitespace-nowrap text-[13px] font-semibold text-white bottom-[118px]`} style={SHADOW}>
+          {use && <span className="flex items-center gap-1.5"><Key>E</Key>{USES[use]}</span>}
+          {ledge && !use && <span className="flex items-center gap-1.5"><Key>Space</Key>{LEDGES[ledge]}</span>}
+          {use === 'door' && <span className="flex items-center gap-1.5"><Key>F</Key>Kick in</span>}
+          {m.stopwatch && !m.stopwatch.out && m.stopwatch.bolts > 0 && use !== 'door' && (
+            <span className="flex items-center gap-1.5"><Key>F</Key>Stopwatch ({m.stopwatch.bolts})</span>
           )}
         </div>
       )}

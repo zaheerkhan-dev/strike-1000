@@ -354,6 +354,15 @@ input[type='range']::-moz-range-thumb {
   backdrop-filter: blur(8px);
 }
 
+.hud-layer[data-compact='true'] :is(.hud-plate, .hud-pill, .panel) {
+  backdrop-filter: none;
+  box-shadow: none;
+}
+/* Over the thumb controls, whose aiming layer would swallow every tap. */
+.hud-layer[data-compact='true'] {
+  z-index: 16;
+}
+
 .hud-pill {
   background: rgba(9, 12, 17, 0.74);
   border: 1px solid rgba(255, 255, 255, 0.08);
@@ -485,6 +494,13 @@ input[type='range']::-moz-range-thumb {
   -webkit-touch-callout: none;
 }
 
+.joystick {
+  pointer-events: none;
+  opacity: 0.8;
+}
+.joystick[data-held='true'] {
+  opacity: 1;
+}
 .joystick-base {
   position: absolute;
   inset: 0;
@@ -492,194 +508,160 @@ input[type='range']::-moz-range-thumb {
   align-items: center;
   justify-content: center;
   border-radius: 9999px;
-  background: radial-gradient(circle at 50% 50%, rgba(15, 19, 26, 0.54), rgba(7, 9, 13, 0.28));
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  box-shadow: inset 0 0 26px rgba(0, 0, 0, 0.55);
+  background: rgba(10, 13, 18, 0.34);
+  border: 1.5px solid rgba(255, 255, 255, 0.3);
 }
-
-.joystick-ring {
+.joystick-mark {
   position: absolute;
-  width: 76%;
-  height: 76%;
-  border-radius: 9999px;
-  border: 1px dashed rgba(255, 255, 255, 0.14);
+  color: rgba(255, 255, 255, 0.6);
 }
-
 .joystick-knob {
-  position: relative;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 52%;
-  height: 52%;
+  width: 40%;
+  height: 40%;
   border-radius: 9999px;
-  background: radial-gradient(circle at 38% 30%, #ffd070, #b86c08);
-  border: 1px solid rgba(255, 224, 150, 0.7);
-  box-shadow:
-    0 6px 18px -6px rgba(245, 166, 35, 0.85),
-    inset 0 1px 0 rgba(255, 255, 255, 0.36);
-  transition: transform 40ms linear;
+  background: rgba(255, 255, 255, 0.5);
+  border: 1.5px solid rgba(255, 255, 255, 0.75);
   will-change: transform;
 }
-
-.joystick-dot {
-  width: 22%;
-  height: 22%;
+/* push up to him and let go, and you keep running */
+.joystick-runner {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 50%;
+  display: flex;
+  padding: 6px;
   border-radius: 9999px;
-  background: rgba(18, 11, 2, 0.55);
+  background: rgba(10, 13, 18, 0.5);
+  color: #fff;
+  transform: translateX(-50%);
+  opacity: 0;
+  transition: opacity 90ms linear;
+}
+.joystick[data-run='near'] .joystick-runner {
+  opacity: 0.8;
+}
+.joystick[data-run='on'] .joystick-runner,
+.joystick-runner[data-on='true'] {
+  opacity: 1;
+  background: #f5a623;
+  color: #1a0f00;
 }
 
 .touch-pad {
   display: flex;
-  flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 1px;
   border-radius: 9999px;
-  border: 1.5px solid rgba(255, 255, 255, 0.42);
-  background: rgba(12, 16, 23, 0.46);
-  color: rgba(255, 255, 255, 0.96);
-  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.8);
-  box-shadow: 0 2px 10px -4px rgba(0, 0, 0, 0.7);
-  transition:
-    transform 70ms ease,
-    scale 70ms ease,
-    background 120ms ease,
-    border-color 120ms ease;
+  border: 1.5px solid rgba(255, 255, 255, 0.34);
+  background: rgba(10, 13, 18, 0.42);
+  color: rgba(255, 255, 255, 0.95);
   touch-action: none;
   -webkit-touch-callout: none;
 }
-
+.touch-pad svg {
+  filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.55));
+}
 .touch-pad[data-tone='fire'] {
-  border-color: rgba(245, 166, 35, 0.68);
-  background: rgba(196, 110, 8, 0.44);
-  color: #ffe4ad;
+  border-color: rgba(255, 255, 255, 0.6);
+  background: rgba(10, 13, 18, 0.5);
 }
-
-.touch-pad[data-tone='zoom'] {
-  border-color: rgba(120, 190, 250, 0.7);
-  color: #b9dcfa;
+/* something right here can be used */
+.touch-pad[data-tone='use'] {
+  border-color: #f5a623;
+  background: rgba(10, 13, 18, 0.66);
+  color: #ffd489;
 }
-
 .touch-pad[data-active='true'] {
-  border-color: var(--orunk-accent);
-  background: radial-gradient(circle at 50% 28%, #ffd070, #d47b06);
-  color: #120b02;
+  border-color: #f5a623;
+  color: #ffc45c;
 }
-
 .touch-pad[data-held='true'] {
   scale: 0.92;
-  background: rgba(255, 255, 255, 0.3);
+  background: rgba(255, 255, 255, 0.34);
 }
-
 .touch-pad[data-urgent='true'] {
   border-color: #ff6a52;
   background: rgba(190, 40, 24, 0.6);
 }
-
-.touch-pad:disabled {
-  opacity: 0.28;
-}
-
 .touch-pad-glyph {
   display: flex;
   align-items: center;
   justify-content: center;
-  line-height: 1;
 }
-
-.touch-pad-label {
-  font-family: var(--orunk-font-heading);
-  font-size: 10px;
-  font-weight: 700;
-  line-height: 1;
-  letter-spacing: 0.04em;
-  opacity: 0.95;
-}
-
-.touch-pad-sub {
+.touch-pad-count {
   position: absolute;
   top: -3px;
   right: -3px;
   min-width: 18px;
   padding: 3px 4px;
   border-radius: 9px;
-  background: #f5a623;
-  color: #1a0f00;
+  background: rgba(10, 13, 18, 0.9);
+  color: #fff;
   font-size: 11px;
   font-weight: 800;
   line-height: 1;
   text-align: center;
-  text-shadow: none;
 }
 
-.touch-card {
-  position: relative;
+.touch-rack {
   display: flex;
-  height: 46px;
-  overflow: hidden;
-  border-radius: 8px;
-  border: 1.5px solid rgba(255, 255, 255, 0.32);
-  background: rgba(12, 16, 23, 0.6);
-  color: #fff;
+  gap: 4px;
 }
-.touch-card button {
-  touch-action: none;
-}
-.touch-card-gun {
+.touch-slot {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 8px;
-  min-width: 126px;
-  padding: 0 12px;
+  min-width: 64px;
+  height: 46px;
+  padding: 0 8px;
+  overflow: hidden;
+  border-radius: 6px;
+  border: 1.5px solid rgba(255, 255, 255, 0.2);
+  background: rgba(10, 13, 18, 0.46);
+  color: rgba(255, 255, 255, 0.78);
+  touch-action: none;
 }
-.touch-card-name {
-  font-family: var(--orunk-font-heading);
-  font-size: 14px;
-  font-weight: 700;
-  white-space: nowrap;
+.touch-slot-small {
+  min-width: 46px;
 }
-.touch-card-ammo {
+.touch-slot[data-active='true'] {
+  border-color: rgba(255, 255, 255, 0.75);
+  background: rgba(10, 13, 18, 0.66);
+  color: #fff;
+}
+.touch-slot:disabled {
+  opacity: 0.3;
+}
+.touch-ammo {
+  min-width: 52px;
   font-family: var(--orunk-font-heading);
-  font-size: 24px;
+  font-size: 22px;
   font-weight: 800;
   line-height: 1;
+  text-align: left;
 }
-.touch-card-ammo[data-low='true'] {
+.touch-ammo[data-low='true'] {
   color: #ff6a52;
 }
-.touch-card-ammo small {
+.touch-ammo small {
   margin-left: 2px;
   font-size: 12px;
   font-weight: 600;
   opacity: 0.75;
 }
-.touch-card-swap {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 2px;
-  min-width: 58px;
-  padding: 0 8px;
-  border-left: 1px solid rgba(255, 255, 255, 0.22);
-  font-family: var(--orunk-font-heading);
-  font-size: 10px;
-  font-weight: 700;
-  white-space: nowrap;
-}
-.touch-card-reload {
+.touch-reload {
   position: absolute;
   inset: auto 0 0 0;
   height: 4px;
-  background: var(--orunk-accent);
+  background: #f5a623;
   transform-origin: left;
-  pointer-events: none;
+  animation: touchReload 1s linear forwards;
 }
-
-.joystick-knob[data-run='true'] {
-  background: radial-gradient(circle at 38% 30%, #fff, #7ee0a0);
+@keyframes touchReload {
+  from { transform: scaleX(0); }
+  to { transform: scaleX(1); }
 }
 
 /* who the crosshair is on */
@@ -729,79 +711,6 @@ input[type='range']::-moz-range-thumb {
 }
 .touch-target[data-on='true'] i {
   opacity: 1;
-}
-
-.touch-chip {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  padding: 4px 8px;
-  border-radius: 4px;
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  background: rgba(9, 12, 17, 0.72);
-  font-family: var(--orunk-font-heading);
-  font-size: 8.5px;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  color: rgba(244, 246, 248, 0.78);
-  touch-action: none;
-}
-.touch-chip[data-active='true'] {
-  border-color: var(--orunk-accent);
-  background: rgba(245, 166, 35, 0.2);
-  color: var(--orunk-accent);
-}
-
-.touch-slot {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  min-width: 58px;
-  padding: 0 6px;
-  height: 46px;
-  border-radius: 8px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  background: rgba(9, 12, 17, 0.82);
-  color: rgba(255, 255, 255, 0.95);
-  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
-  touch-action: none;
-}
-.touch-slot[data-active='true'] {
-  border-color: var(--orunk-accent);
-  background: rgba(245, 166, 35, 0.22);
-  color: var(--orunk-accent);
-}
-.touch-slot:disabled {
-  opacity: 0.26;
-}
-.touch-slot-num {
-  font-family: var(--orunk-font-mono);
-  font-size: 7px;
-  line-height: 1.1;
-  opacity: 0.7;
-}
-.touch-slot-name {
-  font-family: var(--orunk-font-heading);
-  font-size: 12px;
-  font-weight: 700;
-  line-height: 1.1;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-}
-
-.touch-hint {
-  animation: hintFade 4.2s ease forwards;
-  pointer-events: none;
-}
-@keyframes hintFade {
-  0%,
-  58% {
-    opacity: 0.9;
-  }
-  100% {
-    opacity: 0;
-  }
 }
 
 /* coarse pointers get bigger targets everywhere, not just in-game */
@@ -869,11 +778,6 @@ body {
   border: 1px dashed rgba(245, 166, 35, 0.45);
   background: rgba(9, 12, 17, 0.78);
   color: rgba(244, 246, 248, 0.85);
-}
-
-.touch-pad[data-dim='true'] {
-  opacity: 0.28 !important;
-  filter: grayscale(1);
 }
 
 .touch-slider {

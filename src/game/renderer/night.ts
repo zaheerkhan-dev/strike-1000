@@ -45,14 +45,33 @@ export function stringLights(): THREE.Group {
 }
 
 const rim = { value: 0 };
-/** Moonlight at night. On a phone by day it is the red that says enemy. */
+/** Moonlight at night. */
 const rimColor = { value: new THREE.Color(0.2, 0.34, 0.6) };
 
-/** Give every material under a soldier its edge light. Safe to call again and again. */
-export function edgeLight(root: THREE.Object3D, on: boolean, enemy = false): void {
+/**
+ * The red that says enemy on a small screen. A plain colour, because an edge light
+ * means new shaders for every outfit, and a cheap phone stands still for ten
+ * seconds and more to make those. Safe to call again and again.
+ */
+export function tintEnemy(root: THREE.Object3D): void {
+  root.traverse((o) => {
+    if (!(o as THREE.SkinnedMesh).isSkinnedMesh) return;
+    const material = (o as THREE.SkinnedMesh).material as THREE.MeshStandardMaterial | THREE.MeshStandardMaterial[];
+    for (const mat of Array.isArray(material) ? material : [material]) {
+      if (!mat.isMeshStandardMaterial || mat.userData.tint || mat.emissiveMap) continue;
+      mat.userData.tint = true;
+      mat.emissive.setRGB(0.2, 0.02, 0.01);
+      mat.emissiveIntensity = 1;
+    }
+  });
+}
+
+/**
+ * Give every material under a soldier its edge light. Safe to call again and
+ * again, but the first time makes new shaders: do it before the match is shown.
+ */
+export function edgeLight(root: THREE.Object3D, on: boolean): void {
   rim.value = on ? 1 : 0;
-  if (enemy) rimColor.value.setRGB(0.95, 0.2, 0.1);
-  else rimColor.value.setRGB(0.2, 0.34, 0.6);
   if (!on) return;
   // Only the body glows: a shared rifle would light up in friendly hands too.
   let skinned = false;

@@ -15,7 +15,8 @@ import {
   type TouchLayout,
 } from '../game/input/touch-layout';
 import { actionMeta } from '../game/input/touch-actions';
-import { GLYPHS, anchorStyle, useScreenScale } from './TouchControls';
+import { GLYPHS, Stick, anchorStyle, useScreenScale } from './TouchControls';
+import { BladeIcon, GunIcon } from './TouchIcons';
 
 type DragTarget = TouchActionId | 'stick';
 
@@ -185,7 +186,7 @@ export function TouchLayoutEditor({
             <button
               type="button"
               className="tactical-btn px-2.5 py-1 text-[10px]"
-              onClick={() => setDraft(applyPreset('three-finger'))}
+              onClick={() => setDraft(applyPreset('two-finger'))}
             >
               <RotateCcw size={11} className="inline" /> RESET
             </button>
@@ -205,12 +206,7 @@ export function TouchLayoutEditor({
           }}
           onPointerDown={(e) => beginDrag(e, 'stick', draft.stick.x, draft.stick.y)}
         >
-          <div className="joystick-base">
-            <div className="joystick-ring" />
-            <div className="joystick-knob">
-              <span className="joystick-dot" />
-            </div>
-          </div>
+          <Stick size={STICK_BASE * draft.stick.size * scale} />
           <span className="layout-tag">STICK</span>
         </div>
 
@@ -242,9 +238,8 @@ export function TouchLayoutEditor({
               onContextMenu={(e) => e.preventDefault()}
             >
               <span className="touch-pad-glyph">
-                {isStrip ? <span className="px-8 text-[10px] tracking-[0.2em]">AK-47 30/90</span> : <Glyph size={Math.max(12, Math.round(size * 0.3))} />}
+                {isStrip ? <span className="flex items-center gap-5 px-3"><GunIcon id={1} /><GunIcon id={4} /><BladeIcon size={26} /></span> : <Glyph size={Math.round(size * 0.5)} />}
               </span>
-              <span className="touch-pad-label">{meta.label}</span>
             </button>
           );
         })}

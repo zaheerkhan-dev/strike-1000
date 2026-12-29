@@ -79,6 +79,22 @@ export function setActiveMap(id: MapId): void {
   activate(getMapDef(id, 0));
 }
 
+/** The slow part of `setActiveMap`, the bot paths, a slice of `budgetMs` at a time. True once it is done. */
+export function prepareMap(id: MapId, budgetMs: number): boolean {
+  const def = getMapDef(id, 0);
+  if (def.waypoints) return true;
+  if (building?.def !== def) building = { def, steps: waypointSteps(navSolids(def), def.ctSpawns[0], def.noGo) };
+  const until = performance.now() + budgetMs;
+  do {
+    const step = building.steps.next();
+    if (!step.done) continue;
+    def.waypoints ??= step.value;
+    building = null;
+    return true;
+  } while (performance.now() < until);
+  return false;
+}
+
 /** Swap the active map's layout for another of its stages. */
 export function setMapStage(stage: number): void {
   activate(getMapDef(ACTIVE_MAP.id, Math.min(stage, ACTIVE_MAP.lastStage)));

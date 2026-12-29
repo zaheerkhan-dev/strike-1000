@@ -172,7 +172,7 @@ export function buildEstateScene(
   const key = new THREE.SpotLight();
   group.add(key, key.target);
   renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = THREE.PCFShadowMap;
+  renderer.shadowMap.type = profile.lite ? THREE.BasicShadowMap : THREE.PCFShadowMap;
   key.castShadow = true;
   key.shadow.mapSize.setScalar(profile.id === 'turbo' ? 1024 : profile.id === 'balanced' ? 2048 : 4096);
   key.shadow.autoUpdate = false;
@@ -324,6 +324,8 @@ export function buildEstateScene(
   group.add(pickups.group);
   for (const id of WEAPON_ORDER) pickups.hydrateAuthored(id);
 
+  /** The setting in force. What was built for the first one stays as it was built. */
+  let now = profile;
   let prevTime = 0;
   let planeShadowDrawn = false;
   let wind = 0.35;
@@ -392,6 +394,7 @@ export function buildEstateScene(
       const step = dt ?? Math.max(0, Math.min(0.05, time - prevTime));
       prevTime = time;
       pickups.update(step);
+      if (now.phone) pickups.lookFrom(camX ?? 0, camY ?? 0, camZ ?? 0, now.lite ? 14 : 24);
       if (shown) for (const { pane, mesh } of panes.get(shown) ?? []) mesh.visible = !isSunk(pane);
       scenery.update(camX ?? 0, camY ?? 0, camZ ?? 0, frustum);
       uniforms.uTime.value += step * flow;
@@ -401,7 +404,10 @@ export function buildEstateScene(
       burstAge += step;
       burst.intensity = burstAge < burstDur ? burstPeak * Math.pow(1 - burstAge / burstDur, 2.1) : 0;
     },
-    setProfile: () => {},
+    setProfile: (p) => {
+      now = p;
+      scenery.profile = p;
+    },
     triggerBlastLight: (x, y, z, colorHex, peak, duration, distance) => {
       if (peak < burst.intensity * 0.85) return;
       burst.color.setHex(colorHex);

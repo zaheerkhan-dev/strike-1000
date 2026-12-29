@@ -264,9 +264,19 @@ export interface TouchState {
   priming: boolean;
   /** The gun a swap brings back, if there is one. */
   other: WeaponId | null;
+  /** The gun you hold, or go back to from the knife. */
+  gun: WeaponId;
   driving: boolean;
-  /** How far a reload has come, 0..1. */
-  reload: number;
+  /** Looking out from the driver's seat. */
+  inside: boolean;
+  /** What the use button does here, if anything. */
+  use: MansionHudState['prompt'];
+  /** A jump here climbs or vaults something. */
+  ledge: boolean;
+  /** Charges in the Stopwatch, while it is on your belt. */
+  watch: number;
+  /** Seconds this reload takes from start to end. */
+  reloadTime: number;
 }
 
 export const DEFAULT_SETTINGS: MatchSettings = {

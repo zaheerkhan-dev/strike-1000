@@ -7,9 +7,12 @@ import { loadSkinnedCharacter } from '../renderer/skinned-bot';
 import { looksFor } from './early';
 import { GameEngine, type EngineOptions } from './game-engine';
 import { breathe, type Report } from './loading-steps';
+import { matchOpens, matchSettled } from './device';
+import { prepareMap } from '../map/active-map';
 
 /** Resolves to a match ready to start, or null when `stopped` says nobody is waiting any more. */
 export async function loadMatch(opts: EngineOptions, report: Report, stopped: () => boolean, built: (engine: GameEngine) => void): Promise<GameEngine | null> {
+  matchOpens();
   report(0.02, 'Opening the gates');
   const { map, botCount } = opts.settings;
   if (map === 'long-second') openKit('party').catch(() => undefined);
@@ -20,6 +23,12 @@ export async function loadMatch(opts: EngineOptions, report: Report, stopped: ()
   if (stopped()) return null;
   report(0.08, 'Building the mansion');
   await new Promise((done) => setTimeout(done, 30));
+  // In slices: a slow phone needs seconds for this, and a page that does not answer looks dead.
+  while (!prepareMap(map, 12)) {
+    await breathe();
+    if (stopped()) return null;
+  }
+  await breathe();
   if (stopped()) return null;
   const engine = new GameEngine(opts);
   built(engine);

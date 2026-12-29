@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { GameEngine } from '../game/engine/game-engine';
 import { loadEarly } from '../game/engine/early';
 import { loadMatch } from '../game/engine/loading';
@@ -23,8 +23,11 @@ import {
   type TouchLayout,
 } from '../game/input/touch-layout';
 import { Crosshair, RotateCw } from 'lucide-react';
+import { forgetTrouble, matchSettled, noteCrash } from '../game/engine/device';
 
 const STORAGE_KEY = 'strike1000.settings.v1';
+const BOT_LEVELS: MatchSettings['difficulty'][] = ['low', 'medium', 'high', 'expert'];
+const GRAPHICS: MatchSettings['graphics'][] = ['turbo', 'balanced', 'high', 'ultra'];
 
 function mobileDefaults(force = false): MatchSettings {
   if (!force && !isTouchDevice()) return DEFAULT_SETTINGS;
@@ -41,7 +44,7 @@ function mobileDefaults(force = false): MatchSettings {
     touchSens: 3,
     touchAccel: 0.6,
     touchFov: TOUCH_FOV,
-    difficulty: 'easy',
+    difficulty: 'low',
     phoneTune: PHONE_TUNE,
   };
 }
@@ -79,12 +82,16 @@ function sanitizeSettings(s: MatchSettings): MatchSettings {
   const scoreLimit = Math.max(5, Math.min(100, Math.round(Number(s.scoreLimit) || DEFAULT_SETTINGS.scoreLimit)));
   const roundLimit = Math.max(3, Math.min(30, Math.round(Number(s.roundLimit) || DEFAULT_SETTINGS.roundLimit)));
   const baseFov = Math.max(75, Math.min(105, Math.round(Number(s.baseFov) || DEFAULT_SETTINGS.baseFov)));
+  const difficulty = BOT_LEVELS.includes(s.difficulty) ? s.difficulty : 'low';
+  const graphics = GRAPHICS.includes(s.graphics) ? s.graphics : DEFAULT_SETTINGS.graphics;
   const sw = Number(s.startWeapon);
   const startWeapon = sw === 1 || sw === 2 || sw === 3 || sw === 4 || sw === 5 || sw === 6 ? sw : DEFAULT_SETTINGS.startWeapon;
   return {
     ...s,
     map,
     silly,
+    difficulty,
+    graphics,
     night: map === 'long-second' && s.night === true,
     mode,
     botCount,
@@ -162,6 +169,15 @@ export default function Home() {
   const [layout, setLayout] = useState<TouchLayout>(loadLayout);
   const [editing, setEditing] = useState(false);
   const [touchOverride] = useState(readTouchOverride);
+  /** How often this match had to start over, lighter each time. */
+  const [again, setAgain] = useState(0);
+
+  const changeSettings = useCallback((next: MatchSettings): void => {
+    setSettings((was) => {
+      if (was.graphics !== next.graphics) forgetTrouble();
+      return next;
+    });
+  }, []);
 
   const touch = touchOverride ?? settings.touchControls;
   const effective = useMemo(
@@ -204,8 +220,11 @@ export default function Home() {
       <>
         <Lobby
           settings={effective}
-          onChange={setSettings}
-          onDeploy={() => setPhase('match')}
+          onChange={changeSettings}
+          onDeploy={() => {
+            setAgain(0);
+            setPhase('match');
+          }}
           onCustomizeControls={openEditor}
           onSelectPreset={selectPreset}
           layoutPreset={layout.preset}
@@ -224,6 +243,9 @@ export default function Home() {
 
   return (
     <GameScreen
+      key={again}
+      again={again}
+      onAgain={() => setAgain((n) => n + 1)}
       settings={effective}
       layout={layout}
       editing={editing}
@@ -231,13 +253,15 @@ export default function Home() {
       onCloseEditor={() => setEditing(false)}
       onSaveLayout={saveLayoutAndClose}
       onSelectPreset={selectPreset}
-      onSettingsChange={setSettings}
+      onSettingsChange={changeSettings}
       onQuit={() => setPhase('lobby')}
     />
   );
 }
 
 function GameScreen({
+  again,
+  onAgain,
   settings,
   layout,
   editing,
@@ -248,6 +272,9 @@ function GameScreen({
   onSettingsChange,
   onQuit,
 }: {
+  again: number;
+  /** Throw this match away and start it over. */
+  onAgain: () => void;
   settings: MatchSettings;
   layout: TouchLayout;
   editing: boolean;
@@ -291,6 +318,12 @@ function GameScreen({
         onPause: () => setPaused(true),
         onMatchOver: (winner) => setResult(winner),
         onFinale: () => setFinale(true),
+        // Start over by itself, lighter. If that does not help either, say so rather than stand still.
+        onTrouble: (why) => {
+          if (left) return;
+          if (again < 2) onAgain();
+          else setError(why);
+        },
       },
       (share, what) => {
         if (!left) setLoading({ share, what });
@@ -315,12 +348,24 @@ function GameScreen({
       })
       .catch((err: unknown) => {
         if (left) return;
+        console.error('[loading]', err);
+        noteCrash();
+        if (again < 1) {
+          onAgain();
+          return;
+        }
         setLoading(null);
-        setError(err instanceof Error ? err.message : 'WebGL initialisation failed');
+        setError(err instanceof Error ? err.message : 'The match could not start');
       });
     return () => {
       left = true;
-      eng?.dispose();
+      // Leaving while it loads is no crash.
+      matchSettled();
+      try {
+        eng?.dispose();
+      } catch (err) {
+        console.warn('[dispose]', err);
+      }
       engineRef.current = null;
       setEngine(null);
     };
@@ -485,12 +530,15 @@ function GameScreen({
       {error && (
         <div className="absolute inset-0 z-40 flex items-center justify-center bg-[rgba(6,8,12,0.92)] backdrop-blur-md">
           <div className="panel max-w-md p-6 text-center">
-            <div className="hud-caption text-[#ff6b4a]">RENDERER UNAVAILABLE</div>
+            <div className="hud-caption text-[#ff6b4a]">THE MATCH STOPPED</div>
             <p className="mt-2 text-[12px] leading-relaxed text-[var(--orunk-muted)]">
-              {error}. STRIKE 1000 needs WebGL 2 — enable hardware acceleration in your browser and
-              reload.
+              {error}. Close other tabs and apps, then try again. If it still will not start, update
+              your browser: the game needs WebGL 2.
             </p>
-            <button type="button" onClick={onQuit} className="tactical-btn mt-4 w-full py-2 text-[11px]">
+            <button type="button" onClick={onAgain} className="tactical-btn mt-4 w-full py-2 text-[12px]">
+              TRY AGAIN
+            </button>
+            <button type="button" onClick={onQuit} className="tactical-btn mt-2 w-full py-2 text-[12px]">
               BACK TO LOBBY
             </button>
           </div>
@@ -517,9 +565,7 @@ function GameScreen({
             </span>
             <span className="hud-caption text-center">
               {touch
-                ? settings.gyro !== 'off'
-                  ? 'STICK MOVE · DRAG + GYRO AIM · DUAL FIRE'
-                  : 'LEFT STICK MOVE · DRAG TO AIM · FIRE BUTTON'
+                ? 'LEFT THUMB MOVES · RIGHT THUMB AIMS'
                 : 'WASD · MOUSE AIM · CTRL/C CROUCH · SHIFT WALK · LMB FIRE · RMB ADS'}
             </span>
           </button>

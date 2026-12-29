@@ -223,11 +223,13 @@ const GLSL_SURFACE = /* glsl */ `
   vec4 big = texture2D(uNoise, uv * .031 + .17);
   vec4 mid = texture2D(uNoise, uv * .13 + big.xy * .1);
   col *= .82 + big.r * .22 + mid.g * .14;
+#ifndef LITE
   // Rain and dust: walls darken towards their foot and streak from the top.
   if (a.y < .5 && layer != 12 && layer != 13 && !shiny) {
     float streak = texture2D(uNoise, vec2(uv.x * .55, uv.y * .02)).b;
     col *= 1. - .16 * smoothstep(.5, .85, streak);
   }
+#endif
   // Leaves let light through, so they are brighter than the painted sheet.
   if (layer == 15) col = mix(vec3(.1, .18, .035), col, .5) * 2.3;
   if (layer == 4) {
@@ -255,12 +257,20 @@ const GLSL_SURFACE = /* glsl */ `
     bump *= 1. - .7 * wetRing;
     if (dPool < .04 && vP.y < uWater) {
       float deep = uWater - vP.y;
+#ifdef LITE
+      float net = mid.r * .5;
+#else
       float net = caustic(vP.xz * 2.3 + vP.y * 1.7);
+#endif
       col *= mix(vec3(1.), vec3(.42, .84, .9), clamp(deep * 1.9, 0., 1.));
       col *= .8 + net * (n.y > .3 ? 2.1 : 1.1);
       sRough = .5;
     } else if (dPool < .04 && vP.y < garden) {
+#ifdef LITE
+      float net = 0.;
+#else
       float net = caustic(vec2(vP.x + vP.z, vP.y * 1.4) * 2.);
+#endif
       col *= 1. + net * .5 * (1. - uBurn);
     }
   }
@@ -305,6 +315,7 @@ const GLSL_SURFACE = /* glsl */ `
       bump *= .08;
     }
   }
+#ifndef LITE
   // Weather on paint and rubber: road dust, rain tracks, chips, rust.
   if ((layer == 12 || layer == 13) && !glowing && (!shiny || turned)) {
     float ground = vP.y > garden - .3 ? garden : garden - 2.6;
@@ -329,6 +340,7 @@ const GLSL_SURFACE = /* glsl */ `
       bump += (texture2D(uNoise, uv * .9).rg - .5) * .09;
     }
   }
+#endif
 
   diffuseColor.rgb *= col;
   if (glowing) sGlow += diffuseColor.rgb * vColor.rgb * 3.;
@@ -382,7 +394,7 @@ export function buildSurfaces(jobs: Remote<ReturnType<typeof lightJobs>>, profil
   const gone = (): boolean => disposed;
   let begun = false;
   const late = (): boolean => begun;
-  const anisotropy = Math.min(maxAnisotropy, profile.id === 'turbo' ? 2 : profile.id === 'balanced' ? 4 : 8);
+  const anisotropy = Math.min(maxAnisotropy, profile.lite ? 1 : profile.id === 'turbo' ? 2 : profile.id === 'balanced' ? 4 : 8);
   const [fineColor, fineDetail] = fineSheets(profile);
   const [color, colorIn, colorDone] = layerArray(jobs, gone, late, FIRST_SHEETS[0], fineColor, anisotropy, true, (i) => LAYERS[i][1]);
   const [detail, detailIn, detailDone] = layerArray(jobs, gone, late, FIRST_SHEETS[1], fineDetail, anisotropy, false, () => 0x8080c0);
@@ -423,7 +435,8 @@ export function buildSurfaces(jobs: Remote<ReturnType<typeof lightJobs>>, profil
       .replace('#include <emissivemap_fragment>', 'totalEmissiveRadiance += sGlow;')
       .replace('#include <lights_fragment_maps>', GLSL_LIGHT);
   };
-  material.customProgramCacheKey = () => 'estate-surfaces';
+  if (profile.lite) material.defines = { ...material.defines, LITE: '' };
+  material.customProgramCacheKey = () => (profile.lite ? 'estate-surfaces-lite' : 'estate-surfaces');
   return {
     material,
     noise,
