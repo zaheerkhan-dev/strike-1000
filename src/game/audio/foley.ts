@@ -180,6 +180,12 @@ const RECIPES = {
   mp5: gun({ len: 0.7, crack: 0.7, body: 0.65, low: 0.65, bright: 1, tail: 0.55 }),
   deagle: gun({ len: 1.2, crack: 1.1, body: 1.25, low: 1.35, bright: 0.8, tail: 1 }),
   awp: gun({ len: 2.4, crack: 1.4, body: 1.8, low: 1.9, bright: 0.95, tail: 1.6 }),
+  shotgun: () => gun({ len: 1.9, crack: 0.95, body: 2, low: 2, bright: 0.68, tail: 1.45 })().thump(0.002, 92, 30, 0.24, 0.8),
+  // The slide runs back and stops hard, then home and locks.
+  pumpBack: () => clack(clack(cut(0.26).hiss(0, 0.11, 0.2, 700, 4200, { attack: 0.02 }), 0.005, 0.3, 0.7), 0.115, 0.75, 0.55).thump(0.115, 190, 90, 0.04, 0.3),
+  pumpHome: () => clack(clack(cut(0.3).hiss(0, 0.1, 0.18, 900, 5200, { attack: 0.02 }), 0.11, 0.85, 0.75).thump(0.11, 230, 110, 0.04, 0.34), 0.145, 0.4),
+  // Plastic past the gate, a push against the spring, and the latch.
+  shellIn: () => clack(clack(cut(0.24).hiss(0, 0.07, 0.2, 500, 2600, { attack: 0.012 }), 0.012, 0.22, 0.5), 0.085, 0.5, 0.9).ring(0.09, 0.05, [[1240, 0.05, 1], [1980, 0.04, 0.6]]),
   quiet: quietGun,
   bolt: () => clack(clack(clack(cut(0.55), 0, 0.5), 0.13, 0.4, 0.7).hiss(0.02, 0.1, 0.08, 1200, 5200), 0.33, 0.65, 0.8),
   reload: () => clack(clack(clack(cut(0.85).hiss(0.05, 0.12, 0.08, 500, 3200, { attack: 0.03 }), 0, 0.34), 0.4, 0.6, 0.5).thump(0.4, 170, 90, 0.05, 0.3), 0.62, 0.42),

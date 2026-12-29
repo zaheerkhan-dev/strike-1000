@@ -12,7 +12,7 @@ import type { AABB, WeaponId } from '../types';
 import { rayAABB, type SurfaceKind } from './ballistics';
 
 /** Share of the damage left after a door, crate, car door or thin wall. */
-const THROUGH_THIN: Record<WeaponId, number> = { 1: 0.55, 2: 0.45, 3: 0.2, 4: 0.45, 5: 0.75 };
+const THROUGH_THIN: Record<WeaponId, number> = { 1: 0.55, 2: 0.45, 3: 0.2, 4: 0.45, 5: 0.75, 6: 0.25 };
 const THROUGH_LEAVES = 0.95;
 /** A round makes it through two things at most, and nothing thicker than this. */
 const MAX_PASSES = 2;

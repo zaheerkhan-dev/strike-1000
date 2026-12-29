@@ -130,6 +130,7 @@ import {
   raycastSolids,
 } from '../weapons/ballistics';
 import { newPath, powerAt, traceShot, type ShotPath } from '../weapons/shot-path';
+import { SHOTGUN, sumPellets, tracePellets, type Pellet, type PelletTarget } from '../weapons/shotgun';
 import { WEAPON_ORDER, WEAPONS, computeArmorDamage, computeSpread, patternAt } from '../weapons/weapon-specs';
 
 
@@ -202,6 +203,7 @@ const BOUND_GAME_CODES = new Set([
   'Digit6',
   'Digit7',
   'Digit8',
+  'Digit9',
   'Tab',
 ]);
 /** Ignore Chromium pointer-lock transition spikes larger than this in one event. */
@@ -711,6 +713,7 @@ export class GameEngine {
         this.damageBot(t, a, h, leg, w, name, team, id, isPlayer, fx, fz, undefined, undefined, hitX, hitZ),
       botFired: (bot, tx, ty, tz, hitWorld, nx, ny, nz) =>
         this.onBotFired(bot, tx, ty, tz, hitWorld, nx, ny, nz),
+      pelletsFired: (bot, shot, x, y, z) => this.onBotPellets(bot, shot, x, y, z),
       botStep: (bot) => this.onBotStep(bot),
       noGuns: this.silly === 'stopwatch',
     };
@@ -1112,7 +1115,7 @@ export class GameEngine {
     this.keys.add(e.code);
     if (e.repeat) return;
     if (!this.alive) {
-      if (e.code.startsWith('Digit')) this.pickNextWeapon(Number(e.code.slice(5)) as WeaponId);
+      if (e.code.startsWith('Digit')) this.pickNextWeapon((e.code === 'Digit9' ? SHOTGUN : Number(e.code.slice(5))) as WeaponId);
       else if (e.code === 'Space' || e.code === 'KeyQ') this.watchNext();
       return;
     }
@@ -1135,13 +1138,14 @@ export class GameEngine {
       else if (n === 6) this.equipGrenade('he');
       else if (n === 7) this.equipGrenade('flash');
       else if (n === 8) this.equipGrenade('smoke');
+      else if (n === 9) this.switchWeapon(SHOTGUN);
     }
   };
 
   /** Number keys while waiting to respawn: the gun to come back with. */
   pickNextWeapon(id: WeaponId): void {
     if (this.alive || !this.deathCard || this.respawnIn > RESPAWN_TIME - PICK_AFTER) return;
-    if (id >= 1 && id <= 5 && this.canUse(id)) this.nextWeapon = id;
+    if (((id >= 1 && id <= 5) || id === SHOTGUN) && this.canUse(id)) this.nextWeapon = id;
   }
 
   /** Elimination: follow the next teammate still standing. */
@@ -1377,6 +1381,7 @@ export class GameEngine {
       this.grenadeThrowT = 0;
       this.grenadeLaunched = false;
     } else {
+      this.keepShell();
       this.lastWeapon = this.weaponId;
     }
     this.weaponId = id;
@@ -1448,6 +1453,7 @@ export class GameEngine {
     if (!this.alive || this.grenadeThrowing || this.silly === 'stopwatch') return false;
     if (this.grenadeCounts[kind] <= 0) return false;
     if (this.activeGrenade === kind) return true;
+    this.keepShell();
     this.stopwatchOut = false;
     this.activeGrenade = kind;
     this.grenadePriming = false;
@@ -1831,6 +1837,10 @@ export class GameEngine {
     const spec = WEAPONS[this.weaponId];
     if (this.reloadTimer > 0) return;
     if (this.mag >= spec.mag || this.reserve <= 0) return;
+    if (spec.id === SHOTGUN) {
+      this.loadShells();
+      return;
+    }
     this.reloadTimer = spec.reloadTime;
     this.reloadTotal = spec.reloadTime;
     this.scoped = 0;
@@ -1838,6 +1848,222 @@ export class GameEngine {
     this.boltTimer = 0;
     this.viewmodel.startReload(spec.reloadTime);
     this.sound.reload();
+  }
+
+  /* ----------------------------------------------------------- shotgun */
+  /** Thumb shells into the tube one by one, as soon as the pump is still. */
+  private loadShells(): void {
+    const gun = this.viewmodel.shotgun;
+    if (gun.pumping) {
+      gun.loadNext = true;
+      return;
+    }
+    gun.load(this.mag <= 0);
+    this.scoped = 0;
+    this.pendingRescope = 0;
+    this.boltTimer = 0;
+    this.reloadTotal = this.reloadTimer = gun.left(Math.min(WEAPONS[SHOTGUN].mag - this.mag, this.reserve));
+  }
+
+  /** Letting go of a shell that is half in still pushes it home. */
+  private keepShell(): void {
+    if (this.weaponId !== SHOTGUN || !this.viewmodel.shotgun.nearlyIn || this.reserve <= 0) return;
+    this.mag++;
+    this.reserve--;
+  }
+
+  /** The trigger while the shotgun cannot fire: hurry the reload, or start one. */
+  private shotgunBusy(): boolean {
+    const gun = this.viewmodel.shotgun;
+    if (gun.loading) {
+      if (this.mag > 0 || gun.shell > 0) gun.hurry();
+      return true;
+    }
+    if (gun.pumping) return true;
+    if (this.mag > 0) return false;
+    if (this.fireCooldown <= 0) {
+      this.sound.empty();
+      this.fireCooldown = 0.22;
+      this.startReload();
+    }
+    return true;
+  }
+
+  /** The pump and the tube, one tick on. */
+  private stepShotgun(dt: number): void {
+    if (this.weaponId !== SHOTGUN || !this.alive || this.activeGrenade !== null || this.stopwatchOut) return;
+    const gun = this.viewmodel.shotgun;
+    const room = (): number => Math.min(WEAPONS[SHOTGUN].mag - this.mag, this.reserve);
+    const event = gun.step(dt, room() > 0);
+    if (event === 'back') this.sound.pump(false);
+    else if (event === 'forward') this.sound.pump(true);
+    else if (event === 'eject' && gun.spent) {
+      gun.spent = false;
+      this.ejectHull();
+    } else if (event === 'shell' && room() > 0) {
+      this.mag++;
+      this.reserve--;
+      this.sound.shellIn();
+    }
+    if (gun.loadNext && !gun.pumping) {
+      gun.loadNext = false;
+      if (room() > 0) this.loadShells();
+    }
+    this.reloadTimer = gun.loading ? gun.left(room()) : 0;
+    if (event !== 'loaded') return;
+    this.shotIndex = 0;
+    if (gun.fireNext) {
+      gun.fireNext = false;
+      this.tryFire();
+    }
+    if (this.rmbHeld && !this.touchMode) this.scoped = 1;
+  }
+
+  /** The red case, out of the right side as the pump comes back. */
+  private ejectHull(): void {
+    const { pos, eye } = this.body;
+    const cp = Math.cos(this.basePitch);
+    const sp = Math.sin(this.basePitch);
+    const s = Math.sin(this.baseYaw);
+    const c = Math.cos(this.baseYaw);
+    const out = 1.9 + Math.random() * 0.5;
+    this.effects.spawnShell(
+      pos.x - s * cp * 0.34 + c * 0.2 - s * sp * 0.12,
+      pos.y + eye + this.stepLift + sp * 0.34 - cp * 0.12,
+      pos.z - c * cp * 0.34 - s * 0.2 - c * sp * 0.12,
+      c * out + s * 0.4,
+      1.7 + Math.random() * 0.5,
+      -s * out + c * 0.4,
+      1,
+      true,
+    );
+  }
+
+  /** Eight pellets along the aim; whoever they find takes them as one blow. */
+  private fireShells(cone: number, ox: number, oy: number, oz: number, aimYaw: number, aimPitch: number): void {
+    const spec = WEAPONS[SHOTGUN];
+    const cp = Math.cos(aimPitch);
+    const sp = Math.sin(aimPitch);
+    const sy = Math.sin(aimYaw);
+    const cy = Math.cos(aimYaw);
+    const d = this.scratchDir;
+    d.x = -sy * cp;
+    d.y = sp;
+    d.z = -cy * cp;
+    if (this.touchMode && this.settings.aimAssist !== 'off') this.applyAimAssist(d, ox, oy, oz);
+
+    const targets: PelletTarget[] = [];
+    for (const b of this.bots.bots) {
+      if (!b.alive || (this.settings.mode !== 'FFA' && b.team === 'CT')) continue;
+      targets.push({ id: b.id, x: b.pos.x, y: b.pos.y, z: b.pos.z, height: b.height, yaw: b.yaw, friend: false });
+    }
+    const shot = tracePellets(ox, oy, oz, d.x, d.y, d.z, cone, SOLIDS, targets);
+    const near = shot.reduce((t, p) => Math.min(t, p.t), Infinity);
+    const fwd = Math.min(0.5, Math.max(0.05, near * 0.6));
+    const right = this.scoped > 0 ? 0 : 0.14;
+    const down = this.scoped > 0 ? 0.055 : 0.12;
+    this.landPellets(
+      shot, ox, oy, oz,
+      ox + d.x * fwd + cy * right - sy * sp * down,
+      oy + d.y * fwd - cp * down,
+      oz + d.z * fwd - sy * right - cy * sp * down,
+      PLAYER_REF,
+    );
+
+    let hit = false;
+    let head = false;
+    for (const h of sumPellets(shot, spec)) {
+      const bot = this.botById(h.target.id);
+      if (!bot) continue;
+      const p = h.pellet;
+      this.shotPath.passes = p.path.passes.slice();
+      this.damageBot(
+        bot, h.damage, h.headshot, h.leg, SHOTGUN, 'YOU', 'CT', PLAYER_REF, true, ox, oz,
+        undefined, undefined, ox + p.dx * p.t, oz + p.dz * p.t,
+      );
+      hit = true;
+      head ||= h.headshot;
+    }
+    if (hit) {
+      this.hitmarkerT = 0.22;
+      if (head) {
+        this.headshotT = 0.3;
+        this.sound.headshot();
+      } else this.sound.hit();
+    }
+
+    const [pk, yk] = patternAt(spec, this.shotIndex);
+    const hold = this.scoped > 0 ? 0.7 : 1;
+    this.recoilPitch += pk * DEG * hold;
+    this.recoilYaw += yk * DEG * hold;
+    this.shotIndex++;
+    this.lastShotAt = this.time;
+    this.viewmodel.trigger(this.scoped > 0, false);
+    this.vibrate(28);
+    this.bots.alertBots(ox, oz, this.world, 'CT', 1, this.body.pos.y);
+    this.boltTimer = spec.boltTime;
+    this.viewmodel.shotgun.fired();
+    if (this.mag <= 0 && this.reserve > 0) this.viewmodel.shotgun.loadNext = true;
+  }
+
+  /** What a shot of pellets does to everything that is not a person. Lamps and floor guns in the way stop a pellet. */
+  private landPellets(shot: readonly Pellet[], ox: number, oy: number, oz: number, mx: number, my: number, mz: number, by: number): void {
+    const spec = WEAPONS[SHOTGUN];
+    const room = this.staticScene;
+    // Eight hits at once make each kind of noise once.
+    const heard = new Set<string>();
+    const noise = (kind: string, x: number, z: number, play: (dist: number, pan: number) => void): void => {
+      if (heard.has(kind)) return;
+      heard.add(kind);
+      const at = this.spatialOf(x, z);
+      play(at.dist, at.pan);
+    };
+    shot.forEach((p, i) => {
+      const { dx, dy, dz, normal: n } = p;
+      const lamp = room.raycastBrazier(ox, oy, oz, dx, dy, dz, p.t);
+      if (lamp) p.t = lamp.t;
+      const gun = room.raycastPickup(ox, oy, oz, dx, dy, dz, p.t);
+      if (gun) p.t = gun.t;
+      if (lamp || gun) p.target = null;
+
+      this.passMarks(p.path, ox, oy, oz, dx, dy, dz, p.t);
+      this.mansion?.onShot(p.path, ox, oy, oz, dx, dy, dz, p.t, spec.damage, by);
+      const x = ox + dx * p.t;
+      const y = oy + dy * p.t;
+      const z = oz + dz * p.t;
+      if (i % 2 === 0) {
+        this.effects.spawnTracer(mx, my, mz, x, y, z, spec.tracerColor);
+        if (this.bomb) this.plays.shot({ t: this.time, ox: mx, oy: my, oz: mz, ex: x, ey: y, ez: z, color: spec.tracerColor, weapon: SHOTGUN, by });
+      }
+
+      if (gun) {
+        room.kickPickup(gun.index, dx, dy, dz, spec.damage, gun.x, gun.y, gun.z);
+        this.effects.spawnImpact(x, y, z, -dx, -dy, -dz, 'metal', 0.6);
+        noise('metal', x, z, (dist, pan) => this.sound.metalHit(dist, pan));
+      } else if (lamp) {
+        this.effects.spawnImpact(x, y, z, -dx, -dy, -dz, 'stone', 0.6);
+        if (!lamp.intact) room.kickBrazier(lamp.index, lamp.part, dx, dy, dz, spec.damage);
+        else if (room.destroyBrazier(lamp.index, dx, dy, dz)) noise('lamp', x, z, (dist, pan) => this.sound.brazierDestroy(dist, pan));
+      } else if (p.target) {
+        if (!p.target.friend) this.effects.spawnImpact(x, y, z, -dx, -dy, -dz, 'flesh', 0.6);
+      } else if (p.path.surface !== 'none') {
+        const solid = p.path.surface === 'solid' && p.path.index >= 0 ? SOLIDS[p.path.index] : null;
+        const kind = solid?.kind ?? 'stone';
+        if (solid && kind === 'stone') {
+          const wall = room.damageWall(p.path.index, x, y, z, n.x, n.y, n.z, dx, dy, dz, spec.damage, SHOTGUN);
+          const { impactX: wx, impactY: wy, impactZ: wz } = wall;
+          this.effects.spawnImpact(wx, wy, wz, n.x, n.y, n.z, wall.layer === 'brick' ? 'brick' : 'stone', 0.6);
+          if (wall.broke) noise('break', wx, wz, (dist, pan) => this.sound.stoneBreak(dist, pan));
+          else {
+            this.effects.spawnDecal(wx, wy, wz, n.x, n.y, n.z);
+            noise('chip', wx, wz, (dist, pan) => this.sound.stoneChip(dist, pan));
+          }
+        } else {
+          this.effects.spawnImpact(x, y, z, n.x, n.y, n.z, kind, 0.6);
+          this.effects.spawnDecal(x, y, z, n.x, n.y, n.z);
+        }
+      }
+    });
   }
 
   private effectiveFov(): number {
@@ -1951,6 +2177,7 @@ export class GameEngine {
   private tryFire(): void {
     if (!this.alive || this.paused || !this.combatLive || this.stopwatchOut || this.handsBusy()) return;
     const spec = WEAPONS[this.weaponId];
+    if (spec.id === SHOTGUN && this.shotgunBusy()) return;
     if (this.reloadTimer > 0 || this.boltTimer > 0 || this.fireCooldown > 0) return;
     if (this.mag <= 0) {
       this.sound.empty();
@@ -2008,6 +2235,10 @@ export class GameEngine {
       this.scoped > 0,
       isSuppressed,
     );
+    if (spec.id === SHOTGUN) {
+      this.fireShells(spread, ox, oy, oz, aimYaw, aimPitch);
+      return;
+    }
     applySpread(dx0, dy0, dz0, spread, this.scratchDir);
     /* Touch-only assist, applied after spread so it can never widen the cone. */
     if (this.touchMode && this.settings.aimAssist !== 'off') {
@@ -2742,6 +2973,24 @@ export class GameEngine {
     this.bots.alertBots(ox, oz, this.world, bot.team, 1.0, bot.pos.y);
   }
 
+  /** A bot's shotgun: all its pellets, and one bang. */
+  private onBotPellets(bot: Bot, shot: readonly Pellet[], ox: number, oy: number, oz: number): void {
+    const m = this.scratchMuzzle;
+    if (!this.botModels.get(bot.id)?.getMuzzleWorldPos(m)) {
+      m.x = ox;
+      m.y = oy - 0.12;
+      m.z = oz;
+    }
+    const { x, y, z } = m;
+    this.landPellets(shot, ox, oy, oz, x, y, z, bot.id);
+    const sp = this.spatialOf(x, z);
+    this.sound.shotAt(SHOTGUN, false, sp.dist, sp.pan);
+    this.sound.pumpAt(sp.dist, sp.pan);
+    this.spottedUntil.set(bot.id, this.time + 1.5);
+    this.mansion?.onShotHeard(bot.pos.x, bot.pos.y, bot.pos.z);
+    this.bots.alertBots(x, z, this.world, bot.team, 1.0, bot.pos.y);
+  }
+
   private onBotStep(bot: Bot): void {
     if (bot.crouch > 0.5) return; // crouched movement stays silent
     const sp = this.spatialOf(bot.pos.x, bot.pos.z);
@@ -3430,7 +3679,8 @@ export class GameEngine {
       this.pendingRescope = 0;
     }
 
-    if (this.reloadTimer > 0) {
+    this.stepShotgun(dt);
+    if (this.reloadTimer > 0 && spec.id !== SHOTGUN) {
       this.reloadTimer -= dt;
       if (this.reloadTimer <= 0) {
         const need = spec.mag - this.mag;

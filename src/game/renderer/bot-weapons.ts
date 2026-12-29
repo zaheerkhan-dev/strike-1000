@@ -10,6 +10,7 @@
  */
 import * as THREE from '../three';
 import type { WeaponId } from '../types';
+import { shotgunGeometry } from './shotgun-model';
 
 export interface BotWeaponSpec {
   geo: THREE.BufferGeometry;
@@ -269,6 +270,19 @@ function buildAWP(): BotWeaponSpec {
   };
 }
 
+function buildShotgun(): BotWeaponSpec {
+  const geo = shotgunGeometry();
+  geo.translate(0, 0.035, 0);
+  return {
+    geo,
+    grip: new THREE.Vector3(0, 0, 0),
+    support: new THREE.Vector3(-0.016, 0.06, -0.35),
+    mag: new THREE.Vector3(0, 0.05, -0.13),
+    muzzle: new THREE.Vector3(0, 0.123, -0.66),
+    restHalfWidth: 0.03,
+  };
+}
+
 const weaponCache = new Map<WeaponId, BotWeaponSpec>();
 
 export function getBotWeapon(id: WeaponId): BotWeaponSpec {
@@ -278,6 +292,7 @@ export function getBotWeapon(id: WeaponId): BotWeaponSpec {
     else if (id === 2) spec = buildM4A1();
     else if (id === 3) spec = buildMP5();
     else if (id === 4) spec = buildDeagle();
+    else if (id === 6) spec = buildShotgun();
     else spec = buildAWP();
     weaponCache.set(id, spec);
   }

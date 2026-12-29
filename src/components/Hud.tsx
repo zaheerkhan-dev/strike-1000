@@ -7,6 +7,7 @@ import { Radar } from './Radar';
 import { WEAPON_ORDER, WEAPONS } from '../game/weapons/weapon-specs';
 import { BASE_FOV, TOUCH_TAP_SLOP } from '../game/constants';
 import { MAP_META } from '../game/map/active-map';
+import { ShotgunIcon } from './ShotgunIcon';
 
 const WEAPON_KEYS = WEAPON_ORDER;
 const AWP_ZOOM_LABELS = WEAPONS[5].zoomFovs.map((fov) => `${Math.round(BASE_FOV / fov)}× ZOOM`);
@@ -343,7 +344,7 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
               )}
               {!activeGrenadeMeta && snap.boltProgress > 0 && (
                 <span className="rounded-[2px] bg-[rgba(255,208,138,0.18)] px-1 py-[1px] font-heading text-[8.5px] font-bold tracking-[0.1em] text-[#ffd08a]">
-                  BOLT
+                  {snap.weapon === 6 ? 'PUMP' : 'BOLT'}
                 </span>
               )}
             </div>
@@ -373,7 +374,7 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
                           color: eq ? 'var(--orunk-accent)' : '#cbd5e1',
                         }}
                       >
-                        {id} {WEAPONS[id].short}
+                        {WEAPONS[id].slot} {WEAPONS[id].short}
                       </span>
                     );
                   })}
@@ -474,7 +475,8 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
             {k.headshot ? (
               <Crosshair size={11} className="text-[var(--orunk-accent)]" />
             ) : (
-              <span className="rounded-[2px] bg-[rgba(255,255,255,0.08)] px-1 font-mono-t text-[8.5px] text-[rgba(244,246,248,0.72)]">
+              <span className="flex items-center gap-1 rounded-[2px] bg-[rgba(255,255,255,0.08)] px-1 font-mono-t text-[8.5px] text-[rgba(244,246,248,0.72)]">
+                {k.weapon === WEAPONS[6].short && <ShotgunIcon />}
                 {k.weapon}
               </span>
             )}

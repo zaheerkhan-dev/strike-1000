@@ -17,6 +17,10 @@ import type { ModularOperatorRig } from './character-assembler';
 import { Gait, type FootGoal } from './gait';
 import { resolveGrip, SHIELD_HANDS, type ResolvedGrip } from './hand-grips';
 import { createReloadSample, sampleReload, smoothstep } from './reload-timeline';
+import { sampleShotgun } from './shotgun-hands';
+import { PUMP_TRAVEL } from './shotgun-model';
+import { loadingAt, PUMP_WAIT, slideAt, type ShotgunPose } from '../weapons/shotgun';
+import { WEAPONS } from '../weapons/weapon-specs';
 
 /** Loops that cover ground. */
 const MOVING_LOOP = /Walk|Run|Strafe/;
@@ -73,6 +77,7 @@ const qParentInCharInv = new THREE.Quaternion();
 const qPitchDelta = new THREE.Quaternion();
 const qLocalAdd = new THREE.Quaternion();
 const mRootInv = new THREE.Matrix4();
+const mSlide = new THREE.Matrix4();
 const mWeapon = new THREE.Matrix4();
 const mWeaponInv = new THREE.Matrix4();
 const mTarget = new THREE.Matrix4();
@@ -168,6 +173,10 @@ export class OperatorAnimator {
   private support = 1;
 
   private readonly reloadMags = new Map<WeaponId, ReloadMagHandle>();
+  /** The shotgun's pump, and how it stands. */
+  private pump: THREE.Object3D | null = null;
+  private pumpT = 9;
+  private readonly shotgun: ShotgunPose = { slide: 0, raise: 0, shell: -1 };
 
   constructor(operator: ModularOperatorRig, pack: OperatorAnimationPack) {
     this.operator = operator;
@@ -226,6 +235,7 @@ export class OperatorAnimator {
    * Register a socket-mounted weapon so its `Magazine` can leave with the support hand.
    */
   registerSocketWeapon(weaponId: WeaponId, weaponClone: THREE.Object3D): void {
+    if (weaponId === 6) this.pump = weaponClone.getObjectByName('Pump') ?? null;
     const seatedMag = weaponClone.getObjectByName('Magazine') as THREE.Mesh | undefined;
     if (!seatedMag || !seatedMag.isMesh) return;
 
@@ -387,6 +397,7 @@ export class OperatorAnimator {
         }
       }
     }
+    if (p.weapon === 6) this.workPump(p, dt);
     this.prevFiring = p.firing;
     this.prevHitFlinch = p.hitFlinch;
 
@@ -466,6 +477,19 @@ export class OperatorAnimator {
     this.solveHands(p.weapon, p.reloading ? upperNormT : -1, this.support);
   }
 
+  /** The shotgun is pumped after every shot, and loaded shell by shell. */
+  private workPump(p: AnimatedPoseInput, dt: number): void {
+    const s = this.shotgun;
+    this.pumpT = p.firing > 0.55 && p.firing > this.prevFiring + 0.15 ? -PUMP_WAIT : this.pumpT + dt;
+    if (p.reloading) loadingAt(Math.min(1, p.reloadProgress), WEAPONS[6].mag, s);
+    else {
+      s.slide = slideAt(this.pumpT);
+      s.raise = 0;
+      s.shell = -1;
+    }
+    if (this.pump) this.pump.position.z = PUMP_TRAVEL * s.slide;
+  }
+
   /**
    * Put both hands on the weapon where the clip carries it. The right hand's grip also
    * defines the socket, so the weapon stays welded to the palm even at full arm stretch.
@@ -509,6 +533,9 @@ export class OperatorAnimator {
     }
     this.resetReloadMagazines();
     mTarget.multiplyMatrices(mWeapon, fore.hand);
+    if (weapon === 6 && this.shotgun.slide > 0) {
+      mTarget.multiplyMatrices(mWeapon, mSlide.makeTranslation(0, 0, PUMP_TRAVEL * this.shotgun.slide)).multiply(fore.hand);
+    }
     if (support < 0.999) {
       mTarget.decompose(vA, qA, vS);
       mClip.decompose(vB, qB, vS);
@@ -526,7 +553,9 @@ export class OperatorAnimator {
       vPouch.setFromMatrixPosition(this.hips.matrixWorld).applyMatrix4(mRootInv).add(POUCH_FROM_HIPS);
     }
     mWeaponInv.copy(mWeapon).invert();
-    sampleReload(weapon, u, fore, mag, vPouch.applyMatrix4(mWeaponInv), this.reload);
+    vPouch.applyMatrix4(mWeaponInv);
+    if (weapon === 6) sampleShotgun(this.shotgun, fore, mag, vPouch, this.reload);
+    else sampleReload(weapon, u, fore, mag, vPouch, this.reload);
     handL.solve(mTarget.multiplyMatrices(mWeapon, this.reload.hand), POLE_L, 'clamp');
     handL.poseFingers(fore.fingers, mag.fingers, this.reload.hold);
 

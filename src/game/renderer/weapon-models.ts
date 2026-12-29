@@ -16,6 +16,7 @@ import * as THREE from '../three';
 import type { SkinId, WeaponId } from '../types';
 import { VM_SCALE, WEAPON_3D_CONFIGS } from '../weapons/weapon-3d-config';
 import { getFile } from './files';
+import { disposeShotgun, shotgunForTorso, shotgunInHands, shotgunOnFloor, shotgunViewModel } from './shotgun-model';
 import { SKINS } from './skins';
 import { addWeaponDetails } from './weapon-detail-geo';
 
@@ -56,7 +57,8 @@ interface WeaponAssetDef {
   suppressor?: SuppressorSpec;
 }
 
-const WEAPON_REGISTRY: Record<WeaponId, WeaponAssetDef> = {
+/** Guns with a model file. The shotgun has none: it is built in `shotgun-model.ts`. */
+const WEAPON_REGISTRY: Readonly<Record<number, WeaponAssetDef>> = {
   1: {
     id: 1,
     lod0GlbUrl: '/models/weapons/ak47-lod0.glb',
@@ -146,6 +148,8 @@ export interface WeaponViewModelRig {
   magazine: THREE.Object3D | null;
   magazineRestPos: THREE.Vector3;
   magazineRestRot: THREE.Euler;
+  /** Slides back along +Z, on the gun that has one. */
+  pump?: THREE.Object3D;
   optic: THREE.Object3D | null;
   opticReticle: THREE.Sprite | null;
   suppressor: THREE.Group | null;
@@ -762,6 +766,7 @@ function buildHollowOpticGeo(
  * pistol grip) times `VM_SCALE`; the same socket fit places the weapon in a bot's hands.
  */
 export async function loadWeaponViewModel(id: WeaponId): Promise<WeaponViewModelRig> {
+  if (id === 6) return shotgunViewModel();
   const def = WEAPON_REGISTRY[id];
   const fit = WEAPON_3D_CONFIGS[id].socketFit;
 
@@ -928,6 +933,7 @@ export function loadWeaponWorldLod(
   id: WeaponId,
   targetBounds: THREE.Box3,
 ): Promise<THREE.Group | null> {
+  if (id === 6) return Promise.resolve(shotgunForTorso());
   let p = worldLodCache.get(id);
   if (!p) {
     p = (async () => {
@@ -991,6 +997,7 @@ export function loadWeaponWorldLod(
  * and optic visibility toggles.
  */
 export function loadWeaponSocketLod(id: WeaponId): Promise<THREE.Group | null> {
+  if (id === 6) return Promise.resolve(shotgunInHands());
   let p = socketLodCache.get(id);
   if (!p) {
     const gen = weaponAssetGen;
@@ -1073,6 +1080,7 @@ export function setWeaponWorldOptic(id: WeaponId, visible: boolean): void {
 export async function loadWeaponPickupGeometry(
   id: WeaponId,
 ): Promise<{ geometry: THREE.BufferGeometry; material: THREE.MeshStandardMaterial } | null> {
+  if (id === 6) return shotgunOnFloor();
   const def = WEAPON_REGISTRY[id];
   try {
     const [parts, res] = await Promise.all([getParsedLod2(id), getSharedResources(id)]);
@@ -1181,6 +1189,7 @@ export function setWeaponAnisotropy(cap: number): void {
 
 /** Release all cached weapon geometries, textures, and materials on engine teardown. */
 export function disposeAllWeaponAssets(): void {
+  disposeShotgun();
   weaponAssetGen++;
   resourceCache.forEach((p) => {
     void p

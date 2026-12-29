@@ -7,7 +7,7 @@ import { Foley, type Play, type Sound } from './foley';
 import { EngineVoice, type EngineState } from './engine-voice';
 import { Music, TUNE, type MusicState } from './music';
 
-const GUNS: Record<number, [Sound, number]> = { 1: ['ak', 0.78], 2: ['m4', 0.7], 3: ['mp5', 0.55], 4: ['deagle', 0.8], 5: ['awp', 0.98] };
+const GUNS: Record<number, [Sound, number]> = { 1: ['ak', 0.78], 2: ['m4', 0.7], 3: ['mp5', 0.55], 4: ['deagle', 0.8], 5: ['awp', 0.98], 6: ['shotgun', 0.96] };
 
 export class SoundEngine {
   private music: Music | null = null;
@@ -263,6 +263,21 @@ export class SoundEngine {
 
   bolt(): void {
     this.play('bolt', 0.4);
+  }
+
+  /** The shotgun's pump, on its way back or home again. */
+  pump(home: boolean): void {
+    this.play(home ? 'pumpHome' : 'pumpBack', 0.46);
+  }
+
+  /** Somebody else working theirs, right after the shot. */
+  pumpAt(dist: number, pan: number): void {
+    this.from('pumpBack', 0.4, dist, pan, 6, 26, { delay: 0.22 });
+    this.from('pumpHome', 0.4, dist, pan, 6, 26, { delay: 0.42 });
+  }
+
+  shellIn(): void {
+    this.play('shellIn', 0.42);
   }
 
   reload(): void {

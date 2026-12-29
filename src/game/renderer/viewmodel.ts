@@ -27,6 +27,7 @@ import { BodyActs } from './body-acts';
 import { FirstPersonArmsRig } from './fp-arms';
 import { FirstPersonLeg } from './fp-leg';
 import { ViewModelRecoilSolver } from './viewmodel-recoil';
+import { ShotgunAction } from '../weapons/shotgun';
 
 interface Build {
   readonly rig: WeaponViewModelRig;
@@ -94,6 +95,8 @@ export class ViewModel {
   private crouchBlend = 0;
   private fireRecentT = 0;
   private readonly recoil = new ViewModelRecoilSolver();
+  /** The shotgun's pump and tube. The engine drives it, this shows it. */
+  readonly shotgun = new ShotgunAction();
   private reloadT = 0;
   private reloadDur = 0;
   private drawT = 1;
@@ -513,6 +516,11 @@ export class ViewModel {
       const s = 0.72 + Math.random() * 0.44;
       this.flash.scale.set(s, s, s);
     }
+    // Eight pellets leave behind a ball of fire.
+    if (this.weaponId === 6) {
+      this.flash.scale.multiplyScalar(1.55);
+      this.flashLife += 0.02;
+    }
     this.flashFresh = true;
     this.flash.visible = true;
   }
@@ -533,6 +541,7 @@ export class ViewModel {
 
   cancelReload(): void {
     this.reloadT = 0;
+    this.shotgun.reset();
     this.resetActiveMagazine();
   }
 
@@ -596,7 +605,8 @@ export class ViewModel {
     let reloadRoll = 0;
     let seatKickY = 0;
     let activeReloadP = 0;
-    const isReloading = this.reloadT > 0;
+    const pump = this.weaponId === 6 ? this.shotgun : null;
+    const isReloading = this.reloadT > 0 || (pump !== null && pump.raise > 0);
 
     if (this.reloadT > 0) {
       this.reloadT += dt;
@@ -622,8 +632,17 @@ export class ViewModel {
       }
     }
 
+    if (pump) {
+      // Rolled over so the port faces you, with a nudge for every shell and every pump.
+      const nudge = Math.sin(smoothstep(0.55, 0.85, pump.shell) * Math.PI) * pump.raise;
+      reloadX = -0.05 * pump.raise;
+      reloadDrop = -0.012 * pump.raise - nudge * 0.007;
+      reloadPitch = 0.2 * pump.raise + nudge * 0.03 + pump.slide * 0.055;
+      reloadRoll = -0.78 * pump.raise - pump.slide * 0.07;
+    }
+
     /* ADS blend & narrowed sight FOV */
-    const wantAds = s.scoped && spec.id !== 5 && this.reloadT === 0 && this.drawT > 0.75;
+    const wantAds = s.scoped && spec.id !== 5 && this.reloadT === 0 && !(pump && pump.raise > 0) && this.drawT > 0.75;
     this.adsBlend += ((wantAds ? 1 : 0) - this.adsBlend) * (1 - Math.exp(-16 * dt));
     const adsTransDamp = 1 - 0.9 * this.adsBlend;
     const adsRotDamp = 1 - 0.78 * this.adsBlend;
@@ -729,7 +748,8 @@ export class ViewModel {
     if (this.fpArms) {
       this.fpArms.root.visible = b.group.visible;
       this.vmRest.set(b.base.x + adsX + stow * 0.08, b.base.y + adsY - stow * 0.5, b.base.z + adsZ);
-      this.fpArms.applyWeaponPose(rig, this.vmRest, isReloading && activeReloadP < 1 ? activeReloadP : -1, dt);
+      const reloadU = pump ? (pump.raise > 0 ? 0 : -1) : isReloading && activeReloadP < 1 ? activeReloadP : -1;
+      this.fpArms.applyWeaponPose(rig, this.vmRest, reloadU, dt, pump);
     }
 
     /* Muzzle flash follows rotated & recoiling barrel tip */

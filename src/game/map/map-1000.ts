@@ -315,13 +315,14 @@ const M4: WeaponSlot = { weapon: 2, label: 'M4A1' };
 const MP5: WeaponSlot = { weapon: 3, label: 'MP5' };
 const DEAGLE: WeaponSlot = { weapon: 4, label: 'DEAGLE' };
 const AWP: WeaponSlot = { weapon: 5, label: 'AWP' };
+const SHOTGUN: WeaponSlot = { weapon: 6, label: 'SHOTGUN' };
 
 /* Each cross-pass wing is an armoury nook: 2 rows × 3 weapons, 0.9 m off the
  * walls, 5.9 m from the nearest spawn slot. All four wings are identical. */
 const RACK_X = [11.4, 12.55, 13.7];
 const RACK_ROWS: { z: number; slots: WeaponSlot[] }[] = [
   { z: -11.8, slots: [AK, M4, AK] },
-  { z: -10.8, slots: [MP5, MP5, M4] },
+  { z: -10.8, slots: [MP5, SHOTGUN, M4] },
 ];
 
 const ARMORY_NE: WeaponPickupDef[] = [];

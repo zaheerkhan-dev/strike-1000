@@ -17,7 +17,7 @@ import {
 } from '../../game/renderer/weapon-models';
 
 /** On-stage length: sidearms and SMGs stay visibly smaller than rifles. */
-const STAGE_LENGTH: Readonly<Record<WeaponId, number>> = { 1: 0.8, 2: 0.8, 3: 0.66, 4: 0.46, 5: 0.92 };
+const STAGE_LENGTH: Readonly<Record<WeaponId, number>> = { 1: 0.8, 2: 0.8, 3: 0.66, 4: 0.46, 5: 0.92, 6: 0.86 };
 
 export function WeaponStage3D({
   weaponId,

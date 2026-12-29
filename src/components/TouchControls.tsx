@@ -206,7 +206,7 @@ function WeaponStrip({
             }}
             onContextMenu={(e) => e.preventDefault()}
           >
-            <span className="touch-slot-num">{id}</span>
+            <span className="touch-slot-num">{WEAPONS[id].slot}</span>
             <span className="touch-slot-name">{WEAPONS[id].short}</span>
           </button>
         );

@@ -91,6 +91,10 @@ const AWP: Pair[] = [
   [4.5, 0.4], [4.5, -0.4], [4.5, 0.4], [4.5, -0.4], [4.5, 0.4],
 ];
 
+const SHOTGUN: Pair[] = [
+  [3.1, 0.0], [3.3, 0.35], [3.4, -0.4], [3.5, 0.45], [3.5, -0.45], [3.6, 0.5], [3.6, -0.5],
+];
+
 const flat = (p: Pair[]): Float32Array => {
   const a = new Float32Array(p.length * 2);
   p.forEach((v, i) => {
@@ -257,9 +261,44 @@ export const WEAPONS: Record<WeaponId, WeaponSpec> = {
     impactForce: 3.95,
     impactLift: 0.36,
   },
+  6: {
+    ...base,
+    id: 6,
+    name: 'Pump Shotgun',
+    short: 'SHOTGUN',
+    // 6, 7 and 8 are the grenades.
+    slot: 9,
+    auto: false,
+    mag: 7,
+    reserve: 28,
+    rpm: 72,
+    interval: 0.82,
+    // Of one pellet out of eight: see `shotgun.ts`.
+    damage: 20,
+    headMult: 1.8,
+    armorPen: 0.75,
+    maxSpeed: 5.3,
+    baseSpread: 0.07,
+    moveSpread: 0.012,
+    airSpread: 0.02,
+    burstSpread: 0,
+    crouchBonus: 0.006,
+    scopeSpreadMult: 0.9,
+    zoomFovs: [64],
+    rangeModifier: 0.62,
+    // An empty tube, shell by shell.
+    reloadTime: 4.77,
+    recoil: flat(SHOTGUN),
+    recoilRecovery: 6,
+    boltTime: 0.59,
+    drawTime: 0.6,
+    tracerColor: 0xffc070,
+    impactForce: 3.2,
+    impactLift: 0.3,
+  },
 };
 
-export const WEAPON_ORDER: WeaponId[] = [1, 2, 3, 4, 5];
+export const WEAPON_ORDER: WeaponId[] = [1, 2, 3, 4, 5, 6];
 
 export function patternAt(spec: WeaponSpec, shotIndex: number): [number, number] {
   const n = spec.recoil.length / 2;

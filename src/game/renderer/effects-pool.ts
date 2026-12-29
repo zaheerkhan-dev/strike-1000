@@ -31,6 +31,8 @@ interface Spark {
 }
 
 interface Shell {
+  /** 1 = rifle brass; a shotgun's hull is bigger. */
+  size: number;
   x: number;
   y: number;
   z: number;
@@ -58,7 +60,10 @@ const scratchMatrix = new THREE.Matrix4();
 const scratchEuler = new THREE.Euler();
 const scratchQuat = new THREE.Quaternion();
 const scratchPos = new THREE.Vector3();
-const UNIT_SCALE = new THREE.Vector3(1, 1, 1);
+const scratchSize = new THREE.Vector3();
+/** Multiplies the brass of the casing material. */
+const BRASS = new THREE.Color(1, 1, 1);
+const RED_HULL = new THREE.Color(0.95, 0.14, 0.7);
 
 export class EffectsPool {
   readonly group = new THREE.Group();
@@ -180,6 +185,7 @@ export class EffectsPool {
     this.shellMesh.frustumCulled = false;
     for (let i = 0; i < MAX_SHELLS; i++) {
       this.shells.push({
+        size: 1,
         x: 0, y: -999, z: 0,
         vx: 0, vy: 0, vz: 0,
         ax: 0, ay: 0, az: 0,
@@ -190,6 +196,7 @@ export class EffectsPool {
       this.shellMesh.setMatrixAt(i, zero);
     }
     this.shellMesh.instanceMatrix.needsUpdate = true;
+    for (let i = 0; i < MAX_SHELLS; i++) this.shellMesh.setColorAt(i, BRASS);
     this.shellMesh.visible = false;
     this.group.add(this.shellMesh);
   }
@@ -238,10 +245,14 @@ export class EffectsPool {
     vy: number,
     vz: number,
     power: number,
+    hull = false,
   ): void {
     const i = this.shellCursor;
     this.shellCursor = (this.shellCursor + 1) % MAX_SHELLS;
     const s = this.shells[i];
+    s.size = hull ? 1.25 : 1;
+    this.shellMesh.setColorAt(i, hull ? RED_HULL : BRASS);
+    if (this.shellMesh.instanceColor) this.shellMesh.instanceColor.needsUpdate = true;
     s.x = x;
     s.y = y;
     s.z = z;
@@ -480,7 +491,7 @@ export class EffectsPool {
           scratchEuler.set(s.rx, s.ry, s.rz);
           scratchQuat.setFromEuler(scratchEuler);
           scratchPos.set(s.x, s.y, s.z);
-          scratchMatrix.compose(scratchPos, scratchQuat, UNIT_SCALE);
+          scratchMatrix.compose(scratchPos, scratchQuat, scratchSize.setScalar(s.size));
         }
         this.shellMesh.setMatrixAt(i, scratchMatrix);
         shellDirty = true;
