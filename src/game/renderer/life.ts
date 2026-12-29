@@ -41,7 +41,6 @@ function scatter(seed: number): () => number {
 interface Ball { mesh: THREE.Mesh; x: number; z: number; vx: number; vz: number }
 /** A bottle or a lump of rubble that moves when somebody walks into it. */
 interface Loose { mesh: THREE.Mesh; home: THREE.Vector3; turn: THREE.Euler; v: THREE.Vector3; t: number }
-interface Fog { mesh: THREE.Mesh; c: CanvasRenderingContext2D; tex: THREE.CanvasTexture; axis: 'x' | 'z'; at: number; lo: number; hi: number }
 
 /** Where the billiard balls may roll. */
 const TABLE = { x0: 8.75, x1: 10.45, z0: -17.35, z1: -16.25, y: UP + 0.94 };
@@ -68,7 +67,6 @@ export class Life {
   readonly flock: Flock;
   private butterflies: { g: THREE.Group; wings: THREE.Mesh[]; x: number; y: number; z: number; p: number }[] = [];
   private steam: { s: THREE.Sprite; x: number; y: number; z: number; p: number; rise: number }[] = [];
-  private fogs: Fog[] = [];
   private cards: THREE.Mesh[] = [];
   private cardCount = -1;
   private drip: THREE.Mesh | null = null;
@@ -344,7 +342,7 @@ export class Life {
     const p = this.party;
     const leaf = new THREE.MeshStandardMaterial({ color: 0x3f8a3a, roughness: 0.8, side: THREE.DoubleSide });
     for (const s of [-1, 1]) {
-      // Ferns in pots along the glass.
+      // Ferns in pots by the side doors.
       for (const [x, z] of [[14.9, -12.1], [14.9, -8.6], [13.4, -12.1]]) {
         this.rod(p, 0.13, 0.26, s * x, 0.13, z, std(0xb0603a, 0.9), 0.18);
         for (let i = 0; i < 11; i++) {
@@ -367,41 +365,12 @@ export class Life {
         p.add(g);
         this.butterflies.push({ g, wings, x: s * 14.2, y: LIFT + 1.2 + (i % 3) * 0.3, z: -10.3 + ((i % 2) - 0.5) * 1.4, p: i * 1.7 + s });
       }
-      // Fogged glass, to shoot patterns into.
-      this.fog('x', s * 15.2, -12.4, -11.05);
-      this.fog('x', s * 15.2, -8.95, -8.15);
     }
     // A watering can that will not stop dripping.
     this.rod(p, 0.13, 0.26, 13.6, 1.05, -8.5, this.green);
     this.box(p, 0.04, 0.04, 0.3, 13.6, 1.12, -8.74, this.green).rotation.x = -0.35;
     this.table(13.6, -8.5, 0, 0.36, 0.36, 0.9);
     this.drip = this.mesh(p, new THREE.SphereGeometry(0.014, 8, 6), std(0xbfe6f2, 0.05), 13.6, 1.1, -8.92);
-  }
-
-  private fog(axis: 'x' | 'z', at: number, lo: number, hi: number): void {
-    const canvas = document.createElement('canvas');
-    canvas.width = 256;
-    canvas.height = 320;
-    const c = canvas.getContext('2d')!;
-    const tex = new THREE.CanvasTexture(canvas);
-    const mesh = new THREE.Mesh(
-      new THREE.PlaneGeometry(hi - lo, 1.7),
-      new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, side: THREE.DoubleSide, color: 0xdfe8ea }),
-    );
-    mesh.position.set(axis === 'x' ? at : (lo + hi) / 2, LIFT + 1.35, axis === 'x' ? (lo + hi) / 2 : at);
-    if (axis === 'x') mesh.rotation.y = Math.PI / 2;
-    this.party.add(mesh);
-    const f = { mesh, c, tex, axis, at, lo, hi };
-    this.fogs.push(f);
-    this.mist(f);
-  }
-
-  private mist(f: Fog): void {
-    f.c.globalCompositeOperation = 'source-over';
-    f.c.clearRect(0, 0, 256, 320);
-    f.c.fillStyle = 'rgba(255,255,255,0.55)';
-    f.c.fillRect(0, 0, 256, 320);
-    f.tex.needsUpdate = true;
   }
 
   /** Family portraits, the owner the same age in every one; and a helmet that watches. */
@@ -548,9 +517,6 @@ export class Life {
     hung(shard, glass, 1500, -4.8, 4.8, 3.4, 8, -15, -6.2);
     // The mirrored wall of the ballroom.
     hung(shard.clone().scale(3, 3, 3), glass, 70, 5.6, 11.5, 0.9, 3.1, -20.5, -13.8, 0.8);
-    // Only frames and a cloud of splinters where the garden rooms were.
-    hung(shard, glass, 130, -15.4, -13, 0.4, 3, -12.6, -8);
-    hung(shard, glass, 130, 13, 15.4, 0.4, 3, -12.6, -8);
     // The dinner: plates and peas.
     hung(new THREE.CylinderGeometry(0.13, 0.1, 0.018, 16), this.white, 34, -12.4, -9, 1, 2.6, -13.2, -10.8, 0.3);
     hung(new THREE.SphereGeometry(0.018, 6, 5), std(0x58a832, 0.5), 160, -12.2, -9.4, 0.9, 2.4, -12.8, -11.2);
@@ -858,21 +824,6 @@ export class Life {
       const s = h.near(b.x, b.z);
       h.sound.clack(s.dist, s.pan);
     }
-    for (const f of this.fogs) {
-      const d = f.axis === 'x' ? dx : dz;
-      const t = (f.at - (f.axis === 'x' ? ox : oz)) / (d || 1e-9);
-      if (t < 0 || t > end + 0.4) continue;
-      const along = f.axis === 'x' ? oz + dz * t : ox + dx * t;
-      const y = oy + dy * t - LIFT;
-      if (along < f.lo || along > f.hi || y < 0.5 || y > 2.2) continue;
-      const u = f.axis === 'x' ? (f.hi - along) / (f.hi - f.lo) : (along - f.lo) / (f.hi - f.lo);
-      f.c.globalCompositeOperation = 'destination-out';
-      f.c.beginPath();
-      f.c.arc(u * 256, ((2.2 - y) / 1.7) * 320, 20, 0, 7);
-      f.c.fillStyle = '#000';
-      f.c.fill();
-      f.tex.needsUpdate = true;
-    }
     return bird;
   }
 
@@ -959,7 +910,6 @@ export class Life {
   reset(): void {
     this.standUp(this.bottles);
     this.standUp(this.rubble);
-    for (const f of this.fogs) this.mist(f);
     this.flock.reset();
     this.cardCount = -1;
     this.echoAt = 0;

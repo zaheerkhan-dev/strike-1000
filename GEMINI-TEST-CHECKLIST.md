@@ -21,7 +21,7 @@ For every problem, write: what you did, what you saw, what you expected, and any
 - [ ] Dining room: name cards show real player names, bitten cake, wobbling jelly.
 - [ ] Kitchen: smoking pan, fridge drawings, running tap.
 - [ ] Library: ladder, chess board, globe spins when shot.
-- [ ] Side glass rooms: ferns, butterflies, dripping can, fogged glass you can shoot holes into.
+- [ ] Side doors: ferns, butterflies, dripping can. No glass sheets in front of them.
 - [ ] Upstairs: four portraits, one helmet that turns to you, steaming tea, billiard balls that roll, curtains.
 - [ ] Roof: pigeons fly off when someone gets close (bots come to look), deckchairs.
 - [ ] Nothing floats, sinks into a floor or sticks through a wall.

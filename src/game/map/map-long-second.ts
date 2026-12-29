@@ -351,13 +351,7 @@ function mansionBoxes(stage: Stage): Box[] {
     }
     add([-5.25, 5.25, -15.2, -6.3], 10.4, 10.5, 'glass', 'dome');
 
-    /* glass garden rooms over the side doors, and the hidden room */
-    o.push(...both([
-      ...wall('x', -15.4, -12.6, -8, 0, 2.8, [[-11, -9, 'o']], 'glass', 0.15),
-      ...wall('z', -12.6, -15.4, -13, 0, 2.8, [], 'glass', 0.15),
-      ...wall('z', -8.15, -15.4, -13, 0, 2.8, [], 'glass', 0.15),
-      B(-15.4, -13, -12.6, -8, 2.8, 2.9, 'glass', 'lodge roof'),
-    ]));
+    /* the hidden room */
     o.push(...wall('x', 10, -21.5, -19.2, 0, 3.3, [], 'plaster', 0.3));
     o.push(...wall('z', -19.5, 10.3, 12.5, 0, 3.3, [[10.8, 12, 'd']], 'plaster', 0.3));
   } else {
@@ -470,10 +464,9 @@ const AFTER_BOMB = {
   smoke: [0, -18.6, 0] as const,
 };
 
-/** The house, its balcony, garden rooms and cellar: nobody in here survives the bomb. */
+/** The house, its balcony and cellar: nobody in here survives the bomb. */
 const HOUSE: Region[] = [
   { minX: -13.3, maxX: 13.3, minY: 1.4, maxY: 40, minZ: -22.3, maxZ: -4 },
-  { minX: -15.4, maxX: 15.4, minY: 1.4, maxY: 6, minZ: -12.6, maxZ: -8 },
   { minX: -7.3, maxX: 7.3, minY: UP + LIFT - 1.2, maxY: 40, minZ: -4.1, maxZ: -0.4 },
   { minX: -11, maxX: 11, minY: -1, maxY: 1.4, minZ: -17.2, maxZ: -4.5 },
 ];
