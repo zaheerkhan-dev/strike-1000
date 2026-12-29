@@ -333,6 +333,18 @@ export function SettingsPanel({
               ]}
             />
           </SettingRow>
+          {!settings.touchControls && (
+            <SettingRow label="Full Screen" hint="Stops Ctrl+W and other browser shortcuts from closing the game">
+              <Segmented<'on' | 'off'>
+                value={(settings.fullScreen ?? true) ? 'on' : 'off'}
+                onChange={(v) => set('fullScreen', v === 'on')}
+                options={[
+                  { label: 'ON', value: 'on' },
+                  { label: 'OFF', value: 'off' },
+                ]}
+              />
+            </SettingRow>
+          )}
           <SettingRow label="Calm HUD" hint="Hides dares and event messages">
             <Segmented<'on' | 'off'>
               value={settings.calmHud ? 'on' : 'off'}

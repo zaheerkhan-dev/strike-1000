@@ -200,6 +200,8 @@ export interface MatchSettings {
   reducedFx: boolean;
   /** Hides dares and event messages. The story and danger warnings stay. */
   calmHud: boolean;
+  /** Play in full screen on a computer. Only there can the game keep Ctrl+W to itself. */
+  fullScreen: boolean;
   /** On-screen thumb controls — auto-enabled on coarse-pointer devices. */
   touchControls: boolean;
 
@@ -305,6 +307,7 @@ export const DEFAULT_SETTINGS: MatchSettings = {
   akOptic: false,
   reducedFx: false,
   calmHud: false,
+  fullScreen: true,
   touchControls: false,
   gyro: 'off',
   gyroSens: 1.0,

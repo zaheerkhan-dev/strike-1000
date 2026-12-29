@@ -129,3 +129,9 @@ For every problem, write: what you did, what you saw, what you expected, and any
 - [ ] Soldiers from close to far: no jump when they turn simpler. Through the scope they are detailed.
 - [ ] Trees, palms and cars far off: nothing blinks or vanishes.
 - [ ] `npm run perf` and `npm run perf -- balanced` say ok everywhere.
+
+## Browser shortcuts while crouching
+
+- [ ] Chrome or Edge on a computer: the match goes full screen. Hold Ctrl and press W, T, N, R and the numbers: you stay in the game.
+- [ ] Esc opens the menu, and holding Esc leaves full screen. Resume goes back to full screen. Alt+Tab still works.
+- [ ] Settings, Full Screen off, or Firefox: Ctrl+W asks before leaving a running match.

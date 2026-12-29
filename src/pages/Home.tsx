@@ -15,6 +15,7 @@ import { TouchControls } from '../components/TouchControls';
 import { TouchLayoutEditor } from '../components/TouchLayoutEditor';
 import { isPortrait, isTouchDevice, requestImmersive } from '../game/input/touch-input';
 import { gyro } from '../game/input/gyro';
+import { askBeforeLeaving, takeKeys } from '../game/input/own-keys';
 import {
   LAYOUT_KEY,
   PRESETS,
@@ -426,6 +427,10 @@ function GameScreen({
     };
   }, []);
 
+  const ownKeys = (): void => {
+    if (!settings.touchControls && (settings.fullScreen ?? true)) takeKeys();
+  };
+
   const engage = (): void => {
     const eng = engineRef.current;
     if (!eng) return;
@@ -434,15 +439,20 @@ function GameScreen({
     if (settings.gyro !== 'off') void gyro.requestPermission();
     if (settings.touchControls && rootRef.current) requestImmersive(rootRef.current);
     eng.resume();
+    ownKeys();
     setEngaged(true);
     setPaused(false);
   };
+
+  const playing = engaged && !paused && !result && !settings.touchControls;
+  useEffect(() => (playing ? askBeforeLeaving() : undefined), [playing]);
 
   const resume = (): void => {
     const eng = engineRef.current;
     if (!eng) return;
     gyro.recenter();
     eng.resume();
+    ownKeys();
     setPaused(false);
   };
 
@@ -451,6 +461,7 @@ function GameScreen({
     if (!eng) return;
     gyro.recenter();
     eng.restart();
+    ownKeys();
     setResult(null);
     setFinale(false);
     setPaused(false);
