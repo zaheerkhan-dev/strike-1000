@@ -97,6 +97,7 @@ import {
 import { buildStaticScene, type StaticScene } from '../renderer/scene-builder';
 import { BotModel, disposeBotMaterials, type BotPose } from '../renderer/bot-models';
 import { BestPlay, Replayer, type ActorFrame, type Frame } from '../systems/replay';
+import type { Goods } from '../systems/supply-drop';
 import { ClipVideo } from './clip-video';
 import { edgeLight } from '../renderer/night';
 import { setCharacterAnisotropy } from '../renderer/character-assets';
@@ -772,6 +773,12 @@ export class GameEngine {
       refillGrenades: () => {
         this.grenadeCounts.he = this.grenadeCounts.flash = this.grenadeCounts.smoke = GRENADE_MAX_COUNT;
       },
+      vitals: () => {
+        const n = this.grenadeCounts;
+        return { health: this.health, armor: this.armor, grenades: Math.max(0, GRENADE_MAX_COUNT * 3 - n.he - n.flash - n.smoke) };
+      },
+      supply: (goods) => this.takeSupplies(goods),
+      send: (bot, x, y, z) => this.bots.sendTo(bot, x, y, z),
     }, this.perfProfile);
     this.scene.add(m.visuals.group);
     m.reactive.onDoorAct = (d, act) => {
@@ -781,6 +788,36 @@ export class GameEngine {
       return act === 'kick' ? KICK_AT : HANDLE_AT;
     };
     return m;
+  }
+
+  /** What came out of a supply crate. Answers the line that says so. */
+  private takeSupplies(goods: Goods): string {
+    if (goods === 'grenades') {
+      this.grenadeCounts.he = this.grenadeCounts.flash = this.grenadeCounts.smoke = GRENADE_MAX_COUNT;
+      this.sound.grenadePickup();
+      return 'All grenades refilled';
+    }
+    if (goods !== 'gun') {
+      this.armor = 100;
+      if (goods === 'armour') return 'Full armour';
+      this.health = 100;
+      return 'Full health and armour';
+    }
+    // With one gun only as the rule of the match, the crate brings rounds for it and no other gun.
+    const awp = this.settings.allWeapons;
+    for (const id of WEAPON_ORDER) {
+      if (!this.canUse(id)) continue;
+      this.weapons[id].mag = WEAPONS[id].mag;
+      this.weapons[id].reserve = WEAPONS[id].reserve;
+    }
+    if (this.reloadTimer > 0) {
+      this.reloadTimer = 0;
+      this.viewmodel.cancelReload();
+    }
+    this.sound.ammoPickup();
+    if (!awp) return 'Full ammo';
+    this.switchWeapon(5);
+    return 'AWP, and full ammo for every gun';
   }
 
   /** Damage from the map or the Stopwatch rather than a gun. */

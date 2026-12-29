@@ -162,7 +162,7 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
         {snap.mansion?.powerCut ? (
           <div className="flex h-full items-center justify-center bg-[#07090c] text-center text-[11px] font-semibold text-[#8b95a3]">No power</div>
         ) : (
-          <Radar blips={snap.radar} ffa={isFfa} alarm={snap.story?.seconds != null} />
+          <Radar blips={snap.radar} ffa={isFfa} alarm={snap.story?.seconds != null} drop={snap.mansion?.drop} />
         )}
         <span className="pointer-events-none absolute left-1/2 top-0.5 -translate-x-1/2 font-mono-t text-[8px] font-bold text-[rgba(244,246,248,0.68)]">
           N

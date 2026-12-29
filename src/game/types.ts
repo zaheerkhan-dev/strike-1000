@@ -368,7 +368,9 @@ export interface MansionHudState {
   breath: number;
   underwater: boolean;
   /** What the use key does here. */
-  prompt: 'door' | 'close' | 'zip' | 'drive' | null;
+  prompt: 'door' | 'close' | 'zip' | 'drive' | 'crate' | null;
+  /** Where a supply crate is, or will come down. */
+  drop: { x: number; z: number } | null;
   /** What Space would get you up or over. */
   ledge: 'up' | 'over' | null;
   /** The car the player is driving. */

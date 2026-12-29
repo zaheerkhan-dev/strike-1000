@@ -255,6 +255,30 @@ const RECIPES = {
   },
   crossbow: () => clack(cut(0.35).ring(0, 0.5, [[96, 0.12, 1], [191, 0.09, 0.7], [402, 0.05, 0.4]]).hiss(0.005, 0.12, 0.4, 700, 5200, { attack: 0.01 }), 0, 0.45),
   rope: () => cut(0.4).hiss(0, 0.36, 0.55, 1100, 5400, { attack: 0.06 }).ring(0, 0.05, [[1240, 0.3, 1], [2510, 0.25, 0.6]]),
+  /** Thirty square metres of cloth filling at once: the crack, the deep whump, then lines and hem settling. */
+  chute: () => {
+    const c = cut(1.2).hiss(0, 0.16, 0.3, 700, 3800, { attack: 0.1 }).hiss(0.15, 0.03, 1.5, 300, 6500, { to: 1100 }).thump(0.15, 125, 40, 0.2, 1.2).hiss(0.16, 0.24, 0.8, 80, 1300, { to: 300 }).drive(1.4);
+    return c.many(9, 0.28, 0.95, (t) => c.hiss(t, 0.035, rnd(0.06, 0.22) * (1.1 - t), 260, rnd(1300, 2600), { attack: 0.008 }));
+  },
+  /** A loaded crate meeting the ground: earth, boards, whatever is loose inside. */
+  crateThud: () => {
+    const c = cut(0.9).thump(0, 118, 38, 0.17, 1.4).hiss(0, 0.07, 1, 80, 1700, { to: 500 }).ring(0.002, 0.6, WOOD).drive(1.3);
+    c.ring(0.012, 0.12, HEAVY_STEEL).thump(0.21, 100, 48, 0.08, 0.45).hiss(0.21, 0.04, 0.3, 110, 1300).ring(0.212, 0.25, WOOD);
+    return c.many(6, 0.03, 0.4, (t) => c.ring(t, rnd(0.03, 0.08), STEEL));
+  },
+  /** Two catches knocked back, nails drawing out of the wood, and the lid landing in the grass. */
+  crateLid: () => {
+    const c = clack(clack(cut(1.5), 0, 0.5, 0.8), 0.13, 0.55, 0.7);
+    c.many(14, 0.2, 0.36, (t) => c.ring(t, rnd(0.08, 0.2), [[rnd(420, 760), 0.03, 1], [rnd(980, 1500), 0.02, 0.6]]));
+    c.thump(0.35, 180, 80, 0.06, 0.7).hiss(0.35, 0.05, 0.6, 180, 3000).ring(0.352, 0.45, WOOD).hiss(0.4, 0.2, 0.12, 300, 1600, { attack: 0.06 });
+    return c.thump(1.08, 120, 58, 0.07, 0.4).hiss(1.08, 0.05, 0.3, 130, 1500).ring(1.082, 0.25, WOOD);
+  },
+  /** Burst: boards splitting, then coming down one by one. */
+  crateBreak: () => {
+    const c = cut(1.4).hiss(0, 0.02, 1.4, 500, 7000).thump(0, 135, 40, 0.18, 1.4).hiss(0.002, 0.12, 1.2, 100, 2800, { to: 600 }).ring(0.002, 0.7, WOOD).drive(1.6);
+    c.many(22, 0.005, 0.2, (t) => c.hiss(t, rnd(0.005, 0.02), rnd(0.2, 0.55), 600, rnd(2200, 7000)).ring(t, rnd(0.1, 0.3), WOOD));
+    return c.many(9, 0.35, 1.15, (t) => c.hiss(t, 0.025, rnd(0.08, 0.2), 200, 2200).ring(t, rnd(0.08, 0.2), WOOD));
+  },
   breath: () => cut(0.6).hiss(0, 0.42, 0.55, 500, 2600, { attack: 0.16 }),
   body: () => cut(0.7).hiss(0, 0.08, 0.4, 250, 1800, { attack: 0.02 }).thump(0.26, 95, 42, 0.12, 0.95).hiss(0.26, 0.07, 0.6, 90, 1100).thump(0.4, 80, 45, 0.08, 0.4).hiss(0.4, 0.06, 0.3, 200, 1500),
   ball: () => cut(0.12).ring(0, 0.6, [[1980, 0.022, 1], [3420, 0.015, 0.7], [5600, 0.009, 0.4]]).hiss(0, 0.004, 0.5, 1500, 9000),

@@ -704,6 +704,15 @@ export class BotController {
     }
   }
 
+  /** Send a bot on patrol somewhere in particular. One that has heard or seen an enemy stays with that. */
+  sendTo(bot: Bot, x: number, y: number, z: number): void {
+    if (!bot.alive || bot.hasTarget || bot.state !== 'PATROL') return;
+    const node = nearestNode(x, z, y);
+    if (bot.goalNode === node && bot.path.length > 0) return;
+    bot.stroll = false;
+    this.repath(bot, node);
+  }
+
   /**
    * Pain-turn / incoming-fire awareness when a bot takes damage.
    * Preserves full reaction time on unengaged bots while turning them toward

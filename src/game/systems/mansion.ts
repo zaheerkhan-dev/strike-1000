@@ -14,6 +14,7 @@ import { CarFleet } from '../renderer/car-fleet';
 import type { PerfProfile } from '../renderer/perf-config';
 import { ReactiveVisuals } from '../renderer/reactive-visuals';
 import { SecretVisuals } from '../renderer/secret-visuals';
+import { SupplyVisuals } from '../renderer/supply-drop-visuals';
 import { Life } from '../renderer/life';
 import type * as THREE from '../three';
 import type { MansionHudState } from '../types';
@@ -25,6 +26,7 @@ import { Reactive } from './reactive';
 import { Vehicles, type Pedals } from './vehicles';
 import { Secrets } from './secrets';
 import { Stopwatch } from './stopwatch';
+import { SupplyDrop, type SupplyOptions } from './supply-drop';
 
 const BREATH = 10;
 const DROWN = 10;
@@ -43,7 +45,7 @@ interface Camper {
   t: number;
 }
 
-export interface MansionOptions {
+export interface MansionOptions extends SupplyOptions {
   reducedFx: () => boolean;
   calm: () => boolean;
   /** Camping is part of Elimination, so nobody is shown there. */
@@ -70,6 +72,8 @@ export class Mansion {
   private readonly secretVisuals: SecretVisuals;
   private readonly life: Life;
   private readonly balloons: Balloons;
+  private readonly supplies: SupplyDrop;
+  private readonly supplyVisuals: SupplyVisuals;
   private birdsDown = 0;
   private bomb: BombEvent | null = null;
   breath = BREATH;
@@ -103,6 +107,9 @@ export class Mansion {
     this.vehicles = new Vehicles(host, (box, x, z) => this.reactive.ram(box, x, z));
     this.fleet = new CarFleet(this.vehicles, this.visuals, host.sound, profile, opt.reducedFx);
     this.visuals.group.add(this.fleet.group);
+    this.supplies = new SupplyDrop(host, opt);
+    this.supplyVisuals = new SupplyVisuals(this.supplies, profile, opt.reducedFx);
+    this.visuals.group.add(this.supplyVisuals.group);
     this.dares = new Dares((title) => {
       host.sound.reward();
       opt.refillGrenades();
@@ -172,6 +179,7 @@ export class Mansion {
     if (stage > 0) this.stopwatch.setPhase('after');
     this.visuals.setStage();
     this.vehicles.setStage();
+    this.supplies.onStage();
     this.campers.clear();
   }
 
@@ -206,6 +214,7 @@ export class Mansion {
     this.vehicles.onBlast(x, y, z, by);
     this.life.flock.blast(x, y, z);
     this.balloons.onBlast(x, y, z);
+    this.supplies.onBlast(x, y, z, by);
   }
 
   onShotHeard(x: number, y: number, z: number): void {
@@ -226,6 +235,7 @@ export class Mansion {
     this.vehicles.onShot(path, end, damage, by);
     this.stopwatch.shotAt(ox, oy, oz, dx, dy, dz, end);
     this.balloons.onShot(ox, oy, oz, dx, dy, dz, end);
+    this.supplies.onShot(ox, oy, oz, dx, dy, dz, end, damage, by);
     if (this.life.onShot(ox, oy, oz, dx, dy, dz, end) && by === BY_PLAYER && this.birdsDown++ === 0) this.say(4, 'NICE SHOT', 'That pigeon did nothing to you');
     if (by === BY_PLAYER) this.secrets.onShot(ox, oy, oz, dx, dy, dz, end, by, this.bomb);
   }
@@ -240,6 +250,7 @@ export class Mansion {
     this.secrets.update(dt, bomb, this.opt.scoped());
     this.reactive.update(dt, bomb.phase === 'party');
     this.vehicles.update(dt, this.pedals);
+    this.supplies.update(dt, bomb, this.vehicles.driving);
     const taken = this.stopwatch.update(dt);
     if (taken) {
       this.dares.onTakeStopwatch(this.phase);
@@ -321,13 +332,14 @@ export class Mansion {
     if (this.phase === 'siren') return null;
     const s = this.stopwatch.spot();
     if (s) return { ...s, name: 'Stopwatch' };
-    return ACTIVE_MAP.hotspot;
+    return this.supplies.spot() ?? ACTIVE_MAP.hotspot;
   }
 
   /** What the one marker points at. */
   target(): (Spot3 & { name: string }) | null {
     const main = this.hotspot();
     if (!main || !this.host.alive) return null;
+    if (main.name === 'Supply drop') return main;
     const now = this.host.time;
     if (now - this.metAt > LONELY && this.fight && now - this.fight.t < 12) return { ...this.fight, name: 'Fighting' };
     return main;
@@ -341,7 +353,7 @@ export class Mansion {
   /** What the use key does here. */
   prompt(): MansionHudState['prompt'] {
     if (!this.host.alive || this.vehicles.driving) return null;
-    return this.reactive.prompt() ?? (this.vehicles.reachable() ? 'drive' : null);
+    return this.reactive.prompt() ?? (this.supplies.reachable() ? 'crate' : this.vehicles.reachable() ? 'drive' : null);
   }
 
   /** The use key. */
@@ -353,6 +365,10 @@ export class Mansion {
     }
     if (this.reactive.prompt()) {
       this.reactive.use(false);
+      return;
+    }
+    if (this.supplies.reachable()) {
+      this.supplies.use();
       return;
     }
     const car = v.reachable();
@@ -385,6 +401,7 @@ export class Mansion {
       breath: Math.max(0, this.breath / BREATH),
       underwater: this.underwater,
       prompt: this.prompt(),
+      drop: this.supplies.spot(),
       ledge: this.ledge(),
       car: this.carState(),
       stopwatch: s.heldByPlayer || s.hanging > 0 ? { out: stopwatchOut, bolts: s.bolts, hanging: s.hanging } : null,
@@ -399,6 +416,9 @@ export class Mansion {
     const wind = !b ? 0.35 : b.phase === 'party' ? 0.35 : b.phase === 'siren' ? 1.1 - b.countdown / 40 : b.slipT >= 0 ? 1.2 : 0;
     this.life.update(dt, this.host.time, ACTIVE_MAP.stage, wind);
     this.balloons.update(dt, ACTIVE_MAP.stage, wind);
+    // The rules stop when the match is decided; the plane's drone must not play on.
+    if (b?.phase === 'finale' || b?.phase === 'over') this.supplies.silence();
+    this.supplyVisuals.update(dt, alpha, wind);
     if (this.bomb) this.secretVisuals.update(this.bomb, ACTIVE_MAP.stage, this.bomb.rewinding);
     this.fleet.update(dt, alpha, this.host.time, camera, frustum);
     this.visuals.update(dt, this.host.time);
@@ -411,6 +431,8 @@ export class Mansion {
     this.stopwatch.reset();
     this.life.reset();
     this.balloons.reset();
+    this.supplies.reset();
+    this.supplyVisuals.reset();
     this.birdsDown = 0;
     this.dares.reset();
     this.visuals.setStage();
@@ -433,6 +455,8 @@ export class Mansion {
     this.secretVisuals.dispose();
     this.life.dispose();
     this.balloons.dispose();
+    this.supplies.silence();
+    this.supplyVisuals.dispose();
     this.vehicles.dispose();
     this.fleet.dispose();
     this.reactive.reset();
