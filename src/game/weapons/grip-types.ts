@@ -32,7 +32,7 @@ export interface ObjectGrips {
   readonly pull?: GripPair;
 }
 
-/** Keyed by `WeaponId` (1..5) or `GrenadeKind`. */
+/** Keyed by `WeaponId` (1..6) or `GrenadeKind`. */
 export type GripLibrary = Readonly<Record<string, ObjectGrips>>;
 
 /** 15 finger quaternions per side for a hand that holds nothing. */

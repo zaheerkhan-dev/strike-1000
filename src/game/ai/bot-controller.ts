@@ -31,6 +31,7 @@ import {
   raycastSolids,
 } from '../weapons/ballistics';
 import { canSeePast, newPath, powerAt, traceShot, worthShooting, type ShotPath } from '../weapons/shot-path';
+import { BOT_CLOSE_TO, BOT_CONE, BOT_FIRE_RANGE, SHOTGUN, sumPellets, tracePellets, type Pellet, type PelletTarget } from '../weapons/shotgun';
 import { WEAPONS, computeSpread, patternAt, type WeaponSpec } from '../weapons/weapon-specs';
 import type { FireSense } from '../systems/fire-bomb';
 import {
@@ -456,6 +457,8 @@ export interface BotWorld {
     ny: number,
     nz: number,
   ): void;
+  /** A shotgun goes off: every pellet, from the eye at (ox, oy, oz). */
+  pelletsFired?(bot: Bot, shot: readonly Pellet[], ox: number, oy: number, oz: number): void;
   botStep(bot: Bot): void;
   /** Where the fight should gather right now. */
   hotspot?: { x: number; y: number; z: number } | null;
@@ -542,7 +545,7 @@ export function createBot(
 ): Bot {
   const names = team === 'CT' ? CT_NAMES : T_NAMES;
   const weapon: WeaponId =
-    forcedWeapon ?? (index % 8 === 7 ? 5 : index % 3 === 2 ? 3 : team === 'CT' ? 2 : 1);
+    forcedWeapon ?? (index % 6 === 4 ? SHOTGUN : index % 8 === 7 ? 5 : index % 3 === 2 ? 3 : team === 'CT' ? 2 : 1);
   const spec = WEAPONS[weapon];
   return {
     id,
@@ -1430,6 +1433,36 @@ export class BotController {
     else pos.z += push;
   }
 
+  /** Eight pellets, spread wider than the player's, each stopped by the first thing it meets. */
+  private firePellets(bot: Bot, spec: WeaponSpec, dx: number, dy: number, dz: number, cone: number, world: BotWorld): void {
+    const targets: PelletTarget[] = [];
+    const ffa = world.mode === 'FFA';
+    if (world.playerAlive && (ffa || world.playerTeam !== bot.team)) {
+      const p = world.playerPos;
+      targets.push({ id: -1, x: p.x, y: p.y, z: p.z, height: world.playerHeight, yaw: world.playerYaw, friend: false });
+    }
+    for (const o of this.bots) {
+      if (o === bot || !o.alive) continue;
+      targets.push({ id: o.id, x: o.pos.x, y: o.pos.y, z: o.pos.z, height: o.height, yaw: o.yaw, friend: !ffa && o.team === bot.team });
+    }
+    const ox = bot.pos.x;
+    const oy = bot.pos.y + bot.eye;
+    const oz = bot.pos.z;
+    const shot = tracePellets(ox, oy, oz, dx, dy, dz, Math.max(cone, spec.baseSpread) * BOT_CONE, world.solids, targets);
+    world.pelletsFired?.(bot, shot, ox, oy, oz);
+    for (const h of sumPellets(shot, spec)) {
+      if (h.target.id === -1) {
+        world.damagePlayer(h.damage * this.params.hurtShare * (h.headshot ? (1 + this.params.headShare) / 2 : 1), h.headshot, h.leg, SHOTGUN, bot.name, bot.team, bot.id, ox, oz);
+        continue;
+      }
+      const o = this.bots.find((b) => b.id === h.target.id);
+      const { pellet: p } = h;
+      if (o) world.damageBot(o, h.damage, h.headshot, h.leg, SHOTGUN, bot.name, bot.team, bot.id, false, ox, oz, ox + p.dx * p.t, oz + p.dz * p.t);
+    }
+    bot.recoilPitch += patternAt(spec, bot.shotIndex++)[0] * DEG;
+    bot.lastShotAt = world.time;
+  }
+
   /** One trigger pull, along the bot's own facing. */
   private fireRound(bot: Bot, spec: WeaponSpec, cone: number, world: BotWorld): void {
     if (world.noGuns) return;
@@ -1459,6 +1492,10 @@ export class BotController {
     const dy0 = Math.sin(aimPitch);
     const dz0 = -Math.cos(aimYaw) * cp;
 
+    if (spec.id === SHOTGUN) {
+      this.firePellets(bot, spec, dx0, dy0, dz0, cone, world);
+      return;
+    }
     applySpread(dx0, dy0, dz0, cone, shotDir);
     const dirX = shotDir.x;
     const dirY = shotDir.y;
@@ -1578,7 +1615,7 @@ export class BotController {
     const dy = bot.lastKnownY + 1.1 - bot.pos.y - bot.eye;
     const dz = bot.lastKnownZ - bot.pos.z;
     const d = Math.hypot(dx, dy, dz);
-    if (d < 1 || d > 40) return;
+    if (d < 1 || d > (spec.id === SHOTGUN ? BOT_FIRE_RANGE : 40)) return;
     const turn = this.params.turnSpeed * DEG * dt;
     const off = angDelta(bot.yaw, Math.atan2(-dx, -dz));
     bot.yaw += Math.max(-turn, Math.min(turn, off));
@@ -1708,6 +1745,10 @@ export class BotController {
           const dx0 = -Math.sin(wy) * cp;
           const dy0 = Math.sin(wp);
           const dz0 = -Math.cos(wy) * cp;
+          if (specBlind.id === SHOTGUN) {
+            this.firePellets(bot, specBlind, dx0, dy0, dz0, 0, world);
+            continue;
+          }
           const ox = bot.pos.x;
           const oy = bot.pos.y + bot.eye;
           const oz = bot.pos.z;
@@ -1883,7 +1924,8 @@ export class BotController {
       /* Only a held target has a meaningful range; without one `targetDist` is
          whatever the last contact left behind. */
       bot.holdFire =
-        bot.hasTarget && bot.targetDist > 4 && coneNow * bot.targetDist > need;
+        bot.hasTarget &&
+        (spec.id === SHOTGUN ? bot.targetDist > BOT_FIRE_RANGE : bot.targetDist > 4 && coneNow * bot.targetDist > need);
 
       /* --------------------------------------------- tactical state machine */
       if (bot.reloadT > 0) {
@@ -2030,12 +2072,17 @@ export class BotController {
           break;
         }
         case 'ENGAGE': {
+          // A shotgun has to get close first.
+          if (spec.id === SHOTGUN && bot.targetDist > BOT_CLOSE_TO) {
+            this.moveTowards(bot, bot.targetX, bot.targetZ, speed, dt);
+            break;
+          }
           // hold position, counter-strafe to near zero speed, aim
           this.brake(bot, dt, 8);
           break;
         }
         case 'STRAFE_DUEL': {
-          if (bot.holdFire) {
+          if (bot.holdFire && spec.id !== SHOTGUN) {
             /* Strafe-stop-shoot: no point sliding sideways through a cone
                this wide, so plant and let the spread close. */
             this.brake(bot, dt, 9);
@@ -2052,8 +2099,8 @@ export class BotController {
           const px = -dz / d;
           const pz = dx / d;
           // Weapon-aware engagement spacing (AWP long, rifles mid, MP5 close)
-          const minRng = spec.id === 5 ? 12 : spec.id === 3 ? 3.5 : 6;
-          const maxRng = spec.id === 5 ? 24 : spec.id === 3 ? 8.5 : 12;
+          const minRng = spec.id === 5 ? 12 : spec.id === SHOTGUN ? 2.5 : spec.id === 3 ? 3.5 : 6;
+          const maxRng = spec.id === 5 ? 24 : spec.id === SHOTGUN ? BOT_CLOSE_TO : spec.id === 3 ? 8.5 : 12;
           const radial = d > maxRng ? 0.9 : d < minRng ? -0.9 : 0;
           const mx = px * bot.strafeDir + (dx / d) * radial;
           const mz = pz * bot.strafeDir + (dz / d) * radial;

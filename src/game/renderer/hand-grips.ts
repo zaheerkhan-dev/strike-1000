@@ -8,6 +8,7 @@ import * as THREE from '../three';
 import type { GrenadeKind, WeaponId } from '../types';
 import { GRIP_LIBRARY, GUIDE_HAND, RELAXED_HANDS, RELEASE_HAND, SHIELD_HANDS } from '../weapons/grip-data';
 import type { GripPair, HandGrip, ObjectGrips } from '../weapons/grip-types';
+import { SHOTGUN_GRIPS } from '../weapons/shotgun-grips';
 
 export type GripSocket = keyof ObjectGrips;
 
@@ -34,7 +35,7 @@ function resolve(g: HandGrip): ResolvedGrip {
 
 /** Resolved up front: lookups happen several times per operator per frame. */
 const GRIPS: Record<string, Partial<Record<GripSocket, ResolvedPair>>> = {};
-for (const [held, sockets] of Object.entries(GRIP_LIBRARY)) {
+for (const [held, sockets] of Object.entries({ ...GRIP_LIBRARY, 6: SHOTGUN_GRIPS })) {
   GRIPS[held] = {};
   for (const [socket, pair] of Object.entries(sockets) as [GripSocket, GripPair][]) {
     GRIPS[held][socket] = { bare: resolve(pair.bare), gloved: resolve(pair.gloved) };

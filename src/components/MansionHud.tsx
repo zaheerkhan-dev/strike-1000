@@ -216,7 +216,7 @@ export function DeathScreen({ snap, engine, compact }: { snap: HudSnapshot; engi
                   style={{ borderColor: on ? '#ffd166' : 'rgba(255,255,255,0.2)', background: on ? 'rgba(255,209,102,0.18)' : 'rgba(9,12,17,0.7)' }}
                 >
                   <span className="font-heading text-[13px] font-bold text-white">{WEAPONS[id].short}</span>
-                  {!compact && <span className="font-mono-t text-[11px] text-[#cbd2db]">{id}</span>}
+                  {!compact && <span className="font-mono-t text-[11px] text-[#cbd2db]">{WEAPONS[id].slot}</span>}
                 </button>
               );
             })}

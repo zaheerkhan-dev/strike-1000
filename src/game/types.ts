@@ -39,7 +39,7 @@ export type MatchMode = 'TDM' | 'ELIMINATION' | 'FFA';
 export type GraphicsMode = 'ultra' | 'high' | 'balanced' | 'turbo';
 export type BotDifficulty = 'low' | 'medium' | 'high' | 'expert';
 
-export type WeaponId = 1 | 2 | 3 | 4 | 5;
+export type WeaponId = 1 | 2 | 3 | 4 | 5 | 6;
 
 export type GrenadeKind = 'he' | 'flash' | 'smoke' | 'fire';
 

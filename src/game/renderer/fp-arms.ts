@@ -23,6 +23,9 @@ import type { Reach } from './body-acts';
 import { GUIDE, RELEASE, resolveGrip } from './hand-grips';
 import { HandRig } from './hand-rig';
 import { createReloadSample, sampleReload } from './reload-timeline';
+import { sampleShotgun } from './shotgun-hands';
+import { PUMP_TRAVEL } from './shotgun-model';
+import type { ShotgunPose } from '../weapons/shotgun';
 import type { WeaponViewModelRig } from './weapon-models';
 
 /** Everything from the upper arm down, including twist and finger joints. */
@@ -109,6 +112,7 @@ function buildArmOnlyGeometry(
 const mRootInv = new THREE.Matrix4();
 const mObject = new THREE.Matrix4();
 const mObjectInv = new THREE.Matrix4();
+const mSlide = new THREE.Matrix4();
 const mTarget = new THREE.Matrix4();
 const vPouch = new THREE.Vector3();
 const vMag = new THREE.Vector3();
@@ -370,8 +374,9 @@ export class FirstPersonArmsRig {
   /**
    * Wrap both arms around a posed weapon. `rig.group` must already hold this frame's
    * transform; `restPos` is its undisturbed hip/ADS position, so bob and draw carry over.
+   * `pump` is for the shotgun, whose left hand never rests.
    */
-  applyWeaponPose(rig: WeaponViewModelRig, restPos: THREE.Vector3, reloadU: number, dt: number): void {
+  applyWeaponPose(rig: WeaponViewModelRig, restPos: THREE.Vector3, reloadU: number, dt: number, pump: ShotgunPose | null = null): void {
     if (this.disposed) return;
     const { group, weaponId } = rig;
     this.placeShoulders(
@@ -394,8 +399,9 @@ export class FirstPersonArmsRig {
     }
 
     const fore = resolveGrip(weaponId, 'support', this.gloved);
+    if (pump && rig.pump) rig.pump.position.z = PUMP_TRAVEL * pump.slide;
     if (reloadU < 0) {
-      mTarget.multiplyMatrices(mObject, fore.hand);
+      mTarget.multiplyMatrices(mObject, mSlide.makeTranslation(0, 0, pump ? PUMP_TRAVEL * pump.slide : 0)).multiply(fore.hand);
       this.handL.solve(this.toward(this.reach?.left), POLE_L, 'extend', WEAPON_MAX_WRIST_BEND, WEAPON_WRIST_BIAS);
       this.handL.poseFingers(fore.fingers);
       this.loosen(this.handL, fore.fingers, this.reach?.left);
@@ -405,7 +411,8 @@ export class FirstPersonArmsRig {
 
     const mag = resolveGrip(weaponId, 'mag', this.gloved);
     vPouch.copy(POUCH).applyMatrix4(mRootInv).applyMatrix4(mObjectInv.copy(mObject).invert());
-    sampleReload(weaponId, reloadU, fore, mag, vPouch, this.reload);
+    if (pump) sampleShotgun(pump, fore, mag, vPouch, this.reload);
+    else sampleReload(weaponId, reloadU, fore, mag, vPouch, this.reload);
     this.handL.solve(mTarget.multiplyMatrices(mObject, this.reload.hand), POLE_L, 'extend', WEAPON_MAX_WRIST_BEND, WEAPON_WRIST_BIAS);
     this.handL.poseFingers(fore.fingers, mag.fingers, this.reload.hold);
     this.carryMagazine(rig);

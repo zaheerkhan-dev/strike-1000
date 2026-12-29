@@ -76,7 +76,7 @@ function sanitizeSettings(s: MatchSettings): MatchSettings {
   const roundLimit = Math.max(3, Math.min(30, Math.round(Number(s.roundLimit) || DEFAULT_SETTINGS.roundLimit)));
   const baseFov = Math.max(75, Math.min(105, Math.round(Number(s.baseFov) || DEFAULT_SETTINGS.baseFov)));
   const sw = Number(s.startWeapon);
-  const startWeapon = sw === 1 || sw === 2 || sw === 3 || sw === 4 || sw === 5 ? sw : DEFAULT_SETTINGS.startWeapon;
+  const startWeapon = sw === 1 || sw === 2 || sw === 3 || sw === 4 || sw === 5 || sw === 6 ? sw : DEFAULT_SETTINGS.startWeapon;
   return {
     ...s,
     map,

@@ -9,6 +9,7 @@ import { Check, MoveHorizontal, Sparkles } from 'lucide-react';
 import { BASE_FOV } from '../../game/constants';
 import { SKINS, SKIN_ORDER } from '../../game/renderer/skins';
 import type { MatchSettings, WeaponId } from '../../game/types';
+import { PELLETS, SHOTGUN } from '../../game/weapons/shotgun';
 import { WEAPONS, WEAPON_ORDER } from '../../game/weapons/weapon-specs';
 import { Segmented, skinTriPalette } from './SettingsControls';
 import { WeaponStage3D } from './WeaponStage3D';
@@ -19,6 +20,7 @@ const WEAPON_ROLES: Record<WeaponId, string> = {
   3: 'Submachine Gun · Close Quarters',
   4: 'Heavy Pistol · High Armor Pen',
   5: 'Bolt-Action Sniper · One-Shot',
+  6: 'Pump Shotgun · Close Range',
 };
 
 function StatBar({ label, value, pct }: { label: string; value: string; pct: number }) {
@@ -67,7 +69,8 @@ export function ArmoryScreen({
   const accuracyPct = Math.round(Math.max(20, Math.min(100, (1 - w.baseSpread / 0.0055) * 100)));
   const mobilityPct = Math.round(((w.maxSpeed - 4.5) / 1.6) * 100);
   const fireRatePct = Math.round((w.rpm / 850) * 100);
-  const damagePct = Math.round((w.damage / 115) * 100);
+  const pellets = inspectId === SHOTGUN ? PELLETS : 1;
+  const damagePct = Math.min(100, Math.round(((w.damage * pellets) / 115) * 100));
   const zoomLabel =
     w.zoomFovs.length > 1
       ? w.zoomFovs.map((z) => `${Math.round(BASE_FOV / z)}×`).join(' / ')
@@ -107,7 +110,7 @@ export function ArmoryScreen({
 
         {/* Bottom 5-Weapon Selector Rail */}
         <div className="relative z-10 border-t border-[var(--orunk-border)] bg-[rgba(8,10,14,0.78)] px-2.5 py-2.5 backdrop-blur-md sm:px-4 sm:py-3">
-          <div className="mx-auto grid max-w-[720px] grid-cols-5 gap-1 sm:gap-2">
+          <div className="mx-auto grid max-w-[840px] gap-1 sm:gap-2" style={{ gridTemplateColumns: `repeat(${WEAPON_ORDER.length}, minmax(0, 1fr))` }}>
             {WEAPON_ORDER.map((id) => {
               const item = WEAPONS[id];
               const viewing = inspectId === id;
@@ -123,7 +126,7 @@ export function ArmoryScreen({
                 >
                   <div className="flex items-center justify-between">
                     <span className="font-mono-t text-[9.5px] font-bold text-[var(--orunk-muted)] sm:text-[10px]">
-                      0{id}
+                      0{item.slot}
                     </span>
                     {equipped && (
                       <span className="h-2 w-2 rounded-full bg-[var(--orunk-accent)] shadow-[0_0_8px_rgba(245,166,35,0.9)]" />
@@ -153,7 +156,7 @@ export function ArmoryScreen({
                 Zoom {zoomLabel} · Reload {w.reloadTime.toFixed(1)}s
               </span>
             </div>
-            <StatBar label="Damage" value={`${w.damage}`} pct={damagePct} />
+            <StatBar label="Damage" value={pellets > 1 ? `${w.damage} × ${pellets}` : `${w.damage}`} pct={damagePct} />
             <StatBar label="Fire Rate" value={`${w.rpm} RPM`} pct={fireRatePct} />
             <StatBar label="Accuracy" value={`${accuracyPct}`} pct={accuracyPct} />
             <StatBar label="Mobility" value={`${mobilityPct}`} pct={mobilityPct} />

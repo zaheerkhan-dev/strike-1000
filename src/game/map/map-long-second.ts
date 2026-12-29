@@ -437,7 +437,7 @@ const PAIRED_PICKUPS: [number, number, number, WeaponId, string][] = [
   [21.5, -13.2, 0, 2, 'M4A1'],
   [11, -7, UP, 2, 'M4A1'],
   [2.6, -7, LOW, 3, 'MP5'],
-  [9, -8, 0, 3, 'MP5'],
+  [9, -8, 0, 6, 'SHOTGUN'],
   [13, 9.4, 0, 4, 'DEAGLE'],
   [12.2, 25.8, LOW, 4, 'DEAGLE'],
 ];
