@@ -17,8 +17,12 @@ import { KIT_FILES, type KitGroup } from './kit-files';
 import { kitJobs, type ChunkData } from './kit-jobs';
 import { offThread } from './off-thread';
 import type { PerfProfile } from './perf-config';
+import { plainPositions, thinner } from './simpler';
 
 type Group = Item['group'];
+
+/** How far a surface may move in the thinnest version, in metres. */
+const THIN_ERROR = 0.03;
 
 /** Metres across one chunk. Smaller ones hide and simplify sooner, but cost more draws. */
 const CELL: Record<Group, number> = { party: 17, ruin: 17, own: 28, country: 34, fine: 22 };
@@ -110,6 +114,9 @@ interface Chunk {
   /** Looks in a row that found nothing. */
   blind: number;
   distant: boolean;
+  full?: THREE.BufferGeometry;
+  /** The far version with most of its triangles gone, for slow devices. */
+  tiny?: THREE.BufferGeometry;
   /** Which part of the index the camera draws. */
   from: number;
   count: number;
@@ -220,6 +227,8 @@ export class Scenery {
     c.count = data.near;
     c.box.copy(geometry.boundingBox!).expandByScalar(MARGIN);
     c.mesh = mesh;
+    c.full = geometry;
+    this.thinOut(c);
 
     const peek = new THREE.Mesh(this.cube, this.unseen);
     c.box.getCenter(peek.position);
@@ -263,13 +272,43 @@ export class Scenery {
     this.playing = true;
   }
 
+  private thinning: Promise<void> = Promise.resolve();
+
+  /** One after the other, so that it stays in the background. */
+  private thinOut(c: Chunk): void {
+    const { full } = c;
+    if (c.group === 'fine' || !full?.index || c.far < 3000) return;
+    // Taken now: the graphics card is about to get them, and this side lets go of its own.
+    const corners = plainPositions(full);
+    const far = Uint32Array.from(full.index.array.subarray(c.near, c.near + c.far));
+    const size = full.boundingBox!.getSize(new THREE.Vector3());
+    const error = THIN_ERROR / Math.max(size.x, size.y, size.z);
+    this.thinning = this.thinning.then(async () => {
+      if (this.gone) return;
+      const index = await thinner(corners, far, 0.3, error, false);
+      if (!index || this.gone) return;
+      const tiny = new THREE.BufferGeometry();
+      for (const [name, a] of Object.entries(full.attributes)) tiny.setAttribute(name, a);
+      tiny.setIndex(new THREE.BufferAttribute(full.attributes.position.count > 65535 ? index : new Uint16Array(index), 1));
+      tiny.boundingBox = full.boundingBox;
+      tiny.boundingSphere = full.boundingSphere;
+      c.tiny = tiny;
+    }).catch(() => undefined);
+  }
+
+  /** The sun is about to draw its shadows: it wants to see everything. */
+  forShadows(): void {
+    for (const c of this.now) if (c.mesh) c.mesh.visible = true;
+  }
+
   /** Every chunk of every planned stage is in: the unpacked models are no longer needed. */
   async finish(): Promise<void> {
     await Promise.allSettled([...this.chunks.values()].map((c) => this.bring(c)));
     if (!this.gone) closeKit();
   }
 
-  update(x: number, y: number, z: number, frustum?: THREE.Frustum): void {
+  /** `shadows`: they are redrawn this frame. */
+  update(x: number, y: number, z: number, frustum?: THREE.Frustum, shadows = true): void {
     this.tick++;
     if (this.sending?.mesh) {
       this.sending.mesh.visible = this.now.includes(this.sending);
@@ -323,7 +362,10 @@ export class Scenery {
       const hidden = c.blind >= BLIND || (c.group === 'fine' && away > FINE[this.profile.id]);
       c.from = c.distant ? c.near : 0;
       c.count = hidden ? 0 : c.distant ? c.far : c.near;
-      c.mesh.geometry.setDrawRange(c.from, c.count);
+      c.full!.setDrawRange(c.from, c.count);
+      c.mesh.geometry = c.tiny && c.distant && !shadows && this.profile.id === 'turbo' && away > (this.profile.lite ? 10 : this.profile.phone ? 16 : 24) ? c.tiny : c.full!;
+      // Even an empty draw has to be set up, so what is hidden is not sent at all.
+      if (c !== this.sending) c.mesh.visible = shadows || !hidden;
     }
   }
 
@@ -331,7 +373,8 @@ export class Scenery {
     this.gone = true;
     this.arrived = [];
     for (const c of this.chunks.values()) {
-      c.mesh?.geometry.dispose();
+      c.full?.dispose();
+      c.tiny?.dispose();
       if (c.query) this.gl.deleteQuery(c.query);
     }
     this.cube.dispose();

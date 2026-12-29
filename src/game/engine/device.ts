@@ -9,6 +9,8 @@
 interface Memo {
   /** Too slow for the usual low setting. */
   weak?: boolean;
+  /** How many steps below the chosen graphics it had to go to stay smooth. */
+  eased?: number;
   /** A match was lost here: whatever the settings say, go easy. */
   crashed?: boolean;
   /** Set while a match loads and settles, gone once it runs. */
@@ -68,10 +70,13 @@ export const hasCrashed = (): boolean => read().crashed === true;
 
 /** The match ran badly even on the least there is to lower. */
 export const noteSlow = (): void => write({ weak: true });
+/** It took this many steps down from the chosen graphics. */
+export const noteEased = (eased: number): void => write({ eased });
+export const easedBefore = (): number => Math.max(0, Math.min(4, read().eased ?? 0));
 /** The match was lost: the graphics card gave up, or the page went down. */
 export const noteCrash = (): void => write({ crashed: true, opening: false });
 /** The player picked other graphics: they want to see for themselves. */
-export const forgetTrouble = (): void => write({ weak: false, crashed: false, hint: false });
+export const forgetTrouble = (): void => write({ weak: false, crashed: false, hint: false, eased: 0 });
 
 /** A match starts loading. Finds out whether the one before it took the page down. */
 export function matchOpens(): void {

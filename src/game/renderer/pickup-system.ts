@@ -11,6 +11,7 @@
  * Rendering stays at one instanced draw call per weapon: a placeholder box mesh
  * covers pads until `hydrateAuthored()` swaps them onto the real LOD2 geometry.
  */
+import { simpler } from './simpler';
 import * as THREE from '../three';
 import { CEILING_Y } from '../constants';
 import { solidsNear } from '../map/solid-grid';
@@ -762,6 +763,9 @@ export class PickupSystem {
   /* ------------------------------------------------------------- hydration */
 
   /** Swap a weapon's pads onto their authored LOD2 geometry (1 draw call). */
+  /** Draw them with fewer triangles: for slow devices. */
+  thin = false;
+
   hydrateAuthored(weaponId: WeaponId): void {
     const indices: number[] = [];
     for (let i = 0; i < this.count; i++) {
@@ -791,6 +795,9 @@ export class PickupSystem {
       this.procedural.instanceMatrix.needsUpdate = true;
       this.group.add(inst);
       this.authoredMeshes.push(inst);
+      if (this.thin) void simpler(asset.geometry, 0.25, 0.04).then((geo) => {
+        if (geo && !this.disposed) inst.geometry = geo;
+      });
       // Look again at who is near, now that these are drawn another way.
       this.far.length = 0;
     });

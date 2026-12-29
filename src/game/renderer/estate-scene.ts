@@ -176,6 +176,15 @@ export function buildEstateScene(
   key.castShadow = true;
   key.shadow.mapSize.setScalar(profile.id === 'turbo' ? 1024 : profile.id === 'balanced' ? 2048 : 4096);
   key.shadow.autoUpdate = false;
+  // Hidden scenery still throws shadows, so it is shown to the sun whenever those are drawn again.
+  let shadowsDue = false;
+  Object.defineProperty(key.shadow, 'needsUpdate', {
+    get: () => shadowsDue,
+    set: (due: boolean) => {
+      shadowsDue = due;
+      if (due) scenery.forShadows();
+    },
+  });
 
   /** Soft light for the party and for the ruin, worked out away from the game. */
   const volumes: (LightVolume | undefined)[] = [];
@@ -322,6 +331,7 @@ export function buildEstateScene(
   /* ----------------------------------------------------------- pickups */
   const pickups = new PickupSystem(PICKUPS, SOLIDS, textures.glow);
   group.add(pickups.group);
+  pickups.thin = profile.id === 'turbo';
   for (const id of WEAPON_ORDER) pickups.hydrateAuthored(id);
 
   /** The setting in force. What was built for the first one stays as it was built. */
@@ -396,7 +406,7 @@ export function buildEstateScene(
       pickups.update(step);
       if (now.phone) pickups.lookFrom(camX ?? 0, camY ?? 0, camZ ?? 0, now.lite ? 14 : 24);
       if (shown) for (const { pane, mesh } of panes.get(shown) ?? []) mesh.visible = !isSunk(pane);
-      scenery.update(camX ?? 0, camY ?? 0, camZ ?? 0, frustum);
+      scenery.update(camX ?? 0, camY ?? 0, camZ ?? 0, frustum, shadowsDue);
       uniforms.uTime.value += step * flow;
       const w = uniforms.uWind;
       w.value += (wind - w.value) * Math.min(1, step * 6);

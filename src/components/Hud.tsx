@@ -58,9 +58,9 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
       }
       wasPaused = isPaused;
       setSnap(engine.getSnapshot(showBoardRef.current));
-    }, 1000 / 12);
+    }, 1000 / (compact ? 8 : 12));
     return () => window.clearInterval(id);
-  }, [engine]);
+  }, [engine, compact]);
 
   useEffect(() => {
     const down = (e: KeyboardEvent): void => {

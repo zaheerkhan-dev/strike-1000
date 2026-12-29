@@ -9,7 +9,8 @@
     "preview": "vite preview",
     "deploy": "wrangler deploy",
     "db:migrate": "drizzle-kit push",
-    "verify:assets": "node scripts/validate-assets.mjs"
+    "verify:assets": "node scripts/validate-assets.mjs",
+    "perf": "node scripts/perf-check.mjs"
   },
   "dependencies": {
     "drizzle-orm": "^0.45.0",

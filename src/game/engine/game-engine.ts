@@ -123,7 +123,9 @@ import {
   setWeaponWorldOptic,
 } from '../renderer/weapon-models';
 import { SmallThings } from '../renderer/small-things';
-import { hasCrashed, isWeak, matchSettled, noteCrash, noteSlow } from './device';
+import { resting, StillThings } from '../renderer/still-things';
+import { onlyShown } from '../renderer/scene-matrices';
+import { easedBefore, hasCrashed, isWeak, matchSettled, noteCrash, noteEased, noteSlow } from './device';
 import { ViewModel, type VmState } from '../renderer/viewmodel';
 import { GrenadeSystem } from '../systems/grenade-system';
 import { FireBombs } from '../systems/fire-bomb';
@@ -749,7 +751,12 @@ export class GameEngine {
     setWeaponWorldOptic(2, m4Optic);
 
     if (this.bomb) this.mansion = this.buildMansion();
-    if (this.mansion) this.small = new SmallThings(this.mansion.visuals.group, this.perfProfile.smallest ?? 0);
+    if (this.mansion) {
+      this.small = new SmallThings(this.mansion.visuals.group, this.perfProfile.smallest ?? 0);
+      this.still = new StillThings(this.mansion.visuals.group, this.perfProfile.smallest ?? 1.5);
+      this.scene.add(this.still.group);
+    }
+    onlyShown(this.scene);
     this.resetWeapons();
     this.spawnPlayer(true);
     this.buildBots();
@@ -2243,13 +2250,20 @@ export class GameEngine {
   }
 
   private profileFor(graphics: string): PerfProfile {
-    const p = resolvePerfProfile(graphics);
+    const steps: MatchSettings['graphics'][] = ['ultra', 'high', 'balanced', 'turbo'];
+    const at = steps.indexOf(resolvePerfProfile(graphics).id) + this.eased;
+    const p = resolvePerfProfile(steps[Math.min(3, at)]);
     // A device that lost a match goes easy whatever is picked; a slow one only on the lowest setting.
-    if (hasCrashed() || (this.touchMode && p.id === 'turbo' && isWeak())) return forPhone(p, true);
+    if (hasCrashed() || at > 3 || (p.id === 'turbo' && isWeak())) return forPhone(p, true);
     return this.touchMode ? forPhone(p, false) : p;
   }
 
   private small: SmallThings | null = null;
+  private still: StillThings | null = null;
+  /** Steps below the chosen graphics, taken to stay smooth. */
+  private eased = easedBefore();
+  /** Milliseconds of each frame that our own work takes. */
+  private busy = 0;
   /** Height of the picture, in points. */
   private viewHeight = 400;
   /** Seconds on end that the lowest setting was still too much. */
@@ -2286,14 +2300,29 @@ export class GameEngine {
 
   /** The least there is to lower was not enough: go lighter now, and lighter still next match. */
   private easeOff(dt: number): void {
-    if (!this.touchMode || this.perfProfile.lite) return;
-    this.slowFor = this.drsGovernor.spent ? this.slowFor + dt : 0;
-    if (this.slowFor < 6) return;
-    noteSlow();
-    this.perfProfile = forPhone(this.perfProfile, true);
-    this.staticScene.setProfile(this.perfProfile);
-    if (this.small) this.small.pixels = this.perfProfile.smallest ?? 0;
+    this.drsGovernor.cpuBound = this.busy > 11;
+    // The first seconds of a match are never typical.
+    if (this.perfProfile.lite || this.ranFor < 8) return;
+    this.slowFor = Math.max(0, this.slowFor + (this.drsGovernor.spent ? dt : -dt));
+    if (this.slowFor < 4) return;
+    this.slowFor = 0;
+    this.eased++;
+    noteEased(this.eased);
+    this.perfProfile = this.profileFor(this.settings.graphics);
+    if (this.perfProfile.lite) noteSlow();
+    console.info(`[speed] too slow here, going down to ${this.perfProfile.lite ? 'the lightest' : this.perfProfile.id}`);
+    this.useProfile();
     this.renderer.setPixelRatio(this.drsGovernor.configure(this.perfProfile, window.devicePixelRatio || 1, true));
+  }
+
+  /** Hand the profile in force to everyone who goes by it. */
+  private useProfile(): void {
+    this.staticScene.setProfile(this.perfProfile);
+    this.grenades.setProfile(this.perfProfile);
+    this.fires.setProfile(this.perfProfile);
+    this.mansion?.fleet.setProfile(this.perfProfile);
+    if (this.small) this.small.pixels = this.perfProfile.smallest ?? 0;
+    if (this.still) this.still.pixels = this.perfProfile.smallest ?? 1.5;
   }
 
   /**
@@ -4500,7 +4529,7 @@ export class GameEngine {
         dead: false, deathT: 0, deathFromX: this.playerFell.fromX, deathFromZ: this.playerFell.fromZ, deathHeadshot: this.playerFell.head,
         deathZone: this.playerFell.head ? 'head' : 'chest', deathImpulse: 2.4, deathLift: 0.4, deathHitOffset: 0,
         deathKickX: 0, deathKickY: 0, deathKickZ: 0, firing: 0, dt, skipDetail: false,
-        camDist: 2, farDetailDist: this.perfProfile.botDetailDist,
+        camDist: 2, farDetailDist: this.perfProfile.botDetailDist, simpleDist: 1e6,
       } satisfies BotPose);
       // Standing for an instant, so that the fall starts from how they stood.
       if (first) body.apply(pose);
@@ -4748,6 +4777,7 @@ export class GameEngine {
 
     /* bot models — interpolated with `alpha` + frustum-culled IK skip (zero allocation) */
     const bp = this.botPoseScratch;
+    const zoom = Math.tan((this.hipFov() * Math.PI) / 360) / Math.tan((this.camera.fov * Math.PI) / 360);
     if (this.replay) this.drawReplay(dt);
     for (let i = 0; !this.replay && i < this.bots.bots.length; i++) {
       const b = this.bots.bots[i];
@@ -4820,6 +4850,8 @@ export class GameEngine {
       bp.skipDetail = skipDetail;
       bp.camDist = camDist;
       bp.farDetailDist = this.perfProfile.botDetailDist;
+      bp.simpleDist = this.perfProfile.simpleDist;
+      bp.zoom = zoom;
       model.apply(bp);
     }
 
@@ -4840,6 +4872,7 @@ export class GameEngine {
     this.fires.draw(dt, this.time);
     this.effects.update(dt);
 
+    this.still?.update(this.camera.position, this.camera.fov, this.viewHeight);
     this.small?.update(this.camera.position, this.camera.fov, this.viewHeight);
     this.renderer.clear();
     this.renderer.render(this.scene, this.camera);
@@ -5001,7 +5034,7 @@ export class GameEngine {
         dead: !a.alive, deathT: a.deadFor, deathFromX: a.fromX, deathFromZ: a.fromZ, deathHeadshot: a.head,
         deathZone: a.head ? 'head' : 'chest', deathImpulse: 2, deathLift: 0.4, deathHitOffset: 0,
         deathKickX: 0, deathKickY: 0, deathKickZ: 0, firing: a.firing, dt: dt * r.rate, skipDetail: false,
-        camDist: 3, farDetailDist: this.perfProfile.botDetailDist,
+        camDist: 3, farDetailDist: this.perfProfile.botDetailDist, simpleDist: 1e6,
       } satisfies BotPose);
       model.apply(bp);
     }
@@ -5169,6 +5202,7 @@ export class GameEngine {
     }
     let dt = (now - this.lastTime) / 1000;
     this.lastTime = now;
+    const began = performance.now();
     if (dt > MAX_DT) dt = MAX_DT;
     if (dt <= 0) return;
 
@@ -5220,6 +5254,7 @@ export class GameEngine {
     this.alpha = this.accumulator / FIXED_DT;
 
     if (!this.guard(() => this.render(dt))) fine = false;
+    this.busy += (Math.min(80, performance.now() - began) - this.busy) * 0.06;
     this.failed = fine ? 0 : this.failed + 1;
     if (this.failed > 90) this.trouble('Something in the match kept failing');
     if (this.ranFor < 10) {
@@ -5310,6 +5345,15 @@ export class GameEngine {
     this.lookOut();
     // Before the shaders are made, or every enemy's would be made twice.
     if (ACTIVE_MAP.lastStage > 0 || this.touchMode) this.showEnemies();
+    await this.still?.settleAll(breathe);
+    if (this.disposed) return;
+    // Panes and petals would otherwise be drawn twice each, back and front, to no visible gain.
+    if (this.perfProfile.id === 'turbo' || this.perfProfile.id === 'balanced') {
+      this.scene.traverse((o) => {
+        const m = (o as THREE.Mesh).material;
+        for (const one of Array.isArray(m) ? m : m ? [m] : []) if (one.transparent && one.side === THREE.DoubleSide) one.forceSinglePass = true;
+      });
+    }
     const shown: THREE.Mesh[] = [];
     const known = new Set<string>();
     const shaders: Promise<unknown>[] = [];
@@ -5321,7 +5365,7 @@ export class GameEngine {
         const on = seen && o.visible;
         const mesh = o as THREE.Mesh;
         if (mesh.material) {
-          if (on && scene === this.scene) shown.push(mesh);
+          if (on && scene === this.scene && !resting.has(mesh)) shown.push(mesh);
           // One material makes another shader for each of these.
           const g = mesh.geometry;
           const shape = `${(o as THREE.SkinnedMesh).isSkinnedMesh},${(o as THREE.InstancedMesh).isInstancedMesh},${!!(o as THREE.InstancedMesh).instanceColor},${mesh.receiveShadow},${Object.keys(g?.attributes ?? {}).sort().join()},${Object.entries(g?.morphAttributes ?? {}).map(([k, v]) => k + v.length).join()}`;
@@ -5580,6 +5624,7 @@ export class GameEngine {
       safeNext.allWeapons &&
       safeNext.startWeapon !== this.settings.startWeapon;
 
+    if (safeNext.graphics !== this.settings.graphics) this.eased = 0;
     this.settings = safeNext;
     this.perfProfile = this.profileFor(safeNext.graphics);
     const aniso = Math.min(
@@ -5589,10 +5634,7 @@ export class GameEngine {
     applyTextureAnisotropy(this.textures, aniso);
     setWeaponAnisotropy(aniso);
     setCharacterAnisotropy(aniso);
-    this.staticScene.setProfile(this.perfProfile);
-    this.grenades.setProfile(this.perfProfile);
-    this.fires.setProfile(this.perfProfile);
-    if (this.small) this.small.pixels = this.perfProfile.smallest ?? 0;
+    this.useProfile();
 
     const akOptic = safeNext.akOptic ?? false;
     const m4Optic = safeNext.m4Optic ?? true;
@@ -6062,6 +6104,7 @@ export class GameEngine {
     this.fires.dispose();
     this.grenades.dispose();
     this.fragWarning.dispose();
+    this.still?.dispose();
     this.mansion?.dispose();
     disposeGrenadeTemplates();
     this.screenFxListeners.clear();

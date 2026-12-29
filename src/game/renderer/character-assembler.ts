@@ -118,6 +118,8 @@ export class ModularOperatorRig {
   private readonly boneByName = new Map<string, THREE.Bone>();
   private kneeDrivers: KneeDriverTarget[] = [];
   private farDetail = false;
+  private onePiece: THREE.SkinnedMesh | null = null;
+  private simple = false;
   private disposed = false;
 
   constructor(baseTpl: BaseOperatorTemplate) {
@@ -187,6 +189,7 @@ export class ModularOperatorRig {
         // Clone SkinnedMesh node sharing GPU BufferGeometry & Material, with independent morphTargetInfluences
         const mesh = new THREE.SkinnedMesh(spec.templateMesh.geometry, spec.templateMesh.material);
         mesh.name = spec.templateMesh.name;
+        mesh.userData.slot = def.slot;
         mesh.position.copy(spec.templateMesh.position);
         mesh.quaternion.copy(spec.templateMesh.quaternion);
         mesh.scale.copy(spec.templateMesh.scale);
@@ -256,6 +259,37 @@ export class ModularOperatorRig {
     this.syncCouplings();
   }
 
+  /** Every part he shows right now. */
+  shownParts(): THREE.SkinnedMesh[] {
+    const out: THREE.SkinnedMesh[] = [];
+    this.root.traverseVisible((o) => {
+      if ((o as THREE.SkinnedMesh).isSkinnedMesh && o !== this.onePiece) out.push(o as THREE.SkinnedMesh);
+    });
+    return out;
+  }
+
+  /** The same man in one piece, for far off. */
+  addOnePiece(geometry: THREE.BufferGeometry): void {
+    if (this.disposed || this.onePiece) return;
+    const mesh = new THREE.SkinnedMesh(geometry, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.82, metalness: 0.04 }));
+    mesh.name = 'one-piece';
+    mesh.frustumCulled = false;
+    mesh.visible = false;
+    mesh.bind(this.skeleton, new THREE.Matrix4());
+    this.root.add(mesh);
+    this.onePiece = mesh;
+  }
+
+  /** Draw him in one piece, if there is one. Returns whether that is so now. */
+  setSimple(on: boolean): boolean {
+    const now = on && this.onePiece !== null;
+    if (now === this.simple) return now;
+    this.simple = now;
+    this.onePiece!.visible = now;
+    this.syncCouplings();
+    return now;
+  }
+
   getEquippedItemId(slot: OutfitSlotId): string | null {
     return this.equipped.get(slot)?.def.id ?? null;
   }
@@ -277,7 +311,7 @@ export class ModularOperatorRig {
       hiddenBase.delete('Body_Forearms');
     }
     this.bodyParts.forEach((node, part) => {
-      node.visible = !hiddenBase.has(part);
+      node.visible = !this.simple && !hiddenBase.has(part);
     });
 
     this.equipped.forEach(({ def, groupNodes, meshes }) => {
@@ -301,7 +335,7 @@ export class ModularOperatorRig {
         if (vis && this.farDetail && def.farCullGroups?.includes(groupName)) {
           vis = false;
         }
-        node.visible = vis;
+        node.visible = vis && !this.simple;
       });
 
       // 2. Resolve static fit morph targets (CollarTuck, WaistTuck, BootTuck, TrouserFit)
@@ -400,6 +434,7 @@ export class ModularOperatorRig {
     });
     this.equipped.clear();
     this.kneeDrivers = [];
+    (this.onePiece?.material as THREE.Material | undefined)?.dispose();
     this.skeleton.dispose();
     this.root.removeFromParent();
   }

@@ -309,6 +309,8 @@ function dyed(source: THREE.MeshStandardMaterial, cloth: Dye): THREE.MeshStandar
   const third = { value: new THREE.Color(print?.c ?? print?.b ?? hex) };
   const kind = { value: print ? PRINTS[print.print] : 0 };
   const gain = { value: 1 / light };
+  // For the far version, which has the colours painted on.
+  mat.userData.dye = { color: print ? dye.value.clone().lerp(second.value, 0.4) : dye.value, gain: gain.value };
   mat.customProgramCacheKey = () => 'strike1000-dyed-cloth-v2';
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uDye = dye;

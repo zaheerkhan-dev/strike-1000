@@ -18,6 +18,7 @@ import type { Flame, FlameField } from './flame-field';
 import type { GlassShards } from './glass-shards';
 import type { PerfProfile } from './perf-config';
 import type { Puffs } from './puffs';
+import { simpler } from './simpler';
 import { loadSkinnedCharacter, SkinnedBotRig, type SkinnedPoseInput } from './skinned-bot';
 import type { SparkCloud } from './spark-cloud';
 
@@ -80,6 +81,8 @@ export class CarFleet {
   readonly group = new THREE.Group();
   private close = new Map<Layer, THREE.InstancedMesh>();
   private far = new Map<Layer, THREE.InstancedMesh>();
+  /** Across the yard: the far ones with most of their triangles gone. */
+  private tiny = new Map<Layer, THREE.InstancedMesh>();
   private shadows: THREE.InstancedMesh;
   private skids: THREE.InstancedMesh;
   private nextSkid = 0;
@@ -166,6 +169,21 @@ export class CarFleet {
     };
     build(false, this.close);
     build(true, this.far);
+    for (const [layer, mesh] of this.far) {
+      // Until the thinner one is there, and for what is thin already, the far one does.
+      this.tiny.set(layer, mesh);
+      void simpler(mesh.geometry, 0.22, 0.05).then((geo) => {
+        if (!geo || !this.group.parent) return;
+        const thin = new THREE.InstancedMesh(geo, mesh.material, mesh.instanceMatrix.count);
+        thin.count = 0;
+        thin.frustumCulled = false;
+        thin.renderOrder = mesh.renderOrder;
+        thin.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+        thin.setColorAt(0, this.c.setHex(0xffffff));
+        this.tiny.set(layer, thin);
+        this.group.add(thin);
+      });
+    }
 
     const flat = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
     const shade = new THREE.MeshBasicMaterial({ color: 0x05060a, alphaMap: shadowTexture(), transparent: true, opacity: 0.72, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
@@ -193,6 +211,10 @@ export class CarFleet {
     };
     cars.onGlass = (v) => this.shatter(v);
     cars.onWreck = (v) => this.wreck(v);
+  }
+
+  setProfile(profile: PerfProfile): void {
+    this.profile = profile;
   }
 
   /** Everything that has to be there before the first drive. */
@@ -232,7 +254,7 @@ export class CarFleet {
   }
 
   update(dt: number, alpha: number, time: number, camera: THREE.Camera, frustum: THREE.Frustum): void {
-    for (const set of [this.close, this.far]) for (const mesh of set.values()) mesh.count = 0;
+    for (const set of [this.close, this.far, this.tiny]) for (const mesh of set.values()) mesh.count = 0;
     this.shadows.count = 0;
     this.kick *= Math.exp(-6 * dt);
     const eye = camera.position;
@@ -242,13 +264,15 @@ export class CarFleet {
       this.ball.center.set(v.x, v.y + 0.6, v.z);
       this.ball.radius = 3;
       if (v !== this.cars.driving && !frustum.intersectsSphere(this.ball)) continue;
-      const near = Math.hypot(v.x - eye.x, v.z - eye.z) < (this.profile.lite ? (v === this.cars.driving ? 1e3 : 3) : this.profile.phone ? FAR * 0.3 : lean ? FAR * 0.55 : FAR);
-      this.drawCar(v, alpha, near ? this.close : this.far, near);
+      const away = Math.hypot(v.x - eye.x, v.z - eye.z);
+      const near = away < (this.profile.lite ? (v === this.cars.driving ? 1e3 : 3) : this.profile.phone ? FAR * 0.3 : lean ? FAR * 0.55 : FAR);
+      const thin = away > (this.profile.lite ? 7 : this.profile.phone ? 11 : lean ? 18 : 34);
+      this.drawCar(v, alpha, near ? this.close : thin ? this.tiny : this.far, near);
     }
     this.stepLoose(dt);
     this.stepDriver(alpha, time);
     this.tracks(dt);
-    for (const set of [this.close, this.far]) {
+    for (const set of [this.close, this.far, this.tiny]) {
       for (const mesh of set.values()) {
         mesh.visible = mesh.count > 0;
         if (!mesh.visible) continue;

@@ -147,7 +147,8 @@ function Pad({ id, x, y, size, icon: Glyph, name, tone = 'default', opacity = 1,
       className="touch-pad absolute select-none"
       style={{ ...anchorStyle(x, y), width: size, height: size, opacity, pointerEvents: 'auto', touchAction: 'none' }}
       onPointerDown={(e) => {
-        if (pointer.current !== -1) return;
+        // The first finger on the glass while we think one is down: its lift got lost, so start afresh.
+        if (pointer.current !== -1 && !e.isPrimary) return;
         e.preventDefault();
         e.stopPropagation();
         try {
@@ -354,6 +355,8 @@ export function TouchControls({
   const knobRef = useRef<HTMLDivElement | null>(null);
   const joyPointer = useRef<number | null>(null);
   const joyCentre = useRef({ x: 0, y: 0, r: 1 });
+  /** Where the thumb is, so that it still counts when you come back to life. */
+  const joyThumb = useRef({ x: 0, y: 0 });
   /** Thumb pushed up to the runner: let go now and you keep running. */
   const runReady = useRef(false);
   const [running, setRunning] = useState(false);
@@ -413,10 +416,13 @@ export function TouchControls({
     const root = rootRef.current;
     if (!base || !root) return;
     const r = root.getBoundingClientRect();
-    base.style.left = at ? `${at.x - r.left}px` : `${layout.stick.x * 100}%`;
-    base.style.top = at ? `${at.y - r.top}px` : `${layout.stick.y * 100}%`;
+    // Never half off the screen, however close to the edge the thumb lands.
+    const half = stickPx / 2;
+    const inside = (v: number, size: number): number => Math.max(half, Math.min(size - half, v));
+    base.style.left = at ? `${inside(at.x - r.left, r.width)}px` : `${layout.stick.x * 100}%`;
+    base.style.top = at ? `${inside(at.y - r.top, r.height)}px` : `${layout.stick.y * 100}%`;
     base.dataset.held = String(at !== null);
-  }, [layout.stick.x, layout.stick.y]);
+  }, [layout.stick.x, layout.stick.y, stickPx]);
 
   const dropStick = useCallback(() => {
     joyPointer.current = null;
@@ -425,17 +431,17 @@ export function TouchControls({
     placeStick(null);
   }, [placeStick]);
 
-  // Dying, or getting in or out of a car, ends whatever the left thumb was doing.
+  const dropRef = useRef(dropStick);
+  dropRef.current = dropStick;
+  // Getting in or out of a car ends whatever the left thumb was doing.
   useEffect(() => {
-    dropStick();
-    setRunning(false);
-    showRun('off');
+    dropRef.current();
     wheel.current = { gas: 0, steer: 0 };
     engine.clearTouchMove();
-    setCrouchState(false);
-  }, [ts.alive, ts.driving, engine, setCrouchState, dropStick, showRun]);
+  }, [ts.driving, engine]);
 
   const moveStick = (clientX: number, clientY: number): void => {
+    joyThumb.current = { x: clientX, y: clientY };
     const c = joyCentre.current;
     const dx = clientX - c.x;
     const dy = clientY - c.y;
@@ -451,8 +457,21 @@ export function TouchControls({
     if (knobRef.current) knobRef.current.style.transform = `translate(${dx * k}px, ${dy * k}px)`;
   };
 
+  // Dying does not lift the thumb. Whoever keeps it down walks on the moment they are back.
+  const moveRef = useRef(moveStick);
+  moveRef.current = moveStick;
+  useEffect(() => {
+    setRunning(false);
+    setCrouchState(false);
+    if (joyPointer.current !== null) moveRef.current(joyThumb.current.x, joyThumb.current.y);
+    else {
+      engine.clearTouchMove();
+      showRun('off');
+    }
+  }, [ts.alive, engine, setCrouchState, showRun]);
+
   const onStickDown = (e: React.PointerEvent<HTMLDivElement>): void => {
-    if (joyPointer.current !== null) return;
+    if (joyPointer.current !== null && !e.isPrimary) return;
     e.preventDefault();
     e.stopPropagation();
     joyPointer.current = e.pointerId;
@@ -498,7 +517,7 @@ export function TouchControls({
 
   /* ------------------------------------------------------------------ look */
   const onLookDown = (e: React.PointerEvent<HTMLDivElement>): void => {
-    if (lookPointer.current !== null) return;
+    if (lookPointer.current !== null && !e.isPrimary) return;
     lookPointer.current = e.pointerId;
     lookLast.current = { x: e.clientX, y: e.clientY };
     try {
@@ -622,7 +641,7 @@ export function TouchControls({
       {/* full-frame look surface — sits under every control */}
       <div
         className="absolute inset-0"
-        style={{ pointerEvents: ts.alive ? 'auto' : 'none', touchAction: 'none' }}
+        style={{ pointerEvents: 'auto', touchAction: 'none' }}
         onPointerDown={onLookDown}
         onPointerMove={onLookMove}
         onPointerUp={onLookUp}
@@ -630,8 +649,9 @@ export function TouchControls({
         onLostPointerCapture={onLookUp}
       />
 
-      {/* -------------------------------------------------------- joystick */}
-      {ts.alive && !ts.driving && (
+      {/* Joystick. It stays through death: a touch belongs to whatever it first landed on, so a
+          thumb put down before a new stick appears would do nothing until it was lifted. */}
+      {!ts.driving && (
         <>
           <div
             data-testid="stick-zone"

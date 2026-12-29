@@ -10,6 +10,8 @@
  * tactical crouching, hit flinch, reload motion, and stable 15-particle Verlet
  * ragdoll deaths.
  */
+import { farSoldier } from './far-soldier';
+import { simpler } from './simpler';
 import * as THREE from '../three';
 import { CEILING_Y } from '../constants';
 import { SOLIDS } from '../map/active-map';
@@ -1515,6 +1517,10 @@ export interface BotPose {
   camDist?: number;
   /** Profile distance threshold (m) beyond which sub-pixel accessories & knee morphs throttle. */
   farDetailDist?: number;
+  /** Further off than this he is drawn in one piece. Zoomed in, he counts as closer. */
+  simpleDist?: number;
+  /** How much bigger the scope makes things; 1 without one. */
+  zoom?: number;
 }
 
 export class BotModel {
@@ -1546,6 +1552,7 @@ export class BotModel {
 
   /** High-detail rigged PBR SkinnedMesh (swaps in automatically when modular assets load). */
   private skinned: SkinnedBotRig | null = null;
+  private simple = false;
   private socketWeaponMode = false;
   private procMeshes: THREE.Mesh[] = [];
   private disposed = false;
@@ -1760,7 +1767,11 @@ export class BotModel {
         this.ragPoseDirty = true;
         this.skinned.applyFromRagdoll(this.rag, this.group.position.x, this.group.position.z);
       }
-      return pSocket;
+      const { operator } = this.skinned;
+      const pFar = farSoldier(cached, () => operator.shownParts(), operator.skeleton).then((geo) => {
+        if (geo && !this.disposed) operator.addOnePiece(geo);
+      });
+      return Promise.all([pSocket, pFar]).then(() => undefined);
     });
     const pWep = this.ensureWeaponGlb(initialWeapon);
     this.ready = Promise.all([pChar, pWep]).then(() => undefined);
@@ -1893,6 +1904,23 @@ export class BotModel {
     void this.ensureWeaponGlb(id);
   }
 
+  /** One piece from afar, all his parts close up. */
+  private setSimple(p: BotPose): void {
+    const far = (p.camDist ?? 0) / Math.max(1, p.zoom ?? 1) > (p.simpleDist ?? 1e6) + (this.simple ? -1 : 1);
+    const now = this.skinned?.operator.setSimple(far) ?? false;
+    if (now === this.simple) return;
+    this.simple = now;
+    this.gunGlbNodes.forEach((node) => node.traverse((o) => {
+      const mesh = o as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      const full = (mesh.userData.full ??= mesh.geometry) as THREE.BufferGeometry;
+      if (!now) mesh.geometry = full;
+      else void simpler(full, 0.16, 0.05).then((geo) => {
+        if (geo && this.simple && !this.disposed) mesh.geometry = geo;
+      });
+    }));
+  }
+
   /** World-space position of the rifle barrel tip, for accurate tracer spawn. */
   getMuzzleWorldPos(out: { x: number; y: number; z: number }): boolean {
     if (!this.gunAttached || !this.group.visible) return false;
@@ -1964,6 +1992,7 @@ export class BotModel {
     this.group.position.set(p.x, p.dead && this.rag.ready ? 0 : (p.y ?? 0), p.z);
 
     if (p.dead) {
+      this.setSimple(p);
       this.applyDeath(p);
       return;
     }
@@ -1993,6 +2022,7 @@ export class BotModel {
     this.root.visible = true;
     this.shadow.visible = true;
     this.lastSkipDetail = false;
+    this.setSimple(p);
 
     /* ---- Fast path: Baked 20-clip V9 OperatorAnimator + WeaponSocket ---- */
     if (this.skinned?.animator && this.socketWeaponMode) {

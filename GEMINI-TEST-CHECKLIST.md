@@ -118,3 +118,14 @@ For every problem, write: what you did, what you saw, what you expected, and any
 - [ ] Weak phone: far guns, small items and shadows look plainer but nothing important is missing.
 - [ ] Close the browser during loading, open again: the game starts, maybe in lighter graphics. Changing Graphics resets that.
 - [ ] Computer: graphics look the same as before.
+
+## Speed and the joystick after respawn
+
+- [ ] Phone: die with the left thumb still down. You walk on by yourself when you are back, and the stick never disappears.
+- [ ] Phone: put the thumb down in the very moment you come back. You can move at once.
+- [ ] Old phone and weak PC, The Long Second: smooth in the garden, at the pool, driving, and through the bomb.
+- [ ] Weak PC on High: after some seconds of lag the game goes simpler by itself, and starts that way next match. Picking graphics by hand sets it back.
+- [ ] Doors, bottles, cups, chairs and lamps: nothing missing, doubled or left behind when it moves, breaks or is kicked.
+- [ ] Soldiers from close to far: no jump when they turn simpler. Through the scope they are detailed.
+- [ ] Trees, palms and cars far off: nothing blinks or vanishes.
+- [ ] `npm run perf` and `npm run perf -- balanced` say ok everywhere.

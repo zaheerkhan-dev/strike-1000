@@ -38,6 +38,8 @@ export interface PerfProfile {
   readonly brazierSmokeWisps: boolean;
   /** Volumetric smoke puffs per M18 smoke cloud (all packed into 1 instanced draw call). */
   readonly smokePuffsPerCloud: number;
+  /** Metres beyond which a soldier is drawn in one piece. */
+  readonly simpleDist: number;
   /** Distance (m) within which bots run full 2-bone IK every frame. */
   readonly botIkFullDist: number;
   /** Distance (m) beyond which modular bots cull sub-pixel accessories (mic/holster) & knee morphs. */
@@ -62,6 +64,7 @@ export const PERF_PROFILES: Record<GraphicsMode, PerfProfile> = {
     brazierEmberRate: 16,
     brazierSmokeWisps: true,
     smokePuffsPerCloud: 38,
+    simpleDist: 60,
     botIkFullDist: 32,
     botDetailDist: 28,
     flashSnapWidth: 384,
@@ -81,6 +84,7 @@ export const PERF_PROFILES: Record<GraphicsMode, PerfProfile> = {
     brazierEmberRate: 12,
     brazierSmokeWisps: true,
     smokePuffsPerCloud: 30,
+    simpleDist: 38,
     botIkFullDist: 24,
     botDetailDist: 20,
     flashSnapWidth: 320,
@@ -100,6 +104,8 @@ export const PERF_PROFILES: Record<GraphicsMode, PerfProfile> = {
     brazierEmberRate: 8,
     brazierSmokeWisps: true,
     smokePuffsPerCloud: 24,
+    simpleDist: 24,
+    smallest: 2.5,
     botIkFullDist: 19,
     botDetailDist: 14,
     flashSnapWidth: 256,
@@ -119,6 +125,8 @@ export const PERF_PROFILES: Record<GraphicsMode, PerfProfile> = {
     brazierEmberRate: 4,
     brazierSmokeWisps: false,
     smokePuffsPerCloud: 18,
+    simpleDist: 16,
+    smallest: 4,
     botIkFullDist: 15,
     botDetailDist: 0,
     flashSnapWidth: 224,
@@ -142,13 +150,13 @@ export function resolvePerfProfile(mode: string | undefined): PerfProfile {
 export function forPhone(p: PerfProfile, lite: boolean): PerfProfile {
   if (lite) {
     return {
-      ...PERF_PROFILES.turbo, lite: true, phone: true, smallest: 14, maxDpr: 1, minDpr: 0.55, botDetailDist: 7, botIkFullDist: 9,
+      ...PERF_PROFILES.turbo, lite: true, phone: true, smallest: 14, maxDpr: 1, minDpr: 0.55, botDetailDist: 7, botIkFullDist: 9, simpleDist: 7,
       arenaPointLights: 1, brazierMaxDist: 16, brazierEmberRate: 0, smokePuffsPerCloud: 10,
     };
   }
   const sharp: Record<GraphicsMode, number> = { turbo: 1.25, balanced: 1.5, high: 1.75, ultra: 2.2 };
   const smallest: Record<GraphicsMode, number> = { turbo: 9, balanced: 7, high: 5, ultra: 3 };
-  return { ...p, phone: true, smallest: smallest[p.id], maxDpr: sharp[p.id], minDpr: Math.min(0.8, p.minDpr), botDetailDist: Math.max(10, p.botDetailDist) };
+  return { ...p, phone: true, simpleDist: Math.min(20, p.simpleDist * 0.75), smallest: smallest[p.id], maxDpr: sharp[p.id], minDpr: Math.min(0.8, p.minDpr), botDetailDist: Math.max(10, p.botDetailDist) };
 }
 
 /**
@@ -161,6 +169,8 @@ export class DynamicResolutionGovernor {
   private profile: PerfProfile;
   private deviceDpr: number;
   private enabled: boolean;
+  /** The processor is what is slow, not the graphics card: a blurrier picture hardly helps. */
+  cpuBound = false;
   private currentDpr: number;
   private emaMs = 16.0;
   private cooldown = 0.8;
@@ -193,9 +203,14 @@ export class DynamicResolutionGovernor {
     return this.currentDpr;
   }
 
-  /** As blurred as this setting goes, and still slow. */
+  private get floor(): number {
+    const cap = Math.min(this.deviceDpr, this.profile.maxDpr);
+    return Math.min(cap, Math.max(this.profile.minDpr, this.cpuBound ? cap * 0.8 : 0));
+  }
+
+  /** As blurred as it is worth going on this setting, and still well under 60. */
   get spent(): boolean {
-    return this.emaMs > 30 && this.currentDpr <= Math.min(this.deviceDpr, this.profile.minDpr) + 0.02;
+    return this.emaMs > 21.5 && this.currentDpr <= this.floor + 0.02;
   }
 
   /** Feed raw wall-clock frame ms; returns new DPR only when hysteresis trips. */
@@ -210,7 +225,7 @@ export class DynamicResolutionGovernor {
     }
 
     const maxCap = Math.min(this.deviceDpr, this.profile.maxDpr);
-    const minCap = Math.min(maxCap, this.profile.minDpr);
+    const minCap = this.floor;
 
     if (this.emaMs > 19.2 && this.currentDpr > minCap + 0.01) {
       this.slowStreak++;
