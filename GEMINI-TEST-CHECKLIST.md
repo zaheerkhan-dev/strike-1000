@@ -86,11 +86,23 @@ For every problem, write: what you did, what you saw, what you expected, and any
 - [ ] Easy, medium, hard and pro each feel clearly harder than the one before, and none of them kills you the moment you are seen.
 
 ## Shotgun, knife, fire bomb, supply drop
-- [ ] Shotgun (9): pump after each shot, shells go in one at a time, firing stops the reload. Left hand sits on the pump, fingers hold the shell.
+- [ ] Shotgun (6): pump after each shot, shells go in one at a time, firing stops the reload. Left hand sits on the pump, fingers hold the shell.
 - [ ] Shotgun damage: deadly up close, weak past 20 m. Bots with it come closer first.
-- [ ] Knife (X or 0): left click slashes, right click stabs, a stab in the back kills. Wrist and arm angles look natural, also on your body in replays.
+- [ ] Knife (Q, also X or 0): left click slashes, right click stabs, a stab in the back kills. Wrist and arm angles look natural, also on your body in replays.
 - [ ] Knife: faster running, bots do not hear a miss, no ammo shown.
 - [ ] Fire bomb (B or G): breaks on landing, fire spreads on the floor only, burns about 7 s, smoke puts it out, bots run out of it and go round.
 - [ ] Fire is not too bright and does not cost many frames.
 - [ ] Supply drop (mansion): plane after about 50 s, crate by parachute, E opens it, bots go for it too. Shoot the parachute: it falls fast.
-- [ ] Every key: 1-5, 9, X, 0, 6-8, B, G, Q, mouse wheel. Touch buttons reach all of them.
+- [ ] Every key: guns 1-6, knife Q, grenades 7-9 and B, G, mouse wheel (guns only). Touch buttons reach all of them.
+
+## Keys, butterflies, parked cars and phones
+- [ ] Q brings the knife out from any gun or grenade; Q again brings the same gun back.
+- [ ] Butterflies are spread over the hedges, trellises and planters, fly about and land. None fly through walls.
+- [ ] No car starts in or against a wall, before or after the bomb. Car corners stop at walls when you drive into them at an angle.
+- [ ] A car left jammed against a wall is back at its parking place later, and you never see it jump.
+- [ ] Phone: enemies look clearly bigger than before, with a red edge and a red mark. No mark through walls or smoke.
+- [ ] Phone: view slows and follows near an enemy, and never moves when both thumbs are off. Try Soft, Strong and Off.
+- [ ] Phone: slow drag aims finely, a flick turns you round. View Width and Auto Fire in Touch settings work.
+- [ ] Phone: no buttons overlap on a small phone, a long phone with a notch, and a tablet. All five layouts and the editor.
+- [ ] Phone: gun card (tap = all guns, right half = swap), knife, grenades, handbrake in the car, push far up to keep running.
+- [ ] Phone: sharp picture and still smooth on a middling phone.

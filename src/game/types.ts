@@ -181,6 +181,8 @@ export interface MatchSettings {
   sensitivity: number;
   zoomSensRatio: number;
   baseFov: number;
+  /** The same for phones, measured side to side: their screens are far too wide for the other one. */
+  touchFov: number;
   volume: number;
   /** The mansion's party song, on top of the master volume. */
   music: number;
@@ -212,6 +214,10 @@ export interface MatchSettings {
   /** 0 = raw/responsive, 1 = heavy smoothing. */
   gyroSmooth: number;
   aimAssist: AimAssist;
+  /** Phones: shoot by itself while the crosshair is on an enemy. */
+  autoFire: boolean;
+  /** Which set of phone defaults these settings started from. */
+  phoneTune: number;
   /** Thumb-look angular rate, independent of the mouse `sensitivity`. */
   touchSens: number;
   /** 0 = linear, 1 = strong flick acceleration. */
@@ -256,6 +262,11 @@ export interface TouchState {
   activeGrenade: GrenadeKind | null;
   grenades: GrenadeInventory;
   priming: boolean;
+  /** The gun a swap brings back, if there is one. */
+  other: WeaponId | null;
+  driving: boolean;
+  /** How far a reload has come, 0..1. */
+  reload: number;
 }
 
 export const DEFAULT_SETTINGS: MatchSettings = {
@@ -273,6 +284,7 @@ export const DEFAULT_SETTINGS: MatchSettings = {
   sensitivity: 2.2,
   zoomSensRatio: 1.0,
   baseFov: 75,
+  touchFov: 84,
   volume: 0.6,
   music: 0.5,
   muted: false,
@@ -289,6 +301,8 @@ export const DEFAULT_SETTINGS: MatchSettings = {
   gyroSensScope: 0.7,
   gyroSmooth: 0.35,
   aimAssist: 'off',
+  autoFire: false,
+  phoneTune: 0,
   touchSens: 3.6,
   touchAccel: 0.25,
   crouchMode: 'toggle',

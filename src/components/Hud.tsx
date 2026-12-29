@@ -20,9 +20,9 @@ const GRENADE_SLOTS: {
   fullName: string;
   color: string;
 }[] = [
-  { kind: 'he', keyNum: '6', label: 'HE', fullName: 'M67 FRAG', color: '#f59e0b' },
-  { kind: 'flash', keyNum: '7', label: 'STUN', fullName: 'M84 STUN', color: '#7dd3fc' },
-  { kind: 'smoke', keyNum: '8', label: 'SMOKE', fullName: 'M18 SMOKE', color: '#cbd5e1' },
+  { kind: 'he', keyNum: '7', label: 'HE', fullName: 'M67 FRAG', color: '#f59e0b' },
+  { kind: 'flash', keyNum: '8', label: 'STUN', fullName: 'M84 STUN', color: '#7dd3fc' },
+  { kind: 'smoke', keyNum: '9', label: 'SMOKE', fullName: 'M18 SMOKE', color: '#cbd5e1' },
   { kind: 'fire', keyNum: 'B', label: 'FIRE', fullName: 'FIRE BOMB', color: '#ff7a3d' },
 ];
 
@@ -93,14 +93,15 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
     };
   }, [engine]);
 
-  const gap = Math.max(4, Math.min(46, 4 + snap.spread * 620));
+  // Pixels per radian: a phone is lower, but its view is much closer in.
+  const gap = Math.max(4, Math.min(46, 4 + snap.spread * (compact ? 470 : 620)));
   const sniperScoped = snap.weapon === 5 && snap.scoped > 0;
   const rifleAds = snap.weapon !== 5 && snap.scoped > 0;
   const lowHp = snap.health <= 35;
   const hpPct = Math.max(0, Math.min(100, snap.health));
   const armorPct = Math.max(0, Math.min(100, snap.armor));
   const hpBarColor = hpPct <= 30 ? '#f05a4a' : hpPct <= 55 ? '#f5a623' : '#f4f6f8';
-  const radarSize = compact ? 92 : 148;
+  const radarSize = compact ? 96 : 148;
   const isFfa = snap.mode === 'FFA';
 
   const roundLabel =
@@ -240,34 +241,17 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
   );
 
   const vitalsCompact = (
-    <div className="hud-plate flex w-[100px] flex-col gap-1 px-2 py-1.5">
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-1">
-          <Heart size={10} className={lowHp ? 'hp-critical text-[#f05a4a]' : 'text-[#f4f6f8]'} />
-          <span
-            className="hud-value text-[14px] font-bold"
-            style={{ color: lowHp ? '#f05a4a' : '#f8fafc' }}
-          >
-            {snap.health}
-          </span>
+    <div className="flex w-[196px] items-center gap-1.5" style={{ textShadow: '0 1px 4px rgba(0,0,0,0.95)' }}>
+      <Heart size={12} className={lowHp ? 'hp-critical text-[#f05a4a]' : 'text-[#f4f6f8]'} />
+      <span className="hud-value text-[15px] font-bold leading-none" style={{ color: lowHp ? '#ff6a58' : '#ffffff' }}>
+        {snap.health}
+      </span>
+      <div className="flex flex-1 flex-col gap-[2px]">
+        <div className="hud-bar-track h-[6px]">
+          <div className="hud-bar-fill" style={{ width: `${hpPct}%`, backgroundColor: hpBarColor }} />
         </div>
-        <div className="flex items-center gap-1">
-          <Shield size={9} className="text-[var(--orunk-ct)]" />
-          <span className="hud-value text-[12px] font-semibold text-[#cfe6fa]">{snap.armor}</span>
-        </div>
-      </div>
-      <div className="flex gap-1">
-        <div className="hud-bar-track h-[4px] flex-[2]">
-          <div
-            className="hud-bar-fill"
-            style={{ width: `${hpPct}%`, backgroundColor: hpBarColor }}
-          />
-        </div>
-        <div className="hud-bar-track h-[4px] flex-1">
-          <div
-            className="hud-bar-fill"
-            style={{ width: `${armorPct}%`, backgroundColor: '#5aa9f0' }}
-          />
+        <div className="hud-bar-track h-[3px]">
+          <div className="hud-bar-fill" style={{ width: `${armorPct}%`, backgroundColor: '#5aa9f0' }} />
         </div>
       </div>
     </div>
@@ -385,7 +369,7 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
                           color: eq ? 'var(--orunk-accent)' : '#cbd5e1',
                         }}
                       >
-                        {id === KNIFE ? 'X' : WEAPONS[id].slot} {WEAPONS[id].short}
+                        {id === KNIFE ? 'Q' : WEAPONS[id].slot} {WEAPONS[id].short}
                       </span>
                     );
                   })}
@@ -760,14 +744,19 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
       {compact ? (
         <>
           <div
-            className="absolute left-2 top-2 z-20 flex flex-col items-start gap-1.5"
-            style={{ pointerEvents: 'none' }}
+            className="absolute z-20"
+            style={{ pointerEvents: 'none', left: 'calc(env(safe-area-inset-left, 0px) + 8px)', top: 'calc(env(safe-area-inset-top, 0px) + 8px)' }}
           >
             {radarBlock}
+          </div>
+          {/* The gun, its bullets and the grenades live on the touch controls themselves. */}
+          <div className="absolute left-1/2 -translate-x-1/2" style={{ bottom: 'calc(env(safe-area-inset-bottom, 0px) + 5px)' }}>
             {vitalsCompact}
           </div>
-          <div className="absolute right-2 top-[56px] flex w-[186px] flex-col items-end gap-1">
-            {ammoBlock}
+          <div
+            className="absolute flex flex-col items-end gap-1"
+            style={{ right: 'calc(env(safe-area-inset-right, 0px) + 62px)', top: 'calc(env(safe-area-inset-top, 0px) + 8px)' }}
+          >
             {feedBlock}
           </div>
         </>
@@ -935,9 +924,9 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
               </span>
               {!compact && (
                 <div className="flex items-center gap-2 text-[9px] text-[var(--orunk-muted)]">
-                  <span><span className="keycap mr-1">1–5 · 9</span>GUNS</span>
-                  <span><span className="keycap mr-1">X</span>KNIFE</span>
-                  <span><span className="keycap mr-1">6–8 · B</span>GRENADES</span>
+                  <span><span className="keycap mr-1">1–6</span>GUNS</span>
+                  <span><span className="keycap mr-1">Q</span>KNIFE</span>
+                  <span><span className="keycap mr-1">7–9 · B</span>GRENADES</span>
                   <span><span className="keycap mr-1">V</span>SUPPRESSOR</span>
                   <span><span className="keycap mr-1">R</span>RELOAD</span>
                   {snap.mansion && <span><span className="keycap mr-1">E</span>USE</span>}

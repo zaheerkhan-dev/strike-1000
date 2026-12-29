@@ -129,6 +129,16 @@ export function resolvePerfProfile(mode: string | undefined): PerfProfile {
 }
 
 /**
+ * A phone screen is small but very fine: one pixel per point is a blur, and an
+ * enemy across the garden is made of that blur. So start sharp, and let the
+ * governor take it back on a slow phone.
+ */
+export function forPhone(p: PerfProfile): PerfProfile {
+  const sharp: Record<GraphicsMode, number> = { turbo: 1.5, balanced: 1.75, high: 2, ultra: 2.4 };
+  return { ...p, maxDpr: sharp[p.id], minDpr: Math.max(0.9, p.minDpr), botDetailDist: Math.max(12, p.botDetailDist), botIkFullDist: Math.max(18, p.botIkFullDist) };
+}
+
+/**
  * Hysteresis-protected Dynamic Resolution Scaling (DRS) governor.
  * Steps DPR down cleanly when sustained frame time exceeds 19.2 ms (< 52 fps),
  * and recovers sharpness slowly after sustained >= 58 fps headroom (< 17.2 ms)

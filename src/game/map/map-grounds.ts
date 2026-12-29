@@ -121,9 +121,9 @@ export function groundsObstacles({ B, both, mx }: Kit): [string, Box[]][] {
   };
   // Guests' cars: parked at the edges of the forecourt, and more left along the lanes and the road.
   const parked: [string, number, number, boolean][] = [
-    ['sports', 12.4, -29, false], ['vintage', 3.6, ROAD_WALL + 2.4, false], ['taxi', 43.4, ROAD_WALL + 2.4, true],
-    ['sports', 38.6, -13.6, true], ['vintage', 20.2, -10.6, false], ['vintage', 24.2, ROAD_WALL - 7.9, true], ['sports', 34, ROAD_WALL - 5.1, false],
-    ['taxi', 41.6, -29.5, true],
+    ['sports', 12.4, -30.6, false], ['vintage', 6.4, ROAD_WALL + 6.6, false], ['taxi', 43.4, ROAD_WALL + 2.4, true],
+    ['sports', 39.6, -12.2, true], ['vintage', 28, -29.4, false], ['vintage', 24.2, ROAD_WALL - 7.9, true], ['sports', 32.4, ROAD_WALL - 5.1, false],
+    ['taxi', 41.6, -33, true],
   ];
   parked.forEach(([kind, x, z, flip], i) => {
     const boxes = drivable(x, z, flip);

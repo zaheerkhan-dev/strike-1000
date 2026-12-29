@@ -266,8 +266,7 @@ export const WEAPONS: Record<WeaponId, WeaponSpec> = {
     id: 6,
     name: 'Pump Shotgun',
     short: 'SHOTGUN',
-    // 6, 7 and 8 are the grenades.
-    slot: 9,
+    slot: 6,
     auto: false,
     mag: 7,
     reserve: 28,

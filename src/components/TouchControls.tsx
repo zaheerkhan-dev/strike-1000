@@ -9,12 +9,13 @@ import {
   Pause,
   Repeat,
   RotateCw,
+  Sword,
   VolumeX,
   ZoomIn,
   type LucideIcon,
 } from 'lucide-react';
 import type { GameEngine } from '../game/engine/game-engine';
-import type { MatchSettings, TouchState, WeaponId } from '../game/types';
+import type { GrenadeKind, MatchSettings, TouchState, WeaponId } from '../game/types';
 import { KnifeIcon } from './KnifeIcon';
 import { KNIFE, WEAPON_ORDER, WEAPONS } from '../game/weapons/weapon-specs';
 import { readStick } from '../game/input/touch-input';
@@ -24,13 +25,15 @@ import { FIRE_DRAG_SLOP, TOUCH_TAP_SLOP } from '../game/constants';
 import {
   STICK_BASE,
   padSize,
+  screenScale,
   type TouchActionId,
   type TouchButtonDef,
   type TouchLayout,
 } from '../game/input/touch-layout';
 
-const WEAPON_IDS: WeaponId[] = WEAPON_ORDER;
-const HINT_KEY = 'strike1000.hintSeen.v1';
+const GUNS: WeaponId[] = WEAPON_ORDER.filter((id) => id !== KNIFE);
+const NADE_NAMES: Record<GrenadeKind, string> = { he: 'FRAG', flash: 'STUN', smoke: 'SMOKE', fire: 'FIRE' };
+const HINT_KEY = 'strike1000.hintSeen.v2';
 
 export const GLYPHS: Record<GlyphKey, LucideIcon> = {
   crosshair: Crosshair,
@@ -45,6 +48,7 @@ export const GLYPHS: Record<GlyphKey, LucideIcon> = {
   pause: Pause,
   grid: Crosshair,
   flame: Flame,
+  knife: Sword,
 };
 
 /** `left/top` percentages of the safe frame, centred on the anchor point. */
@@ -57,6 +61,12 @@ interface PadProps {
   def: TouchButtonDef;
   active?: boolean;
   dim?: boolean;
+  scale: number;
+  /** Says what the button does right now, when that is not its usual job. */
+  label?: string;
+  sub?: string;
+  /** Asks to be pressed. */
+  urgent?: boolean;
   onDown?: () => void;
   onUp?: () => void;
   onTap?: () => void;
@@ -64,10 +74,10 @@ interface PadProps {
   onDrag?: (dx: number, dy: number) => void;
 }
 
-function Pad({ def, active = false, dim = false, onDown, onUp, onTap, onDrag }: PadProps) {
+function Pad({ def, active = false, dim = false, scale, label, sub, urgent = false, onDown, onUp, onTap, onDrag }: PadProps) {
   const meta = actionMeta(def.id);
   const Glyph = GLYPHS[meta.glyph];
-  const size = padSize(def.id, def);
+  const size = padSize(def.id, def, scale);
   const [held, setHeld] = useState(false);
 
   const pointer = useRef(-1);
@@ -78,7 +88,8 @@ function Pad({ def, active = false, dim = false, onDown, onUp, onTap, onDrag }: 
     <button
       type="button"
       disabled={dim}
-      aria-label={meta.label}
+      aria-label={label ?? meta.label}
+      data-urgent={urgent}
       data-held={held}
       data-active={active}
       data-tone={meta.tone}
@@ -147,76 +158,130 @@ function Pad({ def, active = false, dim = false, onDown, onUp, onTap, onDrag }: 
       onContextMenu={(e) => e.preventDefault()}
     >
       <span className="touch-pad-glyph">
-        <Glyph size={Math.max(13, Math.round(size * 0.3))} />
+        <Glyph size={Math.max(16, Math.round(size * 0.36))} />
       </span>
-      <span className="touch-pad-label">{meta.label}</span>
+      <span className="touch-pad-label">{label ?? meta.label}</span>
+      {sub && <span className="touch-pad-sub">{sub}</span>}
     </button>
   );
 }
 
-/* ----------------------------------------------------------- weapon strip */
-function WeaponStrip({
-  def,
-  engine,
-  weapon,
-  activeWeapon,
-  allWeapons,
-  startWeapon,
-}: {
+/* ------------------------------------------------------------ weapon card */
+/** The gun in your hands with its bullets, the one you had before, and all of them on a tap. */
+function WeaponCard({ def, engine, ts, scale, allWeapons, startWeapon }: {
   def: TouchButtonDef;
   engine: GameEngine;
-  weapon: WeaponId;
-  activeWeapon: WeaponId | null;
+  ts: TouchState;
+  scale: number;
   allWeapons: boolean;
   startWeapon: WeaponId;
 }) {
-  const tapStart = useRef({ id: -1, x: 0, y: 0 });
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    const id = window.setTimeout(() => setOpen(false), 4000);
+    return () => window.clearTimeout(id);
+  }, [open]);
+  const press = (fn: () => void) => ({
+    onPointerDown: (e: React.PointerEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      fn();
+    },
+    onContextMenu: (e: React.MouseEvent) => e.preventDefault(),
+  });
+  const spec = WEAPONS[ts.weapon];
+  const knife = ts.weapon === KNIFE;
+  const nade = ts.activeGrenade;
+  const low = !knife && !nade && ts.mag <= Math.ceil(spec.mag * 0.2);
   return (
     <div
-      className="absolute flex items-center gap-1"
-      style={{
-        ...anchorStyle(def.x, def.y),
-        transform: `translate(-50%,-50%) scale(${def.size})`,
-        opacity: def.opacity,
-        pointerEvents: 'auto',
-      }}
+      className="absolute flex flex-col items-center"
+      style={{ ...anchorStyle(def.x, def.y), transform: `translate(-50%,-50%) scale(${def.size * scale})`, opacity: def.opacity, pointerEvents: 'auto' }}
     >
-      {WEAPON_IDS.map((id) => {
-        // Keep the player's equipped weapon tappable even while holding a grenade in Single-Weapon mode.
-        // The knife is always there, and so is the way back from it.
-        const usable = allWeapons || weapon === id || id === KNIFE || id === startWeapon;
-        return (
-          <button
-            key={id}
-            type="button"
-            disabled={!usable}
-            data-active={activeWeapon === id}
-            aria-label={WEAPONS[id].name}
-            className="touch-slot select-none"
-            onPointerDown={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              tapStart.current = { id: e.pointerId, x: e.clientX, y: e.clientY };
-            }}
-            onPointerUp={(e) => {
-              e.stopPropagation();
-              if (tapStart.current.id !== e.pointerId) return;
-              const d = Math.hypot(e.clientX - tapStart.current.x, e.clientY - tapStart.current.y);
-              tapStart.current.id = -1;
-              if (d <= TOUCH_TAP_SLOP) engine.touchSelectWeapon(id);
-            }}
-            onPointerCancel={() => {
-              tapStart.current.id = -1;
-            }}
-            onContextMenu={(e) => e.preventDefault()}
-          >
-            <span className="touch-slot-num">{id === KNIFE ? <KnifeIcon width={22} /> : WEAPONS[id].slot}</span>
-            <span className="touch-slot-name">{WEAPONS[id].short}</span>
+      {open && (
+        <div className="absolute bottom-full mb-2 flex gap-1.5">
+          {GUNS.map((id) => (
+            <button
+              key={id}
+              type="button"
+              disabled={!(allWeapons || ts.weapon === id || id === startWeapon)}
+              data-active={ts.weapon === id && !nade}
+              aria-label={WEAPONS[id].name}
+              className="touch-slot select-none"
+              {...press(() => {
+                engine.touchSelectWeapon(id);
+                setOpen(false);
+              })}
+            >
+              <span className="touch-slot-name">{WEAPONS[id].short}</span>
+            </button>
+          ))}
+        </div>
+      )}
+      <div className="touch-card">
+        <button type="button" className="touch-card-gun" aria-label="Choose a gun" {...press(() => setOpen((v) => !v))}>
+          {knife && !nade ? <KnifeIcon width={62} /> : <span className="touch-card-name">{nade ? NADE_NAMES[nade] : spec.short}</span>}
+          {!knife && !nade && (
+            <span className="touch-card-ammo" data-low={low}>
+              {ts.mag}
+              <small>/{ts.reserve}</small>
+            </span>
+          )}
+          {nade && <span className="touch-card-ammo">{ts.grenades[nade]}</span>}
+        </button>
+        {ts.other !== null && (
+          <button type="button" className="touch-card-swap" aria-label="Swap guns" {...press(() => engine.touchSwapGun())}>
+            <Repeat size={13} />
+            <span>{knife || nade ? 'GUN' : WEAPONS[ts.other].short}</span>
           </button>
-        );
-      })}
+        )}
+        {ts.reloading && <span className="touch-card-reload" style={{ transform: `scaleX(${ts.reload})` }} />}
+      </div>
     </div>
   );
+}
+
+/** Name and health of whoever the crosshair is on, moved without re-rendering React. */
+function TargetPlate({ engine }: { engine: GameEngine }) {
+  const root = useRef<HTMLDivElement | null>(null);
+  const name = useRef<HTMLSpanElement | null>(null);
+  const bar = useRef<HTMLSpanElement | null>(null);
+  useEffect(() => {
+    let raf = 0;
+    const tick = (): void => {
+      raf = requestAnimationFrame(tick);
+      const el = root.current;
+      if (!el) return;
+      const f = engine.getFocus();
+      el.style.opacity = f ? '1' : '0';
+      if (!f) return;
+      el.dataset.on = String(f.on);
+      if (name.current && name.current.textContent !== f.name) name.current.textContent = f.name;
+      if (bar.current) bar.current.style.transform = `scaleX(${f.health / 100})`;
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [engine]);
+  return (
+    <div ref={root} className="touch-target" style={{ opacity: 0 }}>
+      <i />
+      <span ref={name} />
+      <b><span ref={bar} /></b>
+    </div>
+  );
+}
+
+/** How big buttons should be on this screen. Follows rotation. */
+export function useScreenScale(): number {
+  const [k, setK] = useState(() => screenScale(window.innerWidth, window.innerHeight));
+  useEffect(() => {
+    const on = (): void => setK(screenScale(window.innerWidth, window.innerHeight));
+    on();
+    window.addEventListener('resize', on);
+    return () => window.removeEventListener('resize', on);
+  }, []);
+  return k;
 }
 
 /* ---------------------------------------------------------------- overlay */
@@ -237,6 +302,11 @@ export function TouchControls({
   const knobRef = useRef<HTMLDivElement | null>(null);
   const joyPointer = useRef<number | null>(null);
   const joyCentre = useRef({ x: 0, y: 0, r: 1 });
+  const joyStart = useRef({ x: 0, y: 0 });
+  /** Thumb pushed far up: let go now and you keep running. */
+  const runReady = useRef(false);
+  const [running, setRunning] = useState(false);
+  const scale = useScreenScale();
 
   const lookPointer = useRef<number | null>(null);
   const lookLast = useRef({ x: 0, y: 0 });
@@ -252,7 +322,7 @@ export function TouchControls({
     }
   });
 
-  const stickPx = STICK_BASE * layout.stick.size;
+  const stickPx = STICK_BASE * layout.stick.size * scale;
   const stickOnRight = layout.stick.x > 0.5;
   const floating = settings.stickMode === 'floating';
 
@@ -288,11 +358,14 @@ export function TouchControls({
         prev.grenades.he === s.grenades.he &&
         prev.grenades.flash === s.grenades.flash &&
         prev.grenades.smoke === s.grenades.smoke &&
-        prev.grenades.fire === s.grenades.fire
+        prev.grenades.fire === s.grenades.fire &&
+        prev.other === s.other &&
+        prev.driving === s.driving &&
+        prev.reload === s.reload
           ? prev
           : { ...s, grenades: { ...s.grenades } },
       );
-    }, 140);
+    }, 90);
     return () => window.clearInterval(id);
   }, [engine]);
 
@@ -323,26 +396,6 @@ export function TouchControls({
   );
 
   /* ------------------------------------------------------------- joystick */
-  const moveStick = useCallback(
-    (clientX: number, clientY: number) => {
-      const c = joyCentre.current;
-      const v = readStick(clientX - c.x, clientY - c.y, c.r);
-      // screen-space +y points down; forward is -y
-      engine.setTouchMove(v.x, -v.y);
-      const knob = knobRef.current;
-      if (knob) knob.style.transform = `translate(${v.x * c.r}px, ${v.y * c.r}px)`;
-    },
-    [engine],
-  );
-
-  const endStick = useCallback(() => {
-    joyPointer.current = null;
-    engine.clearTouchMove();
-    if (knobRef.current) knobRef.current.style.transform = 'translate(0px, 0px)';
-    const base = floatBaseRef.current;
-    if (base) base.style.display = 'none';
-  }, [engine]);
-
   /** Position the floating base under the thumb, in safe-frame coordinates. */
   const placeFloat = useCallback((clientX: number, clientY: number) => {
     const root = rootRef.current;
@@ -353,6 +406,55 @@ export function TouchControls({
     base.style.left = `${clientX - r.left}px`;
     base.style.top = `${clientY - r.top}px`;
   }, []);
+
+  // Dying, or getting into a car, ends a locked run and a held crouch: in a car that button is the handbrake.
+  useEffect(() => {
+    if (ts.alive && !ts.driving) return;
+    setRunning(false);
+    if (joyPointer.current === null) engine.clearTouchMove();
+    setCrouchState(false);
+  }, [ts.alive, ts.driving, engine, setCrouchState]);
+
+  const moveStick = useCallback(
+    (clientX: number, clientY: number) => {
+      const c = joyCentre.current;
+      const base = floatBaseRef.current;
+      // The floating stick comes along when the thumb slides past its edge, so turning back is instant.
+      if (base) {
+        const ox = clientX - c.x;
+        const oy = clientY - c.y;
+        const far = Math.hypot(ox, oy);
+        if (far > c.r * 1.15) {
+          const k = 1 - (c.r * 1.15) / far;
+          c.x += ox * k;
+          c.y += oy * k;
+          placeFloat(c.x, c.y);
+        }
+      }
+      const up = joyStart.current.y - clientY;
+      runReady.current = up > c.r * 1.9 && Math.abs(clientX - joyStart.current.x) < up * 0.6;
+      if (knobRef.current) knobRef.current.dataset.run = String(runReady.current);
+      const v = readStick(clientX - c.x, clientY - c.y, c.r);
+      // screen-space +y points down; forward is -y
+      engine.setTouchMove(v.x, -v.y);
+      const knob = knobRef.current;
+      if (knob) knob.style.transform = `translate(${v.x * c.r}px, ${v.y * c.r}px)`;
+    },
+    [engine, placeFloat],
+  );
+
+  const endStick = useCallback(() => {
+    joyPointer.current = null;
+    if (runReady.current && !engine.driving()) {
+      engine.setTouchMove(0, 1);
+      setRunning(true);
+    } else engine.clearTouchMove();
+    runReady.current = false;
+    if (knobRef.current) knobRef.current.style.transform = 'translate(0px, 0px)';
+    const base = floatBaseRef.current;
+    if (base) base.style.display = 'none';
+  }, [engine]);
+
 
   /** Anchored stick: origin is the centre of the pad itself. */
   const onStickDown = (e: React.PointerEvent<HTMLDivElement>): void => {
@@ -365,8 +467,10 @@ export function TouchControls({
     joyCentre.current = {
       x: rect.left + rect.width / 2,
       y: rect.top + rect.height / 2,
-      r: rect.width / 2,
+      r: rect.width * 0.46,
     };
+    joyStart.current = { x: e.clientX, y: e.clientY };
+    setRunning(false);
     joyPointer.current = e.pointerId;
     try {
       el.setPointerCapture(e.pointerId);
@@ -387,7 +491,9 @@ export function TouchControls({
     e.stopPropagation();
     const zone = e.currentTarget;
     joyPointer.current = e.pointerId;
-    joyCentre.current = { x: e.clientX, y: e.clientY, r: stickPx / 2 };
+    joyCentre.current = { x: e.clientX, y: e.clientY, r: stickPx * 0.46 };
+    joyStart.current = { x: e.clientX, y: e.clientY };
+    setRunning(false);
     try {
       zone.setPointerCapture(e.pointerId);
     } catch {
@@ -447,6 +553,8 @@ export function TouchControls({
         return ts.silenced;
       case 'grenade':
         return ts.activeGrenade !== null;
+      case 'lastWeapon':
+        return ts.weapon === KNIFE && !ts.activeGrenade;
       default:
         return false;
     }
@@ -470,24 +578,24 @@ export function TouchControls({
       case 'zoom':
         return { onDown: () => engine.touchZoomDown(), onUp: () => engine.touchZoomUp() };
       case 'crouch':
-        return settings.crouchMode === 'hold'
+        return settings.crouchMode === 'hold' || ts.driving
           ? { onDown: () => setCrouchState(true), onUp: () => setCrouchState(false) }
-          : { onTap: () => setCrouchState(!crouchRef.current) };
+          : { onDown: () => setCrouchState(!crouchRef.current) };
       case 'walk':
         return {
           onDown: () => engine.setTouchWalk(true),
           onUp: () => engine.setTouchWalk(false),
         };
       case 'jump':
-        return { onTap: () => engine.touchJump() };
+        return { onDown: () => engine.touchJump() };
       case 'reload':
-        return { onTap: () => engine.touchReload() };
+        return { onDown: () => engine.touchReload() };
       case 'lastWeapon':
-        return { onTap: () => engine.touchQuickSwitch() };
+        return { onDown: () => engine.touchKnife() };
       case 'suppressor':
         return { onTap: () => engine.touchToggleSuppressor() };
       case 'grenade':
-        return { onTap: () => engine.touchCycleGrenade() };
+        return { onDown: () => engine.touchCycleGrenade() };
       case 'gyroRecenter':
         return { onTap: () => gyro.recenter() };
       case 'pause':
@@ -498,6 +606,33 @@ export function TouchControls({
   };
 
   const gyroOn = settings.gyro !== 'off';
+  const knife = ts.weapon === KNIFE && !ts.activeGrenade;
+  const nades = ts.grenades.he + ts.grenades.flash + ts.grenades.smoke + ts.grenades.fire;
+
+  /** Buttons that have nothing to do right now are not there. */
+  const shown = (id: TouchActionId): boolean => {
+    if (id === 'gyroRecenter') return gyroOn;
+    if (ts.driving) return id === 'pause' || id === 'crouch';
+    if (id === 'suppressor') return ts.weapon === 2 && !ts.activeGrenade;
+    if (id === 'reload') return !knife && !ts.activeGrenade;
+    if (id === 'grenade') return nades > 0;
+    return true;
+  };
+
+  /** And the others say what they do with this in your hands. */
+  const wordsFor = (id: TouchActionId): { label?: string; sub?: string; urgent?: boolean } => {
+    if (id === 'crouch' && ts.driving) return { label: 'BRAKE' };
+    if (id === 'fire' || id === 'fireLeft') return { label: ts.activeGrenade ? 'THROW' : knife ? 'SLASH' : 'FIRE' };
+    if (id === 'zoom') return { label: ts.activeGrenade ? 'LOB' : knife ? 'STAB' : 'AIM' };
+    if (id === 'grenade') return { label: ts.activeGrenade ? 'NEXT' : 'NADE', sub: String(nades) };
+    if (id === 'lastWeapon') return { label: knife ? 'GUN' : 'KNIFE' };
+    if (id === 'reload') return { urgent: ts.mag <= Math.ceil(WEAPONS[ts.weapon].mag * 0.2) && ts.reserve > 0 && !ts.reloading };
+    return {};
+  };
+
+  /** Every button by the aiming thumb can also be dragged to look, so a press never costs you your aim. */
+  const lookWhile = (def: TouchButtonDef): { onDrag?: (dx: number, dy: number) => void } =>
+    def.id !== 'pause' && def.id !== 'gyroRecenter' && def.x > 0.5 !== stickOnRight ? { onDrag: (dx, dy) => engine.addTouchLook(dx, dy) } : {};
 
   return (
     <div
@@ -605,34 +740,37 @@ export function TouchControls({
         </div>
       )}
 
+      <TargetPlate engine={engine} />
+      {running && (
+        <div className="absolute" style={{ ...anchorStyle(layout.stick.x, layout.stick.y), pointerEvents: 'none' }}>
+          <span className="touch-chip" data-active="true">RUNNING</span>
+        </div>
+      )}
+
       {/* ----------------------------------------------------- action pads */}
       {layout.buttons.map((def) => {
-        if (!def.visible) return null;
+        if (!def.visible || !shown(def.id)) return null;
         if (def.id === 'weaponStrip') {
           return (
-            <WeaponStrip
+            <WeaponCard
               key={def.id}
               def={def}
               engine={engine}
-              weapon={ts.weapon}
-              activeWeapon={ts.activeGrenade ? null : ts.weapon}
+              ts={ts}
+              scale={scale}
               allWeapons={settings.allWeapons}
               startWeapon={settings.startWeapon}
             />
           );
         }
-        const meta = actionMeta(def.id);
-        /* suppressor only exists on the M4A1 — dim rather than vanish so the
-           layout never shifts under the player's thumb mid-fight */
-        const dim = meta.weaponOnly !== undefined && ts.weapon !== meta.weaponOnly;
-        if (dim) {
-          return <Pad key={def.id} def={def} dim active={false} />;
-        }
         return (
           <Pad
             key={def.id}
             def={def}
+            scale={scale}
             active={activeFor(def.id)}
+            {...wordsFor(def.id)}
+            {...lookWhile(def)}
             {...handlersFor(def.id)}
           />
         );
@@ -650,7 +788,7 @@ export function TouchControls({
                 ? 'TOUCH RIGHT SIDE TO MOVE · DRAG LEFT TO AIM'
                 : 'TOUCH LEFT SIDE TO MOVE · DRAG RIGHT TO AIM'
               : 'DRAG TO AIM · STICK TO MOVE'}
-            {' · FIRE BUTTONS BOTH SIDES'}
+            {' · PUSH FAR UP TO KEEP RUNNING'}
           </span>
         </div>
       )}

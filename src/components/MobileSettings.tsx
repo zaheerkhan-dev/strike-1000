@@ -2,6 +2,7 @@ import { Compass, Crosshair, Hand, LayoutGrid, Move3d } from 'lucide-react';
 import type { AimAssist, GyroMode, MatchSettings, StanceMode, StickMode } from '../game/types';
 import { gyro } from '../game/input/gyro';
 import { PRESETS, PRESET_ORDER } from '../game/input/touch-layout';
+import { TOUCH_FOV_MAX, TOUCH_FOV_MIN } from '../game/constants';
 
 /* ------------------------------------------------------------ primitives */
 /* Deliberately chunkier than the lobby's desktop rows: these are read and
@@ -196,15 +197,35 @@ export function MobileSettings({
 
       {/* ----------------------------------------------------------- aiming */}
       <Section icon={<Crosshair size={12} />} title="Aiming">
-        <MRow label="Aim Assist" hint="Soft cone snap — touch only">
+        <MRow label="Aim Assist" hint="Slows and follows when you aim near an enemy">
           <MSeg<AimAssist>
             value={settings.aimAssist}
             onChange={(v) => set('aimAssist', v)}
             options={[
               { label: 'OFF', value: 'off' },
-              { label: 'LOW', value: 'low' },
-              { label: 'MED', value: 'medium' },
+              { label: 'SOFT', value: 'low' },
+              { label: 'STRONG', value: 'medium' },
             ]}
+          />
+        </MRow>
+        <MRow label="Auto Fire" hint="Shoots by itself when you aim at an enemy">
+          <MSeg<'on' | 'off'>
+            value={settings.autoFire ? 'on' : 'off'}
+            onChange={(v) => set('autoFire', v === 'on')}
+            options={[
+              { label: 'OFF', value: 'off' },
+              { label: 'ON', value: 'on' },
+            ]}
+          />
+        </MRow>
+        <MRow label="View Width" hint="Lower = enemies look bigger and closer">
+          <MSlider
+            value={settings.touchFov}
+            min={TOUCH_FOV_MIN}
+            max={TOUCH_FOV_MAX}
+            step={1}
+            onChange={(v) => set('touchFov', v)}
+            format={(v) => `${Math.round(v)}°`}
           />
         </MRow>
         <MRow label="Touch Sensitivity" hint="Drag-to-aim look speed">

@@ -71,7 +71,7 @@ export function MansionHud({ snap, engine, compact }: { snap: HudSnapshot; engin
   const use = m.prompt;
   const { car, ledge } = m;
   const tap = (fn: () => void) => ({ onPointerDown: (e: React.PointerEvent) => { e.stopPropagation(); fn(); } });
-  const touchButton = 'pointer-events-auto min-h-[44px] rounded-[6px] border border-[rgba(255,255,255,0.28)] bg-[rgba(9,12,17,0.72)] px-4 font-heading text-[13px] font-bold text-white';
+  const touchButton = 'pointer-events-auto min-h-[48px] rounded-[24px] border border-[rgba(255,255,255,0.5)] bg-[rgba(9,12,17,0.72)] px-5 font-heading text-[15px] font-bold text-white';
   return (
     <>
       {m.underwater && snap.alive && (
@@ -84,7 +84,7 @@ export function MansionHud({ snap, engine, compact }: { snap: HudSnapshot; engin
 
       {/* breath: only when it matters */}
       {m.breath < 1 && snap.alive && (
-        <div className="absolute bottom-[84px] left-1/2 w-[184px] -translate-x-1/2 text-center" role="status">
+        <div className={`absolute left-1/2 w-[184px] -translate-x-1/2 text-center ${compact ? 'top-[24%]' : 'bottom-[84px]'}`} role="status">
           <span className="text-[12px] font-semibold text-white" style={SHADOW}>{m.breath > 0 ? 'Breath' : 'Out of air. Swim up!'}</span>
           <div className="hud-bar-track mt-1 h-[7px]">
             <div className="hud-bar-fill" style={{ width: `${m.breath * 100}%`, backgroundColor: m.breath < 0.3 ? '#f05a4a' : '#7fe3ee' }} />
@@ -104,7 +104,7 @@ export function MansionHud({ snap, engine, compact }: { snap: HudSnapshot; engin
 
       {/* the current dare, under the radar */}
       {m.dare && snap.alive && (
-        <div className={`absolute ${compact ? 'left-[118px] top-[58px] max-w-[170px]' : 'left-4 top-[204px] max-w-[230px]'}`} style={SHADOW}>
+        <div className={`absolute ${compact ? 'left-[126px] top-[62px] max-w-[190px]' : 'left-4 top-[204px] max-w-[230px]'}`} style={SHADOW}>
           <div className="flex items-baseline gap-2">
             <span className="font-heading text-[13px] font-bold text-[#ffd166]">{m.dare.title}</span>
             <span className="font-mono-t text-[11px] text-[#d9dee6]">{m.dare.seconds}</span>
@@ -121,7 +121,7 @@ export function MansionHud({ snap, engine, compact }: { snap: HudSnapshot; engin
 
       {/* behind the wheel */}
       {car && snap.alive && (
-        <div className={`absolute left-1/2 flex -translate-x-1/2 flex-col items-center gap-2 whitespace-nowrap text-white ${compact ? 'bottom-[20%]' : 'bottom-[40px]'}`} style={SHADOW}>
+        <div className={`absolute left-1/2 flex -translate-x-1/2 flex-col items-center gap-2 whitespace-nowrap text-white ${compact ? 'bottom-[12%]' : 'bottom-[40px]'}`} style={SHADOW}>
           <div className="flex items-baseline gap-2">
             <span className={`font-heading font-bold leading-none ${compact ? 'text-[30px]' : 'text-[44px]'}`}>{car.kmh}</span>
             <span className="text-[13px] font-semibold text-[#d9dee6]">km/h</span>
@@ -149,7 +149,7 @@ export function MansionHud({ snap, engine, compact }: { snap: HudSnapshot; engin
 
       {/* what the use key does here, and the Stopwatch when it is on your belt */}
       {snap.alive && !car && (use || ledge || (m.stopwatch && !m.stopwatch.out)) && (
-        <div className={`absolute left-1/2 flex -translate-x-1/2 items-center gap-3 whitespace-nowrap text-[13px] font-semibold text-white ${compact ? 'bottom-[28%]' : 'bottom-[118px]'}`} style={SHADOW}>
+        <div className={`absolute left-1/2 flex -translate-x-1/2 items-center gap-3 whitespace-nowrap text-[13px] font-semibold text-white ${compact ? 'bottom-[27%]' : 'bottom-[118px]'}`} style={SHADOW}>
           {compact ? (
             <>
               {use && <button type="button" className={touchButton} {...tap(() => engine.useThing())}>{USES[use]}</button>}

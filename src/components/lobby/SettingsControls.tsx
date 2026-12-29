@@ -163,8 +163,9 @@ export const DESKTOP_BINDS: readonly [string, string][] = [
   ['SPACE', 'Jump'],
   ['SHIFT', 'Silent Walk'],
   ['LMB / RMB', 'Fire / ADS'],
-  ['1–5 · 9', 'Weapons'],
-  ['6–8 / G', 'Grenades'],
+  ['1–6', 'Guns'],
+  ['Q', 'Knife, and back'],
+  ['7–9 / G', 'Grenades'],
   ['B', 'Fire Bomb'],
   ['R', 'Reload'],
   ['V', 'Suppressor'],
@@ -179,7 +180,7 @@ export const TOUCH_BINDS: readonly [string, string][] = [
   ['CROUCH', 'Duck'],
   ['JUMP', 'Hop'],
   ['RELOAD', 'Reload'],
-  ['LAST', 'Swap'],
+  ['KNIFE', 'Knife, and back'],
 ];
 
 /* ------------------------------------------- PauseMenu-compatible panel */

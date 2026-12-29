@@ -83,8 +83,6 @@ export const TOUCH_SENS_MULT = 1.5;
 export const TOUCH_DEADZONE = 0.14;
 /** Radians of camera rotation per unit of look input (shared with gyro). */
 export const LOOK_UNIT = 0.0022;
-/** Look-delta magnitude that reaches full acceleration gain. */
-export const TOUCH_ACCEL_REF = 28;
 /** Opt-in forward-stick sprint multiplier. */
 export const SPRINT_AID_MULT = 1.12;
 /** Movement (px) that turns a pad press into a drag instead of a tap. */
@@ -93,10 +91,18 @@ export const TOUCH_TAP_SLOP = 12;
 export const FIRE_DRAG_SLOP = 4;
 
 /* ----------------------------------------------------------- aim assist */
-export const AIM_CONE_LOW = 3.2;
-export const AIM_CONE_MEDIUM = 4.5;
-export const AIM_STRENGTH_LOW = 0.2;
-export const AIM_STRENGTH_MEDIUM = 0.35;
+export const AIM_CONE_LOW = 2.4;
+export const AIM_CONE_MEDIUM = 3.4;
+export const AIM_STRENGTH_LOW = 0.3;
+export const AIM_STRENGTH_MEDIUM = 0.5;
+
+/* ---------------------------------------------------------- phone view */
+/** Degrees across the whole screen, side to side. Height follows from the shape of the screen. */
+export const TOUCH_FOV = 84;
+export const TOUCH_FOV_MIN = 70;
+export const TOUCH_FOV_MAX = 105;
+/** Raise it when phone defaults change: saved phone settings from before get the new ones once. */
+export const PHONE_TUNE = 2;
 
 /* ---------------------------------------------------------------- gyro */
 /** Degrees → radians, local to avoid importing the engine's DEG. */

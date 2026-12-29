@@ -60,7 +60,8 @@ export function readStick(dx: number, dy: number, radius: number): StickVector {
     return stickVector;
   }
   // rescale so the usable range starts at the deadzone edge
-  const scaled = (mag - TOUCH_DEADZONE) / (1 - TOUCH_DEADZONE);
+  // Full speed comes a good way before the rim: a thumb should not have to stretch to run.
+  const scaled = Math.min(1, (mag - TOUCH_DEADZONE) / (0.78 - TOUCH_DEADZONE));
   const inv = 1 / mag;
   stickVector.x = nx * inv * scaled;
   stickVector.y = ny * inv * scaled;

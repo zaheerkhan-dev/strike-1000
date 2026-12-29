@@ -3,7 +3,7 @@ import type { GameEngine } from '../game/engine/game-engine';
 import { loadEarly } from '../game/engine/early';
 import { loadMatch } from '../game/engine/loading';
 import { LoadingScreen } from '../components/LoadingScreen';
-import { MAX_BOTS } from '../game/constants';
+import { MAX_BOTS, PHONE_TUNE, TOUCH_FOV, TOUCH_FOV_MAX, TOUCH_FOV_MIN } from '../game/constants';
 import { DEFAULT_SETTINGS, type CharacterLoadout, type MatchSettings, type OutfitSlotId } from '../game/types';
 import { DEFAULT_CT_LOADOUT, OUTFIT_ITEMS, OUTFIT_SLOTS } from '../game/renderer/character-catalog';
 import { Lobby } from '../components/Lobby';
@@ -37,8 +37,12 @@ function mobileDefaults(force = false): MatchSettings {
     /* Thumb aiming is far less precise than a mouse — a little cone snap and a
        floating stick are what make this playable out of the box. */
     stickMode: 'floating',
-    aimAssist: 'low',
-    touchSens: 4.2,
+    aimAssist: 'medium',
+    touchSens: 3,
+    touchAccel: 0.6,
+    touchFov: TOUCH_FOV,
+    difficulty: 'easy',
+    phoneTune: PHONE_TUNE,
   };
 }
 
@@ -87,6 +91,7 @@ function sanitizeSettings(s: MatchSettings): MatchSettings {
     scoreLimit,
     roundLimit,
     baseFov,
+    touchFov: Math.max(TOUCH_FOV_MIN, Math.min(TOUCH_FOV_MAX, Math.round(Number(s.touchFov) || TOUCH_FOV))),
     startWeapon,
     music: Number.isFinite(Number(s.music)) ? Math.max(0, Math.min(1, Number(s.music))) : DEFAULT_SETTINGS.music,
     dynamicRes: true,
@@ -105,7 +110,13 @@ function loadSettings(): MatchSettings {
     if (!raw) return base;
     const parsed = JSON.parse(raw) as Partial<MatchSettings>;
     // Merge & clamp so stale/edited localStorage schemas always stay valid.
-    return sanitizeSettings({ ...base, ...parsed });
+    const merged = { ...base, ...parsed };
+    // Phone settings saved before the view and the aiming were redone: keep their match, take the new feel.
+    if (base.touchControls && (parsed.phoneTune ?? 0) < PHONE_TUNE) {
+      const { aimAssist, touchSens, touchAccel, touchFov, phoneTune, stickMode } = base;
+      Object.assign(merged, { aimAssist, touchSens, touchAccel, touchFov, phoneTune, stickMode });
+    }
+    return sanitizeSettings(merged);
   } catch {
     return base;
   }

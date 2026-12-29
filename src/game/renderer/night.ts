@@ -45,10 +45,14 @@ export function stringLights(): THREE.Group {
 }
 
 const rim = { value: 0 };
+/** Moonlight at night. On a phone by day it is the red that says enemy. */
+const rimColor = { value: new THREE.Color(0.2, 0.34, 0.6) };
 
 /** Give every material under a soldier its edge light. Safe to call again and again. */
-export function edgeLight(root: THREE.Object3D, on: boolean): void {
+export function edgeLight(root: THREE.Object3D, on: boolean, enemy = false): void {
   rim.value = on ? 1 : 0;
+  if (enemy) rimColor.value.setRGB(0.95, 0.2, 0.1);
+  else rimColor.value.setRGB(0.2, 0.34, 0.6);
   if (!on) return;
   // Only the body glows: a shared rifle would light up in friendly hands too.
   let skinned = false;
@@ -64,9 +68,10 @@ export function edgeLight(root: THREE.Object3D, on: boolean): void {
       mat.onBeforeCompile = (shader, renderer) => {
         before.call(mat, shader, renderer);
         shader.uniforms.uRim = rim;
+        shader.uniforms.uRimColor = rimColor;
         shader.fragmentShader = shader.fragmentShader
-          .replace('#include <common>', '#include <common>\nuniform float uRim;')
-          .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += vec3(.2, .34, .6) * uRim * pow(1. - abs(dot(normal, normalize(vViewPosition))), 2.5);');
+          .replace('#include <common>', '#include <common>\nuniform float uRim;\nuniform vec3 uRimColor;')
+          .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += uRimColor * uRim * pow(1. - abs(dot(normal, normalize(vViewPosition))), 2.5);');
       };
       mat.customProgramCacheKey = () => `${key}|rim`;
       mat.needsUpdate = true;

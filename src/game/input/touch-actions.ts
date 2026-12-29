@@ -19,7 +19,8 @@ export type GlyphKey =
   | 'compass'
   | 'pause'
   | 'grid'
-  | 'flame';
+  | 'flame'
+  | 'knife';
 
 export interface ActionMeta {
   label: string;
@@ -58,10 +59,10 @@ export const ACTIONS: Record<TouchActionId, ActionMeta> = {
   },
   reload: { label: 'RELOAD', glyph: 'rotate', tone: 'default', hint: 'Magazine change' },
   lastWeapon: {
-    label: 'LAST',
-    glyph: 'repeat',
+    label: 'KNIFE',
+    glyph: 'knife',
     tone: 'default',
-    hint: 'Quick-switch previous weapon',
+    hint: 'Knife out · again for your gun',
   },
   walk: {
     label: 'WALK',
@@ -77,10 +78,10 @@ export const ACTIONS: Record<TouchActionId, ActionMeta> = {
     weaponOnly: 2,
   },
   weaponStrip: {
-    label: 'WEAPONS',
+    label: 'GUNS',
     glyph: 'grid',
     tone: 'default',
-    hint: '1–5 weapon row',
+    hint: 'Your gun and the one you had before',
   },
   gyroRecenter: {
     label: 'GYRO',
@@ -93,7 +94,7 @@ export const ACTIONS: Record<TouchActionId, ActionMeta> = {
     label: 'NADE',
     glyph: 'flame',
     tone: 'default',
-    hint: 'Cycle HE · Stun · Smoke (Fire = Throw · Zoom = Lob)',
+    hint: 'Cycle HE · Stun · Smoke · Fire (Fire = Throw · Zoom = Lob)',
   },
 };
 

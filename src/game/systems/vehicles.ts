@@ -11,6 +11,7 @@ import { isSunk } from '../map/map-def';
 import { moveSolid, solidsNear } from '../map/solid-grid';
 import { bodyFree, supportTop } from '../map/walk';
 import type { AABB } from '../types';
+import { rayAABB } from '../weapons/ballistics';
 import type { ShotPath } from '../weapons/shot-path';
 import { BY_NOBODY, BY_PLAYER, type Host } from './host';
 import { BODY, DRIVE_NAME, VEHICLES, type VehicleSpec } from './vehicle-specs';
@@ -73,6 +74,10 @@ export interface Vehicle {
   /** 0 outside .. 1 settled in the seat. */
   seated: number;
   awake: boolean;
+  /** Seconds it has stood where somebody left it. */
+  idle: number;
+  /** Left hard up against something. */
+  jammed: boolean;
 }
 
 /** What the world does when a car drives into something that can give way. */
@@ -83,6 +88,14 @@ const WHEEL_X = BODY.hubX;
 const CIRCLE = 0.9;
 /** Three circles along the car stand in for its outline. */
 const SPREAD = 1.34;
+/** The body as circles: how far along, how far to the right, how wide. The small ones are its corners. */
+const OUTLINE = [
+  [SPREAD, 0, CIRCLE], [0, 0, CIRCLE], [-SPREAD, 0, CIRCLE],
+  [1.93, 0.62, 0.32], [1.93, -0.62, 0.32], [-1.93, 0.62, 0.32], [-1.93, -0.62, 0.32],
+] as const;
+/** Seconds a car stands about before it goes back to its parking place, jammed against something or not. */
+const TOWED_JAMMED = 9;
+const TOWED = 80;
 const REACH = 1.7;
 const SIT_TIME = 0.62;
 const FUSE = 3.4;
@@ -156,6 +169,86 @@ export class Vehicles {
     }
     for (const v of this.list) this.place(v);
     this.stage = ACTIVE_MAP.stage;
+    // A new stage can drop a wall on a parked car. It gets out of the way first.
+    for (const v of this.list) {
+      const home = this.clearSpot(v, v.home);
+      if (home) Object.assign(v.home, home);
+      if (this.fits(v, v.x, v.y, v.z, v.yaw, -0.06)) continue;
+      const at = this.clearSpot(v, v) ?? home;
+      if (at && v !== this.driving) this.stand(v, at);
+    }
+  }
+
+  /** Is there room for the whole body here? `spare` asks for that much air around it. */
+  private fits(v: Vehicle, x: number, y: number, z: number, yaw: number, spare: number): boolean {
+    const fx = -Math.sin(yaw);
+    const fz = -Math.cos(yaw);
+    for (const b of SOLIDS) {
+      if (b.maxX < x - 4 || b.minX > x + 4 || b.maxZ < z - 4 || b.minZ > z + 4) continue;
+      if (b.maxY <= y + RIDE_STEP || b.minY >= y + 1.2 * v.spec.scale[1] || isSunk(b) || this.owner.get(b) === v) continue;
+      for (const [along, right, r] of OUTLINE) {
+        const cx = x + fx * along - fz * right;
+        const cz = z + fz * along + fx * right;
+        if (Math.hypot(cx - clamp(cx, b.minX, b.maxX), cz - clamp(cz, b.minZ, b.maxZ)) < r + spare) return false;
+      }
+    }
+    return true;
+  }
+
+  /** The nearest place around here with room for the car and level ground under it. */
+  private clearSpot(v: Vehicle, at: { x: number; y: number; z: number; yaw: number }): { x: number; y: number; z: number; yaw: number } | null {
+    for (let r = 0; r <= 9; r += 0.75) {
+      const turns = r === 0 ? 1 : 12;
+      for (let i = 0; i < turns; i++) {
+        const a = (i / turns) * Math.PI * 2;
+        const x = at.x + Math.cos(a) * r;
+        const z = at.z + Math.sin(a) * r;
+        if (Math.abs(supportTop(SOLIDS, x, z, 0.5, at.y + RIDE_STEP) - at.y) > 0.25) continue;
+        for (const yaw of r === 0 ? [at.yaw] : [at.yaw, at.yaw + Math.PI / 2]) if (this.fits(v, x, at.y, z, yaw, 0.3)) return { x, y: at.y, z, yaw };
+      }
+    }
+    return null;
+  }
+
+  /** Put the car down somewhere, at rest. */
+  private stand(v: Vehicle, at: { x: number; y: number; z: number; yaw: number }): void {
+    Object.assign(v, { x: at.x, y: at.y, z: at.z, yaw: at.yaw, vx: 0, vy: 0, vz: 0, spin: 0, idle: 0, jammed: false });
+    v.was = { x: at.x, y: at.y, z: at.z, yaw: at.yaw };
+    this.place(v);
+  }
+
+  /** Can the player see a car standing here? */
+  private inSight(v: Vehicle, x: number, y: number, z: number): boolean {
+    const p = this.host.body.pos;
+    const dx = x - p.x;
+    const dy = y + 0.9 - (p.y + 1.6);
+    const dz = z - p.z;
+    const far = Math.hypot(dx, dy, dz);
+    if (far < 14) return true;
+    for (const b of SOLIDS) {
+      if (b.unseen || b.mat === 'glass' || isSunk(b) || this.owner.has(b)) continue;
+      const t = rayAABB(p.x, p.y + 1.6, p.z, dx / far, dy / far, dz / far, b);
+      if (t >= 0 && t < far - 2.4) return false;
+    }
+    return true;
+  }
+
+  /** A car left lying about goes back to where it was parked, while nobody is looking. */
+  private tow(v: Vehicle, dt: number): void {
+    if (v === this.driving || v.awake || v.wreck || v.drowned || v.fuse >= 0) {
+      v.idle = 0;
+      return;
+    }
+    const before = v.idle;
+    v.idle += dt;
+    if (before < 1 && v.idle >= 1) v.jammed = !this.fits(v, v.x, v.y, v.z, v.yaw, 0.22);
+    if (v.idle < (v.jammed ? TOWED_JAMMED : TOWED) || Math.floor(before) === Math.floor(v.idle)) return;
+    const { home } = v;
+    if (Math.hypot(v.x - home.x, v.z - home.z) < 2.5) return;
+    if (ACTIVE_MAP.stage > 0 && Math.hypot(home.x, home.z + 11) < 21) return;
+    if (this.inSight(v, v.x, v.y, v.z) || this.inSight(v, home.x, home.y, home.z)) return;
+    if (this.host.bots.some((b) => b.alive && (Math.hypot(b.pos.x - home.x, b.pos.z - home.z) < 4 || Math.hypot(b.pos.x - v.x, b.pos.z - v.z) < 5))) return;
+    if (this.fits(v, home.x, home.y, home.z, home.yaw, 0.1)) this.stand(v, home);
   }
 
   private make(id: number, kind: string, boxes: AABB[]): Vehicle {
@@ -177,7 +270,7 @@ export class Vehicles {
     Object.assign(v, {
       ...v.home, was: { ...v.home }, vx: 0, vy: 0, vz: 0, spin: 0, steer: 0, gas: 0, hand: false, pitch: 0, roll: 0,
       squat: 0, lean: 0, bounce: 0, bounceV: 0, rolled: 0, slip: 0, revs: 0, gear: 0, health: v.spec.health, fuse: -1, wreck: false,
-      drowned: false, lostFor: 0, lastHitBy: BY_NOBODY, door: 0, seated: 0, awake: false,
+      drowned: false, lostFor: 0, lastHitBy: BY_NOBODY, door: 0, seated: 0, awake: false, idle: 0, jammed: false,
       drift: 0, parked: true, sentBy: BY_NOBODY, slump: 0,
     });
   }
@@ -329,6 +422,7 @@ export class Vehicles {
       w.z = v.z;
       w.yaw = v.yaw;
       this.life(v, dt);
+      this.tow(v, dt);
       const mine = v === this.driving;
       if (mine) v.seated = Math.min(1, v.seated + dt / SIT_TIME);
       // The door swings open for you, and is pulled shut once you sit.
@@ -500,19 +594,20 @@ export class Vehicles {
 
   private collide(v: Vehicle): void {
     for (let pass = 0; pass < 2; pass++) {
-      for (const k of [1, 0, -1]) {
+      for (const [along, right, reach] of OUTLINE) {
+        const k = along / SPREAD;
         const fx = -Math.sin(v.yaw);
         const fz = -Math.cos(v.yaw);
         for (const b of this.near) {
           if (b.maxY <= v.y + RIDE_STEP || b.minY >= v.y + 1.2 * v.spec.scale[1] || isSunk(b)) continue;
-          const cx = v.x + fx * k * SPREAD;
-          const cz = v.z + fz * k * SPREAD;
+          const cx = v.x + fx * along - fz * right;
+          const cz = v.z + fz * along + fx * right;
           const qx = clamp(cx, b.minX, b.maxX);
           const qz = clamp(cz, b.minZ, b.maxZ);
           let nx = cx - qx;
           let nz = cz - qz;
           let d = Math.hypot(nx, nz);
-          if (d >= CIRCLE) continue;
+          if (d >= reach) continue;
           if (d < 1e-4) {
             // Right inside: out by the shortest way.
             const out = [cx - b.minX, b.maxX - cx, cz - b.minZ, b.maxZ - cz];
@@ -530,11 +625,11 @@ export class Vehicles {
             v.vz *= 0.9;
             continue;
           }
-          const pen = CIRCLE - d;
+          const pen = reach - d;
           v.x += nx * pen;
           v.z += nz * pen;
           // A knock on the nose turns it one way, on the tail the other.
-          v.yaw -= (nx * -fz + nz * fx) * k * Math.min(pen, 0.3) * 0.5;
+          v.yaw -= ((nx * -fz + nz * fx) * k - (nx * fx + nz * fz) * (right / SPREAD)) * Math.min(pen, 0.3) * 0.5;
           if (into <= 0) continue;
           const other = this.owner.get(b);
           v.vx += nx * into * 1.18;
@@ -720,6 +815,7 @@ export class Vehicles {
     const busy = (x: number, z: number, r: number): boolean => Math.hypot(x - v.home.x, z - v.home.z) < r;
     if (busy(p.x, p.z, 14) || this.host.bots.some((b) => b.alive && busy(b.pos.x, b.pos.z, 4)) || this.list.some((o) => o !== v && busy(o.x, o.z, 5))) return;
     if (ACTIVE_MAP.stage > 0 && Math.hypot(v.home.x, v.home.z + 11) < 21) return;
+    if (!this.fits(v, v.home.x, v.home.y, v.home.z, v.home.yaw, 0)) return;
     this.fresh(v);
     this.place(v);
   }

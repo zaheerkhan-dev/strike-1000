@@ -40,6 +40,27 @@ function scatter(seed: number): () => number {
 
 interface Ball { mesh: THREE.Mesh; x: number; z: number; vx: number; vz: number }
 /** A bottle or a lump of rubble that moves when somebody walks into it. */
+/** Flower heads in one bed, east side: x, height, z. The west side mirrors them. */
+type Bed = [number, number, number][];
+const FLOWERS: Bed[] = [
+  [[16, LIFT + 2.1, -19], [18.4, LIFT + 2.1, -19], [15, LIFT + 2.1, -14.6], [17.4, LIFT + 2.1, -14.6], [19.8, LIFT + 1.4, -17.4]],
+  [[19.8, LIFT + 1.4, -1], [19.8, LIFT + 1.4, 1.2], [19.8, LIFT + 1.4, 3]],
+  [[27, LIFT + 2.1, 9.4], [31, LIFT + 2.1, 9.4], [36.5, LIFT + 2.1, 11.8], [27.6, LIFT + 2.1, 14], [34, LIFT + 2.1, 16.8]],
+  [[44, LIFT + 2.1, 9.4], [47.4, LIFT + 2.1, 9.4], [45, LIFT + 2.1, 15.8]],
+  [[6, LIFT + 1.4, -25.2], [9.6, LIFT + 1.4, -25.2]],
+  [[37.4, LIFT + 1.4, -20.5], [38.8, LIFT + 1.4, -20.5]],
+  [[43.8, LIFT + 1.4, 1.7], [45.2, LIFT + 1.4, 1.7]],
+  [[48.1, LIFT + 1.4, -18], [48.1, LIFT + 1.4, -16.6]],
+  [[12, LIFT + 1.4, -54.6], [16, LIFT + 1.4, -54.6]],
+  [[34, LIFT + 2.1, -54.6], [38, LIFT + 2.1, -54.6]],
+];
+interface Butterfly {
+  g: THREE.Group; wings: THREE.Mesh[]; bed: Bed; s: number; p: number;
+  at: THREE.Vector3; to: THREE.Vector3; v: THREE.Vector3;
+  /** Seconds left sitting on a flower. */
+  rest: number;
+  landing: boolean;
+}
 interface Loose { mesh: THREE.Mesh; home: THREE.Vector3; turn: THREE.Euler; v: THREE.Vector3; t: number }
 
 /** Where the billiard balls may roll. */
@@ -65,7 +86,7 @@ export class Life {
   private globeSpin = 0;
   private balls: Ball[] = [];
   readonly flock: Flock;
-  private butterflies: { g: THREE.Group; wings: THREE.Mesh[]; x: number; y: number; z: number; p: number }[] = [];
+  private butterflies: Butterfly[] = [];
   private steam: { s: THREE.Sprite; x: number; y: number; z: number; p: number; rise: number }[] = [];
   private cards: THREE.Mesh[] = [];
   private cardCount = -1;
@@ -351,20 +372,10 @@ export class Life {
           frond.rotation.set(0.45, a, 0, 'YXZ');
         }
       }
-      // Butterflies.
-      for (let i = 0; i < (this.lean ? 2 : 5); i++) {
-        const g = new THREE.Group();
-        const color = std([0xf2a51e, 0x4aa8e8, 0xf4f0e2, 0xe0568a, 0xf6d23c][i], 0.7);
-        color.side = THREE.DoubleSide;
-        const wings = [-1, 1].map((w) => {
-          const geo = new THREE.CircleGeometry(0.05, 8).rotateX(-Math.PI / 2).translate(w * 0.045, 0, 0);
-          const wing = new THREE.Mesh(geo, color);
-          g.add(wing);
-          return wing;
-        });
-        p.add(g);
-        this.butterflies.push({ g, wings, x: s * 14.2, y: LIFT + 1.2 + (i % 3) * 0.3, z: -10.3 + ((i % 2) - 0.5) * 1.4, p: i * 1.7 + s });
-      }
+      // Butterflies: every flower bed has its own, in no hurry to be anywhere.
+      FLOWERS.forEach((bed, i) => {
+        for (let n = 0; n < (this.lean ? 1 : bed.length > 2 ? 3 : 2); n++) this.butterfly(p, bed, s, i * 2 + n + (s > 0 ? 1 : 0));
+      });
     }
     // A watering can that will not stop dripping.
     this.rod(p, 0.13, 0.26, 13.6, 1.05, -8.5, this.green);
@@ -891,20 +902,75 @@ export class Life {
     }
 
     this.flock.update(dt, time);
-    for (const f of this.butterflies) {
-      const t = time + f.p;
-      f.g.position.set(f.x + Math.sin(t * 0.9) * 0.7, f.y + Math.sin(t * 2.3) * 0.18, f.z + Math.cos(t * 0.7) * 0.8);
-      f.g.rotation.y = t * 0.8;
-      const flap = Math.sin(t * 22) * 1.1;
-      f.wings[0].rotation.z = -flap;
-      f.wings[1].rotation.z = flap;
-    }
+    for (const f of this.butterflies) this.flutter(f, Math.min(dt, 0.05), time);
     for (const s of this.steam) {
       const k = (time * 0.45 + s.p) % 1;
       s.s.position.set(s.x + Math.sin(time * 1.7 + s.p * 6) * 0.05 * k, s.y + k * s.rise, s.z);
     }
     if (this.drip) this.drip.position.y = LIFT + 1.1 - ((time * 1.3) % 1) ** 2 * 1.08;
     if (this.stream) this.stream.scale.x = this.stream.scale.z = 1 + Math.sin(time * 31) * 0.18;
+  }
+
+  private butterfly(p: THREE.Object3D, bed: Bed, s: number, n: number): void {
+    const g = new THREE.Group();
+    const color = std([0xf2a51e, 0x4aa8e8, 0xf4f0e2, 0xe0568a, 0xf6d23c][n % 5], 0.7);
+    color.side = THREE.DoubleSide;
+    const wings = [-1, 1].map((w) => {
+      const wing = new THREE.Mesh(new THREE.CircleGeometry(0.046, 10).scale(1, 0.8, 1).rotateX(-Math.PI / 2).translate(w * 0.046, 0, 0.018), color);
+      wing.add(new THREE.Mesh(new THREE.CircleGeometry(0.032, 8).rotateX(-Math.PI / 2).translate(w * 0.034, 0, -0.03), color));
+      g.add(wing);
+      return wing;
+    });
+    this.box(g, 0.009, 0.009, 0.075, 0, 0, 0, std(0x1c1712, 0.9)).position.set(0, 0, 0);
+    p.add(g);
+    const [x, y, z] = bed[n % bed.length];
+    const at = new THREE.Vector3(x * s, y + 0.6, z);
+    this.butterflies.push({ g, wings, bed, s, at, to: at.clone(), v: new THREE.Vector3(), p: n * 1.7, rest: 0, landing: false });
+  }
+
+  /** Off to somewhere else in the same bed; every third time, down onto a flower. */
+  private wander(f: Butterfly): void {
+    const [x, y, z] = f.bed[Math.floor(Math.random() * f.bed.length)];
+    f.landing = Math.random() < 0.34;
+    const loose = f.landing ? 0.35 : 1.9;
+    f.to.set(x * f.s + (Math.random() - 0.5) * 2 * loose, y + (f.landing ? 0.03 : 0.3 + Math.random() * 1.1), z + (Math.random() - 0.5) * 2 * (f.landing ? 0.2 : loose));
+  }
+
+  private flutter(f: Butterfly, dt: number, time: number): void {
+    const t = time + f.p;
+    if (f.rest > 0) {
+      f.rest -= dt;
+      // Sitting still, wings opening and closing.
+      const fold = 0.75 + Math.sin(t * 1.9) * 0.6;
+      f.wings[0].rotation.z = -fold;
+      f.wings[1].rotation.z = fold;
+      if (f.rest <= 0) this.wander(f);
+      return;
+    }
+    const dx = f.to.x - f.at.x;
+    const dy = f.to.y - f.at.y;
+    const dz = f.to.z - f.at.z;
+    const far = Math.hypot(dx, dy, dz);
+    if (far < 0.12 && f.landing) {
+      f.rest = 2 + Math.random() * 5;
+      f.v.set(0, 0, 0);
+      return;
+    }
+    if (far < 0.4 && !f.landing) this.wander(f);
+    // Never in a straight line, and it stumbles less the closer it is to a flower.
+    const pace = Math.min(1.25, 0.25 + far * 0.9) / Math.max(far, 0.01);
+    const loose = Math.min(1, far);
+    const k = 1 - Math.exp(-2.6 * dt);
+    f.v.x += (dx * pace + Math.sin(t * 3.1) * 0.9 * loose - f.v.x) * k;
+    f.v.y += (dy * pace + Math.sin(t * 5.3 + 1) * 0.8 * loose - f.v.y) * k;
+    f.v.z += (dz * pace + Math.cos(t * 2.6) * 0.9 * loose - f.v.z) * k;
+    f.at.addScaledVector(f.v, dt);
+    const flap = 0.25 + Math.sin(t * 24) * 0.95;
+    f.g.position.copy(f.at);
+    f.g.position.y += Math.sin(t * 24) * 0.012;
+    if (Math.hypot(f.v.x, f.v.z) > 0.08) f.g.rotation.y = Math.atan2(f.v.x, f.v.z);
+    f.wings[0].rotation.z = -flap;
+    f.wings[1].rotation.z = flap;
   }
 
   reset(): void {

@@ -5,10 +5,10 @@
  * is already inset by `env(safe-area-inset-*)`. That means a percentage is
  * exact on notched phones and the editor only needs one getBoundingClientRect().
  *
- * Placement rule: the HUD owns the top-left radar, the top-centre FPS badge and
- * the top-right ammo plate, so no default button may sit under them. The left
- * fire pad therefore starts just to the *right* of the radar, and the weapon
- * strip lives along the bottom edge between the two thumb clusters.
+ * Placement rule: the HUD owns the top-left radar, the score in the top middle and
+ * the kill feed top right, so no default button may sit under them. Buttons lie in
+ * an arc around the right thumb, the biggest where it rests, and the weapon card
+ * sits in the bottom middle, over the health bar.
  *
  * No React, no three.js, no allocation in the hot path.
  */
@@ -47,7 +47,7 @@ export interface TouchStickDef {
 }
 
 export interface TouchLayout {
-  version: 1;
+  version: 2;
   /** Preset id, or `custom` once the player moves anything. */
   preset: string;
   buttons: TouchButtonDef[];
@@ -57,16 +57,16 @@ export interface TouchLayout {
 
 /** Base px sizes at `size: 1`. `weaponStrip` is a scaled row, not a pad. */
 export const BASE_SIZE: Record<TouchActionId, number> = {
-  fire: 84,
-  fireLeft: 78,
-  zoom: 58,
-  jump: 52,
-  crouch: 52,
+  fire: 90,
+  fireLeft: 68,
+  zoom: 62,
+  jump: 58,
+  crouch: 56,
   reload: 50,
-  lastWeapon: 46,
-  grenade: 48,
-  walk: 46,
-  suppressor: 46,
+  lastWeapon: 54,
+  grenade: 52,
+  walk: 48,
+  suppressor: 44,
   weaponStrip: 0,
   gyroRecenter: 44,
   pause: 42,
@@ -74,7 +74,12 @@ export const BASE_SIZE: Record<TouchActionId, number> = {
 
 export const ALL_ACTIONS = Object.keys(BASE_SIZE) as TouchActionId[];
 
-export const STICK_BASE = 132;
+export const STICK_BASE = 124;
+
+/** Buttons are sized for a screen 800 by 390 points, and grow and shrink with it so they never touch. */
+export function screenScale(width: number, height: number): number {
+  return clamp(Math.min(width / 800, height / 390), 0.78, 1.4);
+}
 
 export const LIMITS = {
   min: 0.03,
@@ -103,8 +108,8 @@ function mk(
   return { id, x, y, size, opacity, visible };
 }
 
-export function padSize(id: TouchActionId, def: TouchButtonDef): number {
-  return BASE_SIZE[id] * def.size;
+export function padSize(id: TouchActionId, def: TouchButtonDef, scale = 1): number {
+  return Math.round(BASE_SIZE[id] * def.size * scale);
 }
 
 export function clamp(v: number, lo: number, hi: number): number {
@@ -127,7 +132,7 @@ export function clampButton(b: TouchButtonDef): TouchButtonDef {
  * screen edge. Only the scaled weapon row is wide enough to matter.
  */
 const HALF_WIDTH: Partial<Record<TouchActionId, number>> = {
-  weaponStrip: 0.3,
+  weaponStrip: 0.13,
 };
 
 /**
@@ -159,36 +164,36 @@ function layout(
   buttons: TouchButtonDef[],
   stick: TouchStickDef,
 ): TouchLayout {
-  return { version: 1, preset, buttons, stick, snap: true };
+  return { version: 2, preset, buttons, stick, snap: true };
 }
 
 /* ------------------------------------------------------------- presets */
 
 /**
- * `three-finger` — the shipped default. `fireLeft` sits top-left just clear of
- * the radar, so the left index finger fires while the left thumb keeps the
- * stick and the right thumb aims + fires independently.
+ * `three-finger` — the shipped default. `fireLeft` sits on the left edge under
+ * the radar, so a left finger can fire while the left thumb keeps the stick
+ * and the right thumb aims + fires independently.
  */
 function threeFinger(): TouchLayout {
   return layout(
     'three-finger',
     [
       mk('pause', 0.966, 0.085, 0.9),
-      mk('weaponStrip', 0.5, 0.945, 1),
-      mk('fireLeft', 0.24, 0.14, 1.35),
-      mk('gyroRecenter', 0.8, 0.135, 0.85),
-      mk('fire', 0.905, 0.785, 1),
-      mk('zoom', 0.788, 0.8, 1),
-      mk('jump', 0.905, 0.565, 0.95),
-      mk('crouch', 0.8, 0.6, 0.95),
-      mk('reload', 0.685, 0.725, 0.9),
-      mk('lastWeapon', 0.685, 0.885, 0.85),
-      mk('grenade', 0.685, 0.565, 0.9),
+      mk('weaponStrip', 0.5, 0.865, 1),
+      mk('fireLeft', 0.085, 0.42, 1),
+      mk('gyroRecenter', 0.67, 0.2, 0.9),
+      mk('fire', 0.855, 0.66, 1),
+      mk('zoom', 0.95, 0.42, 1),
+      mk('jump', 0.957, 0.64, 1),
+      mk('crouch', 0.93, 0.87, 1),
+      mk('reload', 0.8, 0.89, 1),
+      mk('lastWeapon', 0.745, 0.66, 1),
+      mk('grenade', 0.77, 0.425, 1),
       /* Analog stick tilt already walks silently, so this starts hidden. */
-      mk('walk', 0.6, 0.9, 0.85, 1, false),
-      mk('suppressor', 0.5, 0.855, 0.85),
+      mk('walk', 0.27, 0.9, 1, 1, false),
+      mk('suppressor', 0.695, 0.88, 1),
     ],
-    { x: 0.135, y: 0.765, size: 1 },
+    { x: 0.155, y: 0.76, size: 1 },
   );
 }
 
@@ -198,20 +203,20 @@ function twoFinger(): TouchLayout {
     'two-finger',
     [
       mk('pause', 0.966, 0.085, 0.9),
-      mk('weaponStrip', 0.5, 0.945, 1),
-      mk('fireLeft', 0.24, 0.14, 1.35, 1, false),
-      mk('gyroRecenter', 0.8, 0.135, 0.85, 1, false),
-      mk('fire', 0.9, 0.79, 1.1),
-      mk('zoom', 0.775, 0.795, 1),
-      mk('jump', 0.9, 0.56, 1),
-      mk('crouch', 0.79, 0.595, 0.95),
-      mk('reload', 0.675, 0.72, 0.9),
-      mk('lastWeapon', 0.675, 0.885, 0.85),
-      mk('grenade', 0.675, 0.56, 0.9),
-      mk('walk', 0.6, 0.9, 0.85, 1, false),
-      mk('suppressor', 0.5, 0.855, 0.85),
+      mk('weaponStrip', 0.5, 0.865, 1),
+      mk('fireLeft', 0.085, 0.42, 1, 1, false),
+      mk('gyroRecenter', 0.67, 0.2, 0.9),
+      mk('fire', 0.85, 0.65, 1.12),
+      mk('zoom', 0.95, 0.4, 1),
+      mk('jump', 0.96, 0.63, 0.95),
+      mk('crouch', 0.935, 0.87, 1),
+      mk('reload', 0.795, 0.9, 1),
+      mk('lastWeapon', 0.735, 0.66, 1),
+      mk('grenade', 0.765, 0.41, 1),
+      mk('walk', 0.27, 0.9, 1, 1, false),
+      mk('suppressor', 0.69, 0.89, 1),
     ],
-    { x: 0.135, y: 0.765, size: 1 },
+    { x: 0.155, y: 0.76, size: 1.05 },
   );
 }
 
@@ -221,20 +226,20 @@ function fourClaw(): TouchLayout {
     'four-claw',
     [
       mk('pause', 0.966, 0.085, 0.85),
-      mk('weaponStrip', 0.5, 0.945, 0.9),
-      mk('fireLeft', 0.24, 0.13, 1.5),
-      mk('gyroRecenter', 0.8, 0.13, 0.85),
-      mk('fire', 0.93, 0.76, 1.35),
-      mk('zoom', 0.83, 0.79, 1.05),
-      mk('crouch', 0.87, 0.55, 1),
-      mk('jump', 0.29, 0.9, 1.05),
-      mk('reload', 0.72, 0.7, 0.95),
-      mk('lastWeapon', 0.72, 0.87, 0.9),
-      mk('grenade', 0.72, 0.535, 0.9),
-      mk('walk', 0.63, 0.9, 0.9, 1, false),
-      mk('suppressor', 0.5, 0.855, 0.85),
+      mk('weaponStrip', 0.5, 0.865, 1),
+      mk('fireLeft', 0.085, 0.42, 1.15),
+      mk('gyroRecenter', 0.67, 0.2, 0.9),
+      mk('fire', 0.865, 0.7, 1.05),
+      mk('zoom', 0.94, 0.4, 1.15),
+      mk('crouch', 0.96, 0.87, 1),
+      mk('jump', 0.29, 0.9, 1),
+      mk('reload', 0.77, 0.89, 1),
+      mk('lastWeapon', 0.75, 0.66, 1),
+      mk('grenade', 0.79, 0.43, 1),
+      mk('walk', 0.235, 0.5, 1, 1, false),
+      mk('suppressor', 0.69, 0.88, 1),
     ],
-    { x: 0.135, y: 0.75, size: 1.05 },
+    { x: 0.155, y: 0.75, size: 1.05 },
   );
 }
 
@@ -244,20 +249,20 @@ function sniper(): TouchLayout {
     'sniper',
     [
       mk('pause', 0.966, 0.085, 0.85),
-      mk('weaponStrip', 0.5, 0.945, 0.9),
-      mk('fireLeft', 0.24, 0.14, 1.4),
-      mk('gyroRecenter', 0.78, 0.14, 0.9),
-      mk('fire', 0.92, 0.8, 1.1),
-      mk('zoom', 0.8, 0.52, 1.5),
-      mk('crouch', 0.665, 0.6, 1.05),
-      mk('jump', 0.92, 0.56, 0.95),
-      mk('reload', 0.665, 0.78, 0.9),
-      mk('lastWeapon', 0.665, 0.9, 0.85),
-      mk('grenade', 0.56, 0.78, 0.9),
-      mk('walk', 0.56, 0.92, 0.85, 1, false),
-      mk('suppressor', 0.45, 0.855, 0.85, 1, false),
+      mk('weaponStrip', 0.5, 0.865, 1),
+      mk('fireLeft', 0.085, 0.42, 1.15),
+      mk('gyroRecenter', 0.67, 0.2, 0.9),
+      mk('fire', 0.855, 0.7, 1),
+      mk('zoom', 0.9, 0.38, 1.45),
+      mk('crouch', 0.93, 0.89, 0.95),
+      mk('jump', 0.957, 0.66, 0.95),
+      mk('reload', 0.8, 0.91, 0.95),
+      mk('lastWeapon', 0.745, 0.7, 1),
+      mk('grenade', 0.765, 0.45, 1),
+      mk('walk', 0.27, 0.9, 1, 1, false),
+      mk('suppressor', 0.695, 0.9, 0.95),
     ],
-    { x: 0.13, y: 0.78, size: 1 },
+    { x: 0.155, y: 0.76, size: 1 },
   );
 }
 
@@ -346,6 +351,8 @@ export function loadLayout(): TouchLayout {
         ? parsed.preset
         : DEFAULT_PRESET;
     const base = applyPreset(presetId);
+    // Presets saved before the layout was redone take the new places. A layout somebody made stays theirs.
+    if ((parsed.version as number) !== 2 && parsed.preset !== 'custom') return base;
 
     const saved = Array.isArray(parsed.buttons) ? parsed.buttons : [];
     const byId = new Map<TouchActionId, TouchButtonDef>();
@@ -372,7 +379,7 @@ export function loadLayout(): TouchLayout {
       : base.stick;
 
     return {
-      version: 1,
+      version: 2,
       preset: typeof parsed.preset === 'string' ? parsed.preset : DEFAULT_PRESET,
       buttons,
       stick,
@@ -386,7 +393,7 @@ export function loadLayout(): TouchLayout {
 /** Deep-ish clone with a fresh button array, for editor drafts. */
 export function cloneLayout(l: TouchLayout): TouchLayout {
   return {
-    version: 1,
+    version: 2,
     preset: l.preset,
     buttons: l.buttons.map((b) => ({ ...b })),
     stick: { ...l.stick },

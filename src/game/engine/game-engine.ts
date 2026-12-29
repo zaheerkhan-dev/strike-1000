@@ -36,7 +36,9 @@ import {
   PITCH_LIMIT,
   PLAYER_RADIUS,
   RESPAWN_TIME,
-  TOUCH_ACCEL_REF,
+  TOUCH_FOV,
+  TOUCH_FOV_MAX,
+  TOUCH_FOV_MIN,
   WEAPON_PICKUP_RADIUS,
 } from '../constants';
 import {
@@ -111,6 +113,7 @@ import { breathe, LoadClock, stillToCome, together, type Report } from './loadin
 import { disposeSharedNoiseLut } from '../renderer/noise-lut';
 import {
   DynamicResolutionGovernor,
+  forPhone,
   resolvePerfProfile,
   type PerfProfile,
 } from '../renderer/perf-config';
@@ -236,7 +239,7 @@ interface WeaponState {
 const openSky = (x: number, y: number, z: number): boolean =>
   !SOLIDS.some((s) => x > s.minX && x < s.maxX && z > s.minZ && z < s.maxZ && s.minY > y);
 
-function teamMarkMaterial(): THREE.SpriteMaterial {
+function teamMarkMaterial(color = '#ffffff'): THREE.SpriteMaterial {
   const c = document.createElement('canvas');
   c.width = c.height = 64;
   const g = c.getContext('2d')!;
@@ -249,9 +252,17 @@ function teamMarkMaterial(): THREE.SpriteMaterial {
   g.lineJoin = 'round';
   g.strokeStyle = 'rgba(0,0,0,0.75)';
   g.stroke();
-  g.fillStyle = '#ffffff';
+  g.fillStyle = color;
   g.fill();
   return new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), sizeAttenuation: false, depthWrite: false, fog: false });
+}
+
+/** Who a phone player is aiming at. */
+export interface FocusState {
+  name: string;
+  health: number;
+  /** The crosshair is on them, not just close. */
+  on: boolean;
 }
 
 export class GameEngine {
@@ -305,6 +316,9 @@ export class GameEngine {
   /* weapons */
   private weaponId: WeaponId = 1;
   private lastWeapon: WeaponId = 4;
+  /** The last two guns in your hands, for swapping between them. */
+  private gun: WeaponId = 1;
+  private otherGun: WeaponId = 4;
   private readonly swing = new KnifeSwing();
   private weapons: Record<number, WeaponState> = {};
   private unlockedWeapons = new Set<WeaponId>();
@@ -413,6 +427,9 @@ export class GameEngine {
     activeGrenade: null,
     grenades: { he: GRENADE_START_COUNT, flash: GRENADE_START_COUNT, smoke: GRENADE_START_COUNT, fire: GRENADE_START_COUNT },
     priming: false,
+    other: null,
+    driving: false,
+    reload: 0,
   };
 
   /* bots */
@@ -461,6 +478,19 @@ export class GameEngine {
   private vaporised = new Set<number>();
   private teamMarks = new Map<number, THREE.Sprite>();
   private teamMarkMat: THREE.SpriteMaterial | null = null;
+  /** Phones: enemies in plain sight, the one being aimed at, and the marks over them. */
+  private enemyMarks = new Map<number, THREE.Sprite>();
+  private enemyMarkMat: THREE.SpriteMaterial | null = null;
+  private inView = new Set<number>();
+  private lookIn = 0;
+  private focus: Bot | null = null;
+  private focusOff = 9;
+  private focusYaw = 0;
+  private focusPitch = 0;
+  private onTarget = 0;
+  private readonly focusState: FocusState = { name: '', health: 100, on: false };
+  private lookAt = 0;
+  private lookSpeed = 0;
   /** Camera shake, 0..1. */
   private quake = 0;
   private storyLine: { title: string; detail: string; until: number } | null = null;
@@ -600,7 +630,7 @@ export class GameEngine {
     this.silly = ACTIVE_MAP.lastStage > 0 ? this.settings.silly : 'off';
     this.night = ACTIVE_MAP.lastStage > 0 && this.settings.night;
     if (ACTIVE_MAP.lastStage > 0) this.bomb = new BombEvent((cue, slip) => this.onBombCue(cue, slip), this.silly === 'broken' ? 'broken' : this.silly === 'bomb-first' ? 'reversed' : 'normal');
-    this.perfProfile = resolvePerfProfile(opts.settings.graphics);
+    this.perfProfile = this.profileFor(opts.settings.graphics);
     this.drsGovernor = new DynamicResolutionGovernor(
       this.perfProfile,
       window.devicePixelRatio || 1,
@@ -950,6 +980,8 @@ export class GameEngine {
     this.unlockedWeapons.add(this.settings.startWeapon);
     this.weaponId = this.settings.startWeapon;
     this.lastWeapon = this.weaponId === 4 ? 1 : 4;
+    this.gun = this.weaponId;
+    this.otherGun = this.lastWeapon;
     this.mag = this.weapons[this.weaponId].mag;
     this.silenced = false;
   }
@@ -1103,6 +1135,10 @@ export class GameEngine {
     this.botModels.clear();
     this.teamMarks.forEach((s) => this.scene.remove(s));
     this.teamMarks.clear();
+    this.enemyMarks.forEach((s) => this.scene.remove(s));
+    this.enemyMarks.clear();
+    this.inView.clear();
+    this.focus = null;
     this.spottedUntil.clear();
     this.bots.reset();
     this.bots.setDifficulty(this.settings.difficulty);
@@ -1202,7 +1238,7 @@ export class GameEngine {
     this.keys.add(e.code);
     if (e.repeat) return;
     if (!this.alive) {
-      if (e.code.startsWith('Digit')) this.pickNextWeapon((e.code === 'Digit9' ? SHOTGUN : Number(e.code.slice(5))) as WeaponId);
+      if (e.code.startsWith('Digit')) this.pickNextWeapon(Number(e.code.slice(5)) as WeaponId);
       else if (e.code === 'Space' || e.code === 'KeyQ') this.watchNext();
       return;
     }
@@ -1216,25 +1252,24 @@ export class GameEngine {
       this.jumpQueued = true;
     }
     if (e.code === 'KeyR') this.startReload();
-    if (e.code === 'KeyQ') this.quickSwitch();
+    if (e.code === 'KeyQ') this.toggleKnife();
     if (e.code === 'KeyV') this.toggleSilencer();
     if (e.code === 'KeyX' || e.code === 'Digit0') this.switchWeapon(KNIFE);
     if (e.code === 'KeyG') this.cycleGrenade();
     if (e.code === 'KeyB') this.equipGrenade('fire');
     if (e.code.startsWith('Digit')) {
       const n = Number(e.code.slice(5));
-      if (n >= 1 && n <= 5) this.switchWeapon(n as WeaponId);
-      else if (n === 6) this.equipGrenade('he');
-      else if (n === 7) this.equipGrenade('flash');
-      else if (n === 8) this.equipGrenade('smoke');
-      else if (n === 9) this.switchWeapon(SHOTGUN);
+      if (n >= 1 && n <= 6) this.switchWeapon(n as WeaponId);
+      else if (n === 7) this.equipGrenade('he');
+      else if (n === 8) this.equipGrenade('flash');
+      else if (n === 9) this.equipGrenade('smoke');
     }
   };
 
   /** Number keys while waiting to respawn: the gun to come back with. */
   pickNextWeapon(id: WeaponId): void {
     if (this.alive || !this.deathCard || this.respawnIn > RESPAWN_TIME - PICK_AFTER) return;
-    if (((id >= 1 && id <= 5) || id === SHOTGUN) && this.canUse(id)) this.nextWeapon = id;
+    if (id >= 1 && id <= 6 && this.canUse(id)) this.nextWeapon = id;
   }
 
   /** Elimination: follow the next teammate still standing. */
@@ -1269,7 +1304,7 @@ export class GameEngine {
     this.lookIdle = 9;
   }
 
-  private driving(): boolean {
+  driving(): boolean {
     return !!this.mansion?.vehicles.driving;
   }
 
@@ -1428,7 +1463,12 @@ export class GameEngine {
     const now = performance.now();
     if (now - this.lastWheelAt < WHEEL_DEBOUNCE_MS) return;
     this.lastWheelAt = now;
-    const order: WeaponId[] = WEAPON_ORDER.filter((id) => this.canUse(id));
+    if (this.weaponId === KNIFE) {
+      this.switchWeapon(this.gunInHand());
+      return;
+    }
+    // The wheel is for guns. The knife has its own key.
+    const order: WeaponId[] = WEAPON_ORDER.filter((id) => id !== KNIFE && this.canUse(id));
     if (order.length <= 1) return;
     const i = Math.max(0, order.indexOf(this.weaponId));
     const next = order[(i + (e.deltaY > 0 ? 1 : order.length - 1)) % order.length];
@@ -1479,7 +1519,11 @@ export class GameEngine {
       this.grenadeLaunched = false;
     } else {
       this.keepShell();
-      this.lastWeapon = this.weaponId;
+    }
+    if (id !== this.weaponId) this.lastWeapon = this.weaponId;
+    if (id !== KNIFE && id !== this.gun) {
+      this.otherGun = this.gun;
+      this.gun = id;
     }
     this.weaponId = id;
     this.swing.cancel();
@@ -1497,17 +1541,17 @@ export class GameEngine {
     else this.sound.weaponDraw();
   }
 
-  private quickSwitch(): void {
-    if (this.activeGrenade || this.stopwatchOut) {
-      this.switchWeapon(this.weaponId);
-      return;
-    }
-    const prev = this.weaponId;
-    // With only one gun to your name, it is the gun and the knife in turn.
-    const to = this.lastWeapon !== prev && this.canUse(this.lastWeapon) ? this.lastWeapon : prev === KNIFE ? this.gunInHand() : KNIFE;
-    this.switchWeapon(to);
-    if (this.weaponId !== to) return;
-    this.lastWeapon = prev;
+  /** The knife, whatever you are holding. Again, and your gun is back. */
+  private toggleKnife(): void {
+    const out = this.weaponId === KNIFE && !this.activeGrenade && !this.stopwatchOut;
+    this.switchWeapon(out ? this.gunInHand() : KNIFE);
+  }
+
+  /** The gun you used before this one. */
+  private spareGun(): WeaponId | null {
+    const held = this.gunInHand();
+    for (const id of [this.otherGun, this.gun, 4, 1] as WeaponId[]) if (id !== held && id !== KNIFE && this.canUse(id)) return id;
+    return null;
   }
 
   /* ---------------------------------------------------------- grenades */
@@ -2179,12 +2223,175 @@ export class GameEngine {
     });
   }
 
+  private profileFor(graphics: string): PerfProfile {
+    const p = resolvePerfProfile(graphics);
+    return this.touchMode ? forPhone(p) : p;
+  }
+
+  /**
+   * The view from the hip, top to bottom in degrees. A phone is more than twice
+   * as wide as it is high, so there the width is set and the height follows:
+   * 75 degrees of height would be 118 across, and everybody a speck.
+   */
+  private hipFov(): number {
+    if (!this.touchMode) return this.settings.baseFov;
+    const across = Math.tan((this.settings.touchFov * DEG) / 2);
+    return Math.max(36, Math.min(75, (2 * Math.atan(across / Math.max(0.5, this.camera.aspect))) / DEG));
+  }
+
   private effectiveFov(): number {
-    const spec = WEAPONS[this.weaponId];
-    if (this.scoped > 0 && spec.zoomFovs[this.scoped - 1]) {
-      return spec.zoomFovs[this.scoped - 1];
+    const hip = this.hipFov();
+    const zoom = this.scoped > 0 ? WEAPONS[this.weaponId].zoomFovs[this.scoped - 1] : undefined;
+    if (!zoom) return hip;
+    if (!this.touchMode) return zoom;
+    // The same magnification as on a big screen, from a closer start.
+    return (2 * Math.atan((Math.tan((zoom * DEG) / 2) * Math.tan((hip * DEG) / 2)) / Math.tan((BASE_FOV * DEG) / 2))) / DEG;
+  }
+
+  /* --------------------------------------------------------- phone aim */
+
+  private isEnemy(b: Bot): boolean {
+    return b.alive && (this.settings.mode === 'FFA' || b.team !== 'CT');
+  }
+
+  /** Which enemies the player could really see: no wall and no smoke in between. */
+  private lookForEnemies(): void {
+    const ox = this.body.pos.x;
+    const oy = this.body.pos.y + this.body.eye;
+    const oz = this.body.pos.z;
+    this.inView.clear();
+    for (const b of this.bots.bots) {
+      if (!this.isEnemy(b)) continue;
+      const dx = b.pos.x - ox;
+      const dy = b.pos.y + b.height * 0.75 - oy;
+      const dz = b.pos.z - oz;
+      const far = Math.hypot(dx, dy, dz);
+      if (far > 70 || far < 0.01) continue;
+      // Only what is in front.
+      if (-Math.sin(this.baseYaw) * dx - Math.cos(this.baseYaw) * dz < far * 0.35) continue;
+      let hidden = false;
+      for (const s of SOLIDS) {
+        if (s.unseen || s.mat === 'glass') continue;
+        const t = rayAABB(ox, oy, oz, dx / far, dy / far, dz / far, s);
+        if (t >= 0 && t < far - 0.3) {
+          hidden = true;
+          break;
+        }
+      }
+      if (hidden || this.grenades.isSegmentBlockedBySmoke(ox, oy, oz, b.pos.x, b.pos.y + b.height * 0.62, b.pos.z)) continue;
+      this.inView.add(b.id);
     }
-    return this.settings.baseFov;
+  }
+
+  /**
+   * What every phone shooter does for a thumb: near an enemy the view slows
+   * down, goes along with them, and leans a little their way while you are
+   * busy. It never picks anybody through a wall or smoke, and never moves a
+   * view that is left alone. Returns how fast the thumb turns the view now.
+   */
+  private helpAim(dt: number): number {
+    const was = this.focus;
+    this.focus = null;
+    if (!this.touchMode || !this.alive || this.replay || this.finaleWinner || this.driving()) {
+      if (this.inView.size) this.inView.clear();
+      return 1;
+    }
+    this.lookIn -= dt;
+    if (this.lookIn <= 0) {
+      this.lookIn = 0.09;
+      this.lookForEnemies();
+    }
+    if (this.activeGrenade || this.stopwatchOut) return 1;
+    const wrap = (a: number): number => Math.atan2(Math.sin(a), Math.cos(a));
+    const oy = this.body.pos.y + this.body.eye;
+    const loose = (this.scoped > 0 ? 1.1 : 2.3) * DEG;
+    let best = 1.7;
+    let yaw = 0;
+    let pitch = 0;
+    let wide = 0;
+    let high = 0;
+    for (const b of this.bots.bots) {
+      if (!this.inView.has(b.id) || !this.isEnemy(b)) continue;
+      const dx = b.pos.x - this.body.pos.x;
+      const dz = b.pos.z - this.body.pos.z;
+      const flat = Math.max(0.3, Math.hypot(dx, dz));
+      const toYaw = Math.atan2(-dx, -dz);
+      const toPitch = Math.atan2(b.pos.y + b.height * 0.66 - oy, flat);
+      const w = Math.atan(0.34 / flat);
+      const h = Math.atan((b.height * 0.42) / flat);
+      const off = Math.hypot(wrap(toYaw - this.baseYaw - this.recoilYaw) / (w + loose), (toPitch - this.basePitch - this.recoilPitch) / (h + loose));
+      if (off >= best) continue;
+      best = off;
+      this.focus = b;
+      yaw = toYaw;
+      pitch = toPitch;
+      wide = w;
+      high = h;
+    }
+    const b = this.focus as Bot | null;
+    if (!b) return 1;
+    const offYaw = wrap(yaw - this.baseYaw - this.recoilYaw);
+    const offPitch = pitch - this.basePitch - this.recoilPitch;
+    this.onTarget = Math.abs(offYaw) < wide && Math.abs(offPitch) < high * 1.1 ? this.onTarget + dt : 0;
+    this.focusOff = best;
+    if (this.settings.aimAssist !== 'off' && this.weaponId !== KNIFE) {
+      const strong = this.settings.aimAssist === 'medium';
+      const near = Math.max(0, Math.min(1, (1.7 - best) / 0.7));
+      const busy = this.touchMoveActive || this.fireHeld || this.lookIdle < 0.2;
+      if (busy && was === b) {
+        this.baseYaw += Math.max(-0.05, Math.min(0.05, wrap(yaw - this.focusYaw))) * near * (strong ? 0.55 : 0.3);
+        this.basePitch += Math.max(-0.05, Math.min(0.05, pitch - this.focusPitch)) * near * (strong ? 0.4 : 0.2);
+      }
+      if (this.fireHeld || this.lookIdle < 0.2) {
+        // Turning away from them on purpose wins.
+        const away = this.mouseDx * offYaw > 0 && Math.abs(this.mouseDx) > 2 ? 0.2 : 1;
+        const most = (strong ? 13 : 6) * DEG * dt * near * away;
+        if (Math.abs(offYaw) > wide * 0.4) this.baseYaw += Math.max(-most, Math.min(most, offYaw));
+        if (Math.abs(offPitch) > high * 0.6) this.basePitch += Math.max(-most * 0.6, Math.min(most * 0.6, offPitch));
+      }
+    }
+    this.focusYaw = yaw;
+    this.focusPitch = pitch;
+    if (this.settings.aimAssist === 'off') return 1;
+    const slow = this.settings.aimAssist === 'medium' ? 0.5 : 0.72;
+    return slow + (1 - slow) * Math.max(0, Math.min(1, (best - 0.55) / 0.9));
+  }
+
+  /** Phones with auto fire on: the crosshair is on somebody, and has been for a moment. */
+  private autoFires(): boolean {
+    if (!this.touchMode || !this.settings.autoFire || !this.focus || this.onTarget < 0.1) return false;
+    if (this.weaponId === KNIFE || this.activeGrenade || this.stopwatchOut) return false;
+    if (this.weaponId === 5 && this.scoped === 0) return false;
+    const reach = this.weaponId === SHOTGUN ? 14 : 60;
+    return Math.hypot(this.focus.pos.x - this.body.pos.x, this.focus.pos.z - this.body.pos.z) < reach;
+  }
+
+  /** For the phone screen: whoever the crosshair is on or next to. */
+  getFocus(): FocusState | null {
+    const b = this.focus;
+    if (!b || !b.alive || this.focusOff > 1 || this.paused) return null;
+    this.focusState.name = b.name;
+    this.focusState.health = Math.max(0, Math.min(100, b.health));
+    this.focusState.on = this.onTarget > 0;
+    return this.focusState;
+  }
+
+  /** A red mark over every enemy a phone player can see. */
+  private markEnemies(): void {
+    if (!this.touchMode && this.enemyMarks.size === 0) return;
+    for (const b of this.bots.bots) {
+      let s = this.enemyMarks.get(b.id);
+      const on = this.touchMode && !this.replay && this.inView.has(b.id) && this.isEnemy(b);
+      if (!s) {
+        if (!on) continue;
+        s = new THREE.Sprite((this.enemyMarkMat ??= teamMarkMaterial('#ff4632')));
+        s.scale.setScalar(0.017);
+        this.scene.add(s);
+        this.enemyMarks.set(b.id, s);
+      }
+      s.visible = on;
+      if (on) s.position.set(b.pos.x, b.viewY + b.height + 0.3, b.pos.z);
+    }
   }
 
   /* -------------------------------------------------------- touch aids */
@@ -3788,11 +3995,12 @@ export class GameEngine {
     /* mouse look */
     if (this.alive) {
       const spec = WEAPONS[this.weaponId];
-      const baseRad = this.settings.baseFov * DEG;
+      const help = this.helpAim(dt);
+      const baseRad = this.hipFov() * DEG;
       const curRad = this.effectiveFov() * DEG;
       const zoomScale =
         (Math.tan(curRad / 2) / Math.tan(baseRad / 2)) * this.settings.zoomSensRatio;
-      const sens = LOOK_UNIT * this.settings.sensitivity * zoomScale;
+      const sens = LOOK_UNIT * this.settings.sensitivity * zoomScale * help;
       this.baseYaw -= this.mouseDx * sens;
       this.basePitch -= this.mouseDy * sens;
       this.basePitch = Math.max(-PITCH_LIMIT, Math.min(PITCH_LIMIT, this.basePitch));
@@ -4023,7 +4231,9 @@ export class GameEngine {
     }
 
     /* full-auto only — semi-auto (Deagle / AWP) requires a fresh click */
-    if (this.fireHeld && this.alive && !this.activeGrenade && !this.stopwatchOut && spec.auto) this.tryFire();
+    // A thumb cannot tap like a finger on a mouse, so on a phone holding is enough for all but the AWP.
+    if (this.fireHeld && this.alive && !this.activeGrenade && !this.stopwatchOut && (spec.auto || (this.touchMode && spec.id !== 5))) this.tryFire();
+    else if (this.alive && this.autoFires()) this.tryFire();
     else if (this.rmbHeld && this.weaponId === KNIFE && !this.activeGrenade) this.swingKnife(true);
     const landed = this.swing.step(dt);
     if (landed) this.landKnife(landed);
@@ -4375,7 +4585,7 @@ export class GameEngine {
     else if (this.finaleWinner) this.finaleCamera();
     else this.watchCamera();
 
-    const targetFov = this.finaleWinner ? 62 : this.driving() ? Math.max(68, this.settings.baseFov - 6) + (this.mansion?.vehicles.kmh() ?? 0) * 0.09 : this.effectiveFov();
+    const targetFov = this.finaleWinner ? 62 : this.driving() ? (this.touchMode ? this.hipFov() + 8 : Math.max(68, this.settings.baseFov - 6)) + (this.mansion?.vehicles.kmh() ?? 0) * 0.09 : this.effectiveFov();
     this.currentFov += (targetFov - this.currentFov) * (1 - Math.exp(-(this.mansion?.fleet.gliding ? 5 : 22) * dt));
     if (Math.abs(this.currentFov - this.camera.fov) > 0.01) {
       this.camera.fov = this.currentFov;
@@ -4550,16 +4760,17 @@ export class GameEngine {
     if (this.night) {
       this.staticScene.night?.((this.mansion?.reactive.rocketsT ?? 0) > 0, this.time, dt);
     }
-    if (ACTIVE_MAP.lastStage > 0) {
-      this.markTeam();
-      // Enemies get a thin ice-blue edge. Their models arrive late, so look again now and then.
+    this.markEnemies();
+    if (ACTIVE_MAP.lastStage > 0) this.markTeam();
+    if (ACTIVE_MAP.lastStage > 0 || this.touchMode) {
+      // Enemies get a thin ice-blue edge, a red one on a phone. Their models arrive late, so look again now and then.
       if ((this.rimIn -= dt) <= 0) {
         this.rimIn = 1;
         for (const b of this.bots.bots) {
           const m = this.botModels.get(b.id);
-          if (m && (this.settings.mode === 'FFA' || b.team !== 'CT')) edgeLight(m.group, true);
+          if (m && (this.settings.mode === 'FFA' || b.team !== 'CT')) edgeLight(m.group, true, this.touchMode);
         }
-        if (this.night && this.stand) edgeLight(this.stand.group, true);
+        if (this.night && this.stand && !this.touchMode) edgeLight(this.stand.group, true);
       }
     }
     this.staticScene.update(this.time, dt, this.frustum, this.camera.position.x, this.camera.position.z, this.camFwd.x, this.camFwd.z, this.camera.position.y);
@@ -5264,6 +5475,7 @@ export class GameEngine {
       scoreLimit: Math.max(5, Math.min(100, Math.round(next.scoreLimit))),
       roundLimit: Math.max(3, Math.min(30, Math.round(next.roundLimit))),
       baseFov: Math.max(75, Math.min(105, Math.round(next.baseFov))),
+      touchFov: Math.max(TOUCH_FOV_MIN, Math.min(TOUCH_FOV_MAX, Math.round(next.touchFov) || TOUCH_FOV)),
       dynamicRes: true,
       sprintAid: false,
     };
@@ -5278,7 +5490,7 @@ export class GameEngine {
       safeNext.startWeapon !== this.settings.startWeapon;
 
     this.settings = safeNext;
-    this.perfProfile = resolvePerfProfile(safeNext.graphics);
+    this.perfProfile = this.profileFor(safeNext.graphics);
     const aniso = Math.min(
       this.perfProfile.anisotropyCap,
       this.renderer.capabilities.getMaxAnisotropy(),
@@ -5356,13 +5568,17 @@ export class GameEngine {
   addTouchLook(dx: number, dy: number): void {
     if (this.paused) return;
     const base = Math.max(0.05, this.settings.sensitivity);
-    const accel =
-      1 +
-      this.settings.touchAccel *
-        Math.min(1, Math.max(Math.abs(dx), Math.abs(dy)) / TOUCH_ACCEL_REF);
+    // By speed, not by step: a slow thumb aims finely, a flick turns you right round.
+    const now = performance.now();
+    const gap = now - this.lookAt;
+    this.lookAt = now;
+    const speed = Math.hypot(dx, dy) / Math.max(4, Math.min(34, gap));
+    this.lookSpeed = gap > 90 ? speed : this.lookSpeed + (speed - this.lookSpeed) * 0.45;
+    const k = this.settings.touchAccel;
+    const accel = 1 - 0.55 * k * Math.max(0, 1 - this.lookSpeed / 0.45) + 1.1 * k * Math.max(0, Math.min(1, (this.lookSpeed - 0.7) / 2));
     const lift = (this.settings.touchSens / base) * accel;
     this.mouseDx += dx * lift;
-    this.mouseDy += dy * lift;
+    this.mouseDy += dy * lift * 0.8;
   }
 
   /**
@@ -5482,9 +5698,15 @@ export class GameEngine {
     this.touchCrouch = on;
   }
 
-  touchQuickSwitch(): void {
+  touchKnife(): void {
     if (this.paused || !this.alive) return;
-    this.quickSwitch();
+    this.toggleKnife();
+  }
+
+  touchSwapGun(): void {
+    if (this.paused || !this.alive) return;
+    const to = this.weaponId === KNIFE || this.activeGrenade ? this.gunInHand() : this.spareGun();
+    if (to !== null) this.switchWeapon(to);
   }
 
   touchSelectWeapon(id: WeaponId): void {
@@ -5509,6 +5731,8 @@ export class GameEngine {
   setTouchMode(on: boolean): void {
     if (this.touchMode === on) return;
     this.touchMode = on;
+    this.perfProfile = this.profileFor(this.settings.graphics);
+    this.resize();
     if (on) {
       this.clearTouchMove();
       if (document.pointerLockElement === this.canvas) document.exitPointerLock();
@@ -5535,6 +5759,9 @@ export class GameEngine {
     t.grenades.smoke = this.grenadeCounts.smoke;
     t.grenades.fire = this.grenadeCounts.fire;
     t.priming = this.grenadePriming;
+    t.other = this.spareGun();
+    t.driving = this.driving();
+    t.reload = this.reloadTimer > 0 && this.reloadTotal > 0 ? 1 - this.reloadTimer / this.reloadTotal : 0;
     return t;
   }
 

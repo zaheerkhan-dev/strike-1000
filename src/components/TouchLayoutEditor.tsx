@@ -15,7 +15,7 @@ import {
   type TouchLayout,
 } from '../game/input/touch-layout';
 import { actionMeta } from '../game/input/touch-actions';
-import { GLYPHS, anchorStyle } from './TouchControls';
+import { GLYPHS, anchorStyle, useScreenScale } from './TouchControls';
 
 type DragTarget = TouchActionId | 'stick';
 
@@ -44,6 +44,7 @@ export function TouchLayoutEditor({
   const drag = useRef<DragState | null>(null);
   const [draft, setDraft] = useState<TouchLayout>(() => cloneLayout(initial));
   const [selected, setSelected] = useState<DragTarget | null>(null);
+  const scale = useScreenScale();
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
@@ -197,8 +198,8 @@ export function TouchLayoutEditor({
           data-selected={selected === 'stick'}
           style={{
             ...anchorStyle(draft.stick.x, draft.stick.y),
-            width: STICK_BASE * draft.stick.size,
-            height: STICK_BASE * draft.stick.size,
+            width: STICK_BASE * draft.stick.size * scale,
+            height: STICK_BASE * draft.stick.size * scale,
             touchAction: 'none',
             pointerEvents: 'auto',
           }}
@@ -219,7 +220,7 @@ export function TouchLayoutEditor({
           const meta = actionMeta(def.id);
           const Glyph = GLYPHS[meta.glyph];
           const isStrip = def.id === 'weaponStrip';
-          const size = padSize(def.id, def);
+          const size = padSize(def.id, def, scale);
           return (
             <button
               key={def.id}
@@ -231,7 +232,7 @@ export function TouchLayoutEditor({
               style={{
                 ...anchorStyle(def.x, def.y),
                 ...(isStrip
-                  ? { transform: `translate(-50%,-50%) scale(${def.size})` }
+                  ? { transform: `translate(-50%,-50%) scale(${def.size * scale})` }
                   : { width: size, height: size }),
                 opacity: def.opacity,
                 touchAction: 'none',
@@ -241,7 +242,7 @@ export function TouchLayoutEditor({
               onContextMenu={(e) => e.preventDefault()}
             >
               <span className="touch-pad-glyph">
-                {isStrip ? <span className="text-[10px] tracking-[0.2em]">1 2 3 4 5</span> : <Glyph size={Math.max(12, Math.round(size * 0.3))} />}
+                {isStrip ? <span className="px-8 text-[10px] tracking-[0.2em]">AK-47 30/90</span> : <Glyph size={Math.max(12, Math.round(size * 0.3))} />}
               </span>
               <span className="touch-pad-label">{meta.label}</span>
             </button>
