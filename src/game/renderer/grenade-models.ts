@@ -13,6 +13,7 @@ import * as THREE from '../three';
 import type { GrenadeKind } from '../types';
 import { getFile } from './files';
 import { addGrenadeDetails } from './grenade-detail';
+import { BOTTLE_BOTTOM, BOTTLE_HEIGHT, buildFireBottle } from './fire-bottle';
 
 const GLTF_LOADER_URL = 'https://esm.sh/three@0.188.0/examples/jsm/loaders/GLTFLoader.js';
 
@@ -20,6 +21,8 @@ const GRENADE_GLB_URLS: Readonly<Record<GrenadeKind, string>> = {
   he: '/models/grenades/m67.glb',
   flash: '/models/grenades/m84.glb',
   smoke: '/models/grenades/m18.glb',
+  /* Built in code, see `fire-bottle.ts`. */
+  fire: '',
 };
 
 export interface GrenadeParts {
@@ -77,6 +80,14 @@ export const GRENADE_METRICS: Record<GrenadeKind, GrenadeMetrics> = {
     label: 'M18 SMOKE',
     shortLabel: 'SMOKE',
   },
+  fire: {
+    bottomOffset: BOTTLE_BOTTOM,
+    height: BOTTLE_HEIGHT,
+    radius: 0.032,
+    accentHex: 0xff6a2b,
+    label: 'FIRE BOMB',
+    shortLabel: 'FIRE',
+  },
 };
 
 interface CachedTemplate {
@@ -86,6 +97,12 @@ interface CachedTemplate {
 
 const templateCache = new Map<GrenadeKind, CachedTemplate>();
 const pendingLoads = new Map<GrenadeKind, Promise<CachedTemplate | null>>();
+
+/** The bottle has no file to wait for: it is there the first time anyone asks. */
+function readyTemplate(kind: GrenadeKind): CachedTemplate | undefined {
+  if (kind === 'fire' && !templateCache.has(kind)) templateCache.set(kind, { scene: buildFireBottle(), spoonMesh: null });
+  return templateCache.get(kind);
+}
 let gltfLoaderPromise: Promise<{
   parse: (
     data: ArrayBuffer,
@@ -154,7 +171,7 @@ function calibrateGrenadeMaterials(root: THREE.Object3D): void {
 
 /** Load and cache a grenade GLB once per session (safe to call concurrently). */
 export function loadGrenadeTemplate(kind: GrenadeKind): Promise<CachedTemplate | null> {
-  const hit = templateCache.get(kind);
+  const hit = readyTemplate(kind);
   if (hit) return Promise.resolve(hit);
   const inflight = pendingLoads.get(kind);
   if (inflight) return inflight;
@@ -212,7 +229,7 @@ export function preloadAllGrenadeModels(): Promise<void> {
 
 /** Clone a cached Blender GLB into an independent controllable 3-node rig, or null if not yet loaded. */
 export function cloneGrenadeGlb(kind: GrenadeKind): GrenadeParts | null {
-  const tpl = templateCache.get(kind);
+  const tpl = readyTemplate(kind);
   if (!tpl) return null;
 
   const root = tpl.scene.clone(true);

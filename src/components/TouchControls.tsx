@@ -283,7 +283,8 @@ export function TouchControls({
         prev.priming === s.priming &&
         prev.grenades.he === s.grenades.he &&
         prev.grenades.flash === s.grenades.flash &&
-        prev.grenades.smoke === s.grenades.smoke
+        prev.grenades.smoke === s.grenades.smoke &&
+        prev.grenades.fire === s.grenades.fire
           ? prev
           : { ...s, grenades: { ...s.grenades } },
       );

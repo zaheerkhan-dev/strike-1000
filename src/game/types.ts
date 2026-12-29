@@ -41,12 +41,13 @@ export type BotDifficulty = 'low' | 'medium' | 'high' | 'expert';
 
 export type WeaponId = 1 | 2 | 3 | 4 | 5;
 
-export type GrenadeKind = 'he' | 'flash' | 'smoke';
+export type GrenadeKind = 'he' | 'flash' | 'smoke' | 'fire';
 
 export interface GrenadeInventory {
   he: number;
   flash: number;
   smoke: number;
+  fire: number;
 }
 
 export interface GrenadePickupDef {
@@ -76,6 +77,8 @@ export interface ScreenFxState {
   smokeVeil: number;
   /** 0..1 warm torchlight tint inside smoke. */
   smokeWarmth: number;
+  /** 0..1 how badly the player is on fire. */
+  burn: number;
   /** 0..1 cover of the bomb's flash. Drawn even while dead. */
   bombVeil: number;
   /** Draw that flash as a dim fade instead of white (Reduced effects). */

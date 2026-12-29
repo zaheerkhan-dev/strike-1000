@@ -351,7 +351,7 @@ export const PICKUPS: WeaponPickupDef[] = [
 
 /* ------------------------------------------------------- grenade floor pads */
 
-/* 18 pads: 3 behind each cross-pass barrier, 2 central HE, 4 flank-lane
+/* 20 pads: 3 behind each cross-pass barrier, 1 fire bomb across from it, 2 central HE, 4 flank-lane
  * pop-pads, 2 alcove-lane smokes, 4 spawn-bay corners. 180° symmetric. */
 const PADS_NORTH: GrenadePickupDef[] = [
   /* behind the B1 barrier (north cross-pass) */
@@ -365,6 +365,8 @@ const PADS_NORTH: GrenadePickupDef[] = [
   { x: 8.0, z: -3.6, kind: 'smoke' },
   /* flank ↔ hall lane, in front of the alcove */
   { x: -14.5, z: 0, kind: 'smoke' },
+  /* open end of the cross-pass, across from the barrier */
+  { x: 6.5, z: -12.8, kind: 'fire' },
   /* spawn-bay corners */
   { x: -8.6, z: -19.3, kind: 'he' },
   { x: 8.6, z: -19.3, kind: 'flash' },

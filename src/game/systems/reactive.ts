@@ -541,6 +541,11 @@ export class Reactive {
     this.host.say(4, 'SPRINKLERS', 'Mist on the terrace hides everyone');
   }
 
+  /** Standing in the sprinklers' mist? */
+  misty(x: number, y: number, z: number): boolean {
+    return this.mist > 0.6 && x > MIST.minX && x < MIST.maxX && y > MIST.minY - 0.1 && y < MIST.maxY && z > MIST.minZ && z < MIST.maxZ;
+  }
+
   /** Too much mist between two points to see through? */
   mistBlocks(ax: number, ay: number, az: number, bx: number, by: number, bz: number): boolean {
     if (this.mist < 0.6) return false;

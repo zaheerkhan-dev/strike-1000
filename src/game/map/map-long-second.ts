@@ -452,6 +452,7 @@ const PAIRED_GRENADES: [number, number, number, GrenadeKind][] = [
   [18, -27.7, 0, 'smoke'],
   [11, -11, 0, 'flash'],
   [11, -14.5, UP, 'he'],
+  [18, 9.2, 0, 'fire'],
   [6, 19.6, 0, 'smoke'],
   [18, 11.5, 0, 'flash'],
   [6, 7, LOW, 'flash'],

@@ -232,6 +232,22 @@ export function setAvoided(test: ((w: Waypoint) => boolean) | null): void {
 
 export const isAvoided = (node: number): boolean => avoided !== null && avoided[node] === 1;
 
+type Burns = (ax: number, ay: number, az: number, bx: number, by: number, bz: number) => boolean;
+let burns: Burns | null = null;
+
+/** Tell routes where the ground is on fire, or null when none of it is. */
+export function setBurning(test: Burns | null): void {
+  burns = test;
+}
+
+/** Does the walk from one node to the next cross a fire? The same node twice asks about that spot. */
+export const edgeBurns = (a: number, b: number): boolean => {
+  if (!burns) return false;
+  const p = WAYPOINTS[a];
+  const q = WAYPOINTS[b];
+  return burns(p.x, p.y ?? 0, p.z, q.x, q.y ?? 0, q.z);
+};
+
 /** Goal for `findPath` that means "the closest node that is not avoided". */
 export const NEAREST_SAFE = -1;
 
@@ -276,7 +292,7 @@ export function findPath(start: number, goal: number, out: number[]): boolean {
       const nb = wps[e];
       if (closed[nb]) continue;
       const entering = target && isAvoided(nb) && !isAvoided(current) ? AVOID_COST : 0;
-      const tentative = gScore[current] + dist(WAYPOINTS[current], WAYPOINTS[nb]) + entering;
+      const tentative = gScore[current] + dist(WAYPOINTS[current], WAYPOINTS[nb]) + entering + (edgeBurns(current, nb) ? AVOID_COST : 0);
       if (tentative >= gScore[nb]) continue;
       cameFrom[nb] = current;
       gScore[nb] = tentative;
@@ -364,6 +380,7 @@ function pruneBlockedEdges(): void {
 function rebuild(): void {
   N = WAYPOINTS.length;
   avoided = null;
+  burns = null;
   floors = WAYPOINTS.some((w) => w.y !== undefined);
   gScore = new Float32Array(N);
   fScore = new Float32Array(N);

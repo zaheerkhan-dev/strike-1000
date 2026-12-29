@@ -41,6 +41,9 @@ for (const [held, sockets] of Object.entries(GRIP_LIBRARY)) {
   }
 }
 
+/** The bottle is the smoke canister's size where the hand goes round it. */
+GRIPS.fire = GRIPS.smoke;
+
 export function resolveGrip(held: WeaponId | GrenadeKind, socket: GripSocket, gloved: boolean): ResolvedGrip {
   const pair = GRIPS[held]?.[socket];
   if (!pair) throw new Error(`[hand-grips] No "${socket}" grip solved for "${held}"`);

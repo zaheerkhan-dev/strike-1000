@@ -32,9 +32,11 @@ import {
 } from '../weapons/ballistics';
 import { canSeePast, newPath, powerAt, traceShot, worthShooting, type ShotPath } from '../weapons/shot-path';
 import { WEAPONS, computeSpread, patternAt, type WeaponSpec } from '../weapons/weapon-specs';
+import type { FireSense } from '../systems/fire-bomb';
 import {
   bestCoverNode,
   edgeBlocked,
+  edgeBurns,
   findPath,
   isAvoided,
   lineWalkable,
@@ -42,6 +44,7 @@ import {
   NEAREST_SAFE,
   randomNode,
   setAvoided,
+  setBurning,
 } from './nav-graph';
 import { v3, type V3 } from '../math/pool';
 import { SWIM_SPEED } from '../physics/player-physics';
@@ -404,6 +407,8 @@ export interface BotWorld {
   frags?: readonly { x: number; y: number; z: number; age: number }[];
   /** A bot throws a grenade with this velocity. */
   throwFrag?: (bot: Bot, vx: number, vy: number, vz: number) => void;
+  /** Ground on fire. */
+  fires?: FireSense;
   /** How far bots can make anyone out; shorter in the dark. */
   sight?: number;
   /** Optional tactical M18 smoke cloud sightline check. */
@@ -688,6 +693,20 @@ export class BotController {
     for (const b of this.bots) {
       b.leaveAt = -1;
       if (b.goalNode >= 0 && isAvoided(b.goalNode)) b.path.length = 0;
+    }
+  }
+
+  /** A fire has started or gone out: whoever was about to walk through one goes another way. */
+  onFire(fires: FireSense): void {
+    setBurning(fires.lit ? (ax, ay, az, bx, by, bz) => fires.crosses(ax, ay, az, bx, by, bz) : null);
+    if (!fires.lit) return;
+    for (const b of this.bots) {
+      if (!b.alive || b.goalNode < 0) continue;
+      for (let i = Math.max(0, b.pathIdx); i < b.path.length; i++) {
+        if (!edgeBurns(b.path[Math.max(b.pathIdx, i - 1)], b.path[i])) continue;
+        this.repath(b, b.goalNode);
+        break;
+      }
     }
   }
 
@@ -1018,7 +1037,7 @@ export class BotController {
   /* --------------------------------------------------------------- paths */
   private repath(bot: Bot, wanted: number): void {
     // Nobody heads into the house while the siren runs, whatever they heard in there.
-    const goal = wanted !== NEAREST_SAFE && isAvoided(wanted) ? randomNode((w) => !isAvoided(w.id)) : wanted;
+    const goal = wanted !== NEAREST_SAFE && (isAvoided(wanted) || edgeBurns(wanted, wanted)) ? randomNode((w) => !isAvoided(w.id) && !edgeBurns(w.id, w.id)) : wanted;
     this.scratchPath.length = 0;
     const start = nearestNode(bot.pos.x, bot.pos.z, bot.pos.y);
     if (findPath(start, goal, this.scratchPath)) {
@@ -1208,6 +1227,19 @@ export class BotController {
         nz = bz / bl;
         break;
       }
+    }
+
+    const fires = this.worldRef?.fires;
+    if (fires?.lit) {
+      const way = fires.steer(bot.pos.x, bot.pos.y, bot.pos.z, nx, nz, d);
+      if (!way) {
+        // No way round: stand off until it burns down.
+        this.brake(bot, dt, 10);
+        bot.stuckT = 0;
+        return false;
+      }
+      nx = way.x;
+      nz = way.z;
     }
 
     const k = 1 - Math.exp(-11 * dt);
@@ -1930,6 +1962,28 @@ export class BotController {
         bot.path.length = 0;
         this.moveTowards(bot, bot.pos.x, 14.8, speed * SWIM_SPEED, dt);
         bot.state = 'PATROL';
+        continue;
+      }
+
+      /* Standing in fire: out by the shortest way, and never mind the gun. */
+      const out = world.fires?.lit ? world.fires.wayOut(bot.pos.x, bot.pos.y, bot.pos.z) : null;
+      if (out) {
+        const desired = Math.atan2(bot.pos.x - out.x, bot.pos.z - out.z);
+        const turn = p.turnSpeed * DEG * dt;
+        bot.running = true;
+        this.moveTowards(bot, out.x, out.z, RUN_TOP, dt);
+        bot.yaw += Math.max(-turn, Math.min(turn, angDelta(bot.yaw, desired)));
+        bot.pitch += (0 - bot.pitch) * (1 - Math.exp(-6 * dt));
+        bot.aimReady = false;
+        // What burnt it is not somebody to go looking for in there.
+        bot.lastKnownT = SEARCH_TIME + 1;
+        if (!fleeing) bot.path.length = 0;
+        bot.state = fleeing ? 'FLANK' : 'PATROL';
+        bot.stuckT = 0;
+        if (bot.stepDist > 1.6) {
+          bot.stepDist = 0;
+          world.botStep(bot);
+        }
         continue;
       }
 

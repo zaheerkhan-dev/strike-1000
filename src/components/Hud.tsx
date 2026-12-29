@@ -21,6 +21,7 @@ const GRENADE_SLOTS: {
   { kind: 'he', keyNum: '6', label: 'HE', fullName: 'M67 FRAG', color: '#f59e0b' },
   { kind: 'flash', keyNum: '7', label: 'STUN', fullName: 'M84 STUN', color: '#7dd3fc' },
   { kind: 'smoke', keyNum: '8', label: 'SMOKE', fullName: 'M18 SMOKE', color: '#cbd5e1' },
+  { kind: 'fire', keyNum: 'B', label: 'FIRE', fullName: 'FIRE BOMB', color: '#ff7a3d' },
 ];
 
 function fmtTime(t: number): string {
@@ -352,7 +353,9 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
                 {snap.grenadePriming
                   ? snap.grenadePrimeMode === 'under'
                     ? 'LOB READY'
-                    : 'PIN PULLED'
+                    : snap.activeGrenade === 'fire'
+                      ? 'RAG LIT'
+                      : 'PIN PULLED'
                   : compact
                     ? 'FIRE THROW · ZOOM LOB'
                     : 'LMB THROW · RMB LOB'}
@@ -917,7 +920,7 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
               {!compact && (
                 <div className="flex items-center gap-2 text-[9px] text-[var(--orunk-muted)]">
                   <span><span className="keycap mr-1">1–5</span>GUNS</span>
-                  <span><span className="keycap mr-1">6–8</span>GRENADES</span>
+                  <span><span className="keycap mr-1">6–8 · B</span>GRENADES</span>
                   <span><span className="keycap mr-1">V</span>SUPPRESSOR</span>
                   <span><span className="keycap mr-1">R</span>RELOAD</span>
                   {snap.mansion && <span><span className="keycap mr-1">E</span>USE</span>}

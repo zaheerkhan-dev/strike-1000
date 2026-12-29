@@ -50,6 +50,8 @@ import {
   preloadAllGrenadeModels,
   type GrenadeParts,
 } from '../renderer/grenade-models';
+import { lightRag } from '../renderer/fire-bottle';
+import { BOTTLE_LIFE, flyBottle } from './fire-bomb';
 
 /* ----------------------------------------------------------- callbacks */
 
@@ -63,6 +65,9 @@ export interface GrenadeCallbacks {
   deepWater?: (x: number, y: number, z: number) => number | undefined;
   /** A smoke went out under water. */
   onFizzle?: (x: number, y: number, z: number) => void;
+  /** A fire bomb on its way, and where it ended: broken on something, or out in the air. */
+  onBottleFly?: (x: number, y: number, z: number, dt: number) => void;
+  onBottleEnd?: (broken: boolean, x: number, y: number, z: number, ownerIsPlayer: boolean) => void;
   /** Route HE blast & M84 strobe lighting into the shared LightingDirector burst slot. */
   onFlashLight?: (
     x: number,
@@ -1075,6 +1080,13 @@ export class GrenadeSystem {
     slot.bounces = 0;
     slot.parts = parts;
 
+    if (kind === 'fire') {
+      // No lever to shed: the rag is already burning.
+      slot.fuse = BOTTLE_LIFE;
+      lightRag(parts.root, true);
+      return;
+    }
+
     // Fling the detached 3D SafetySpoon out to the right-up with high spin!
     const sp = this.spoons[this.spoonCursor];
     this.spoonCursor = (this.spoonCursor + 1) % MAX_SPOONS;
@@ -1634,6 +1646,30 @@ export class GrenadeSystem {
     this.sparkPoints.visible = true;
   }
 
+  /** A fire bomb does not bounce: it flies, breaks, and `FireBombs` does the rest. */
+  private stepBottle(g: ActiveProjectile, dt: number): void {
+    g.fuse -= dt;
+    const drowned = this.cb.deepWater?.(g.x, g.y, g.z) !== undefined;
+    const broken = !drowned && flyBottle(g, dt, this.solids, (speed) => this.cb.onBounce('fire', g.x, g.y, g.z, speed)) === 'broken';
+    if (!drowned && !broken && g.fuse > 0) {
+      g.rx += g.ax * dt;
+      g.ry += g.ay * dt;
+      g.rz += g.az * dt;
+      g.parts?.root.position.set(g.x, g.y, g.z);
+      g.parts?.root.rotation.set(g.rx, g.ry, g.rz);
+      this.cb.onBottleFly?.(g.x, g.y, g.z, dt);
+      return;
+    }
+    g.active = false;
+    if (g.parts) {
+      this.group.remove(g.parts.root);
+      disposeFallbackGrenade(g.parts);
+      g.parts = null;
+    }
+    if (drowned) this.cb.onFizzle?.(g.x, g.y, g.z);
+    else this.cb.onBottleEnd?.(broken, g.x, g.y, g.z, g.ownerIsPlayer);
+  }
+
   /* --------------------------------------------------- main tick */
 
   update(dt: number): void {
@@ -1693,6 +1729,11 @@ export class GrenadeSystem {
             g.parts = null;
           }
         }
+        continue;
+      }
+
+      if (g.kind === 'fire') {
+        this.stepBottle(g, safeDt);
         continue;
       }
 

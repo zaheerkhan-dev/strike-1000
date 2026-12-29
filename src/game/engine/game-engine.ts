@@ -121,6 +121,7 @@ import {
 } from '../renderer/weapon-models';
 import { ViewModel, type VmState } from '../renderer/viewmodel';
 import { GrenadeSystem } from '../systems/grenade-system';
+import { FireBombs } from '../systems/fire-bomb';
 import { SoundEngine } from '../audio/sound-engine';
 import {
   NO_HIT,
@@ -189,6 +190,7 @@ const BOUND_GAME_CODES = new Set([
   'KeyQ',
   'KeyV',
   'KeyG',
+  'KeyB',
   'KeyE',
   'KeyF',
   'Space',
@@ -256,6 +258,7 @@ export class GameEngine {
   private staticScene: StaticScene;
   private effects: EffectsPool;
   private grenades: GrenadeSystem;
+  private fires: FireBombs;
   private viewmodel: ViewModel;
   private sound = new SoundEngine();
 
@@ -319,6 +322,7 @@ export class GameEngine {
     he: GRENADE_START_COUNT,
     flash: GRENADE_START_COUNT,
     smoke: GRENADE_START_COUNT,
+    fire: GRENADE_START_COUNT,
   };
   private activeGrenade: GrenadeKind | null = null;
   private grenadePriming = false;
@@ -356,6 +360,7 @@ export class GameEngine {
     flashSnapshotCanvas: null,
     smokeVeil: 0,
     smokeWarmth: 0.35,
+    burn: 0,
     bombVeil: 0,
     bombVeilDim: false,
   };
@@ -400,7 +405,7 @@ export class GameEngine {
     alive: true,
     walking: false,
     activeGrenade: null,
-    grenades: { he: GRENADE_START_COUNT, flash: GRENADE_START_COUNT, smoke: GRENADE_START_COUNT },
+    grenades: { he: GRENADE_START_COUNT, flash: GRENADE_START_COUNT, smoke: GRENADE_START_COUNT, fire: GRENADE_START_COUNT },
     priming: false,
   };
 
@@ -645,6 +650,8 @@ export class GameEngine {
       this.effects.clearDecalsInBox(x0, y0, z0, x1, y1, z1);
     };
 
+    this.fires = this.buildFires();
+    this.scene.add(this.fires.group);
     this.grenades = new GrenadeSystem(
       SOLIDS,
       this.textures.muzzle,
@@ -661,7 +668,13 @@ export class GameEngine {
           this.sound.plunge(false, sp.dist, sp.pan);
           this.mansion?.visuals.splash(x, y, z);
         },
-        onSmokeIgnite: (x, _y, z) => {
+        onBottleFly: (x, y, z, dt) => this.fires.trail(x, y, z, dt),
+        onBottleEnd: (broken, x, y, z, ownerIsPlayer) => {
+          if (broken) this.fires.smash(x, y, z, ownerIsPlayer ? PLAYER_REF : BLAST_REF);
+          else this.fires.fizzle(x, y, z);
+        },
+        onSmokeIgnite: (x, y, z) => {
+          this.fires.douse(x, y, z, 1.4);
           const sp = this.spatialOf(x, z);
           this.sound.smokePop(sp.dist, sp.pan);
         },
@@ -722,6 +735,7 @@ export class GameEngine {
         const sp = this.spatialOf(bot.pos.x, bot.pos.z);
         this.sound.grenadeBounce('he', sp.dist, sp.pan, 2);
       },
+      fires: this.fires,
     };
     this.applySilly();
 
@@ -736,6 +750,29 @@ export class GameEngine {
     document.addEventListener('pointerlockchange', this.onPointerLockChange);
     this.viewmodel.setWeapon(this.weaponId, this.silenced);
     this.applyAudioSettings();
+  }
+
+  /** Fire on the ground, on either map. Reads the mansion's cars and sprinklers when there are any. */
+  private buildFires(): FireBombs {
+    const engine = this;
+    return new FireBombs({
+      get body() { return engine.body; },
+      get alive() { return engine.alive; },
+      get inCar() { return engine.driving(); },
+      get bots() { return engine.bots.bots; },
+      sound: this.sound,
+      near: (x, z) => this.spatialOf(x, z),
+      hurt: (who, amount, label, by, x, z, pen = 0.5) => this.hurtBy(who, amount, label, by, x, z, pen),
+      light: (x, y, z, color, peak, seconds, reach) => this.staticScene.triggerBlastLight(x, y, z, color, peak, seconds, reach),
+      alert: (x, z, loudness, y) => this.bots.alertBots(x, z, this.world, undefined, loudness, y),
+      smokeAt: (x, y, z) => {
+        this.grenades.sampleSmokeAt(x, y, z, this.scratchSmoke);
+        return this.scratchSmoke.density;
+      },
+      mistAt: (x, y, z) => this.mansion?.reactive.misty(x, y, z) ?? false,
+      cars: () => this.mansion?.vehicles ?? null,
+      changed: () => this.bots.onFire(this.fires),
+    }, this.perfProfile);
   }
 
   private buildMansion(): Mansion {
@@ -779,11 +816,11 @@ export class GameEngine {
       scoped: () => this.weaponId === 5 && this.scoped > 0 && !this.stopwatchOut && this.activeGrenade === null,
       party: this.silly === 'stopwatch',
       refillGrenades: () => {
-        this.grenadeCounts.he = this.grenadeCounts.flash = this.grenadeCounts.smoke = GRENADE_MAX_COUNT;
+        this.grenadeCounts.he = this.grenadeCounts.flash = this.grenadeCounts.smoke = this.grenadeCounts.fire = GRENADE_MAX_COUNT;
       },
       vitals: () => {
         const n = this.grenadeCounts;
-        return { health: this.health, armor: this.armor, grenades: Math.max(0, GRENADE_MAX_COUNT * 3 - n.he - n.flash - n.smoke) };
+        return { health: this.health, armor: this.armor, grenades: Math.max(0, GRENADE_MAX_COUNT * 4 - n.he - n.flash - n.smoke - n.fire) };
       },
       supply: (goods) => this.takeSupplies(goods),
       send: (bot, x, y, z) => this.bots.sendTo(bot, x, y, z),
@@ -801,7 +838,7 @@ export class GameEngine {
   /** What came out of a supply crate. Answers the line that says so. */
   private takeSupplies(goods: Goods): string {
     if (goods === 'grenades') {
-      this.grenadeCounts.he = this.grenadeCounts.flash = this.grenadeCounts.smoke = GRENADE_MAX_COUNT;
+      this.grenadeCounts.he = this.grenadeCounts.flash = this.grenadeCounts.smoke = this.grenadeCounts.fire = GRENADE_MAX_COUNT;
       this.sound.grenadePickup();
       return 'All grenades refilled';
     }
@@ -1174,6 +1211,7 @@ export class GameEngine {
     if (e.code === 'KeyQ') this.quickSwitch();
     if (e.code === 'KeyV') this.toggleSilencer();
     if (e.code === 'KeyG') this.cycleGrenade();
+    if (e.code === 'KeyB') this.equipGrenade('fire');
     if (e.code.startsWith('Digit')) {
       const n = Number(e.code.slice(5));
       if (n >= 1 && n <= 5) this.switchWeapon(n as WeaponId);
@@ -1457,6 +1495,7 @@ export class GameEngine {
     this.grenadeCounts.he = GRENADE_START_COUNT;
     this.grenadeCounts.flash = GRENADE_START_COUNT;
     this.grenadeCounts.smoke = GRENADE_START_COUNT;
+    this.grenadeCounts.fire = GRENADE_START_COUNT;
     this.activeGrenade = null;
     this.grenadePriming = false;
     this.grenadePrimeT = 0;
@@ -1486,11 +1525,12 @@ export class GameEngine {
     this.screenFx.flashDriftX = 0;
     this.screenFx.flashDriftY = 0;
     this.screenFx.smokeVeil = 0;
+    this.screenFx.burn = 0;
     this.sound.clearFlashStun();
     this.emitScreenFx();
   }
 
-  /** Equip a specific grenade (`'he' | 'flash' | 'smoke'`) if the player carries >= 1. */
+  /** Equip a specific grenade (`'he' | 'flash' | 'smoke' | 'fire'`) if the player carries >= 1. */
   equipGrenade(kind: GrenadeKind): boolean {
     if (!this.alive || this.grenadeThrowing || this.silly === 'stopwatch') return false;
     if (this.grenadeCounts[kind] <= 0) return false;
@@ -1514,13 +1554,13 @@ export class GameEngine {
     return true;
   }
 
-  /** `G` / mobile `NADE` quick-cycle through available grenades (`he -> flash -> smoke`). */
+  /** `G` / mobile `NADE` quick-cycle through available grenades (`he -> flash -> smoke -> fire`). */
   cycleGrenade(): void {
     if (!this.alive || this.grenadeThrowing) return;
-    const order: GrenadeKind[] = ['he', 'flash', 'smoke'];
-    const startIdx = this.activeGrenade ? (order.indexOf(this.activeGrenade) + 1) % 3 : 0;
-    for (let step = 0; step < 3; step++) {
-      const k = order[(startIdx + step) % 3];
+    const order: GrenadeKind[] = ['he', 'flash', 'smoke', 'fire'];
+    const startIdx = this.activeGrenade ? (order.indexOf(this.activeGrenade) + 1) % order.length : 0;
+    for (let step = 0; step < order.length; step++) {
+      const k = order[(startIdx + step) % order.length];
       if (this.grenadeCounts[k] > 0) {
         if (this.activeGrenade === k) {
           // Pressing G when only one grenade type remains toggles smoothly back to your gun
@@ -1541,7 +1581,8 @@ export class GameEngine {
     this.grenadePriming = true;
     this.grenadePrimeMode = mode;
     this.grenadePrimeT = 0;
-    this.sound.pinPull();
+    if (this.activeGrenade === 'fire') this.sound.lightRag();
+    else this.sound.pinPull();
     this.vibrate(10);
   }
 
@@ -1552,7 +1593,8 @@ export class GameEngine {
     this.grenadeThrowT = 0;
     this.grenadeLaunched = false;
     this.grenadeThrowKind = this.activeGrenade;
-    this.sound.grenadeThrow(this.grenadePrimeMode === 'under');
+    if (this.grenadeThrowKind === 'fire') this.sound.bottleThrow(this.grenadePrimeMode === 'under');
+    else this.sound.grenadeThrow(this.grenadePrimeMode === 'under');
     this.vibrate(14);
   }
 
@@ -3111,6 +3153,8 @@ export class GameEngine {
     const before = ACTIVE_MAP;
     setMapStage(stage);
     if (ACTIVE_MAP === before) return;
+    // The ground they burned on may be gone.
+    this.fires.clear();
     this.world.solids = SOLIDS;
     const inHouse = before.danger;
     this.grenades.relocate(SOLIDS, (x, y, z) =>
@@ -3351,6 +3395,7 @@ export class GameEngine {
     this.spottedUntil.clear();
     this.effects.reset();
     this.grenades.reset();
+    this.fires.clear();
     this.staticScene.reset();
     const ffa = this.settings.mode === 'FFA';
     const ffaSlots = this.shuffleIndices(ALL_SPAWNS.length, 0);
@@ -3647,7 +3692,10 @@ export class GameEngine {
 
     /* live grenades, spoons, explosions & volumetric smoke simulation — frozen
        once the round is decided so a late frag cannot fight for a dead round. */
-    if (this.combatLive) this.grenades.update(dt);
+    if (this.combatLive) {
+      this.grenades.update(dt);
+      this.fires.update(dt);
+    }
 
     /* pickups — pick closest eligible weapon in overlapping armory racks */
     if (this.alive && this.pickupCooldown <= 0) {
@@ -4162,6 +4210,7 @@ export class GameEngine {
     this.staticScene.update(this.time, dt, this.frustum, this.camera.position.x, this.camera.position.z, this.camFwd.x, this.camFwd.z, this.camera.position.y);
     this.grenades.cullPickups(this.frustum, px, pz, Math.min(20, this.perfProfile.brazierMaxDist));
     this.grenades.syncVisuals();
+    this.fires.draw(dt, this.time);
     this.effects.update(dt);
 
     this.renderer.clear();
@@ -4454,6 +4503,10 @@ export class GameEngine {
     } else {
       fx.smokeVeil = 0;
     }
+
+    const burn = this.alive && this.combatLive ? this.fires.burn : 0;
+    fx.burn += (burn - fx.burn) * (1 - Math.exp(-(burn > fx.burn ? 8 : 3) * dt));
+    if (fx.burn < 0.004) fx.burn = 0;
 
     fx.bombVeil = this.bombVeil();
     fx.bombVeilDim = this.settings.reducedFx;
@@ -4799,6 +4852,7 @@ export class GameEngine {
     this.resetBomb();
     this.effects.reset();
     this.grenades.reset();
+    this.fires.clear();
     this.staticScene.reset();
     this.spawnPlayer(true);
     this.buildBots();
@@ -4875,6 +4929,7 @@ export class GameEngine {
     setCharacterAnisotropy(aniso);
     this.staticScene.setProfile(this.perfProfile);
     this.grenades.setProfile(this.perfProfile);
+    this.fires.setProfile(this.perfProfile);
 
     const akOptic = safeNext.akOptic ?? false;
     const m4Optic = safeNext.m4Optic ?? true;
@@ -5119,6 +5174,7 @@ export class GameEngine {
     t.grenades.he = this.grenadeCounts.he;
     t.grenades.flash = this.grenadeCounts.flash;
     t.grenades.smoke = this.grenadeCounts.smoke;
+    t.grenades.fire = this.grenadeCounts.fire;
     t.priming = this.grenadePriming;
     return t;
   }
@@ -5317,6 +5373,7 @@ export class GameEngine {
     this.botModels.clear();
     disposeBotMaterials();
     this.effects.dispose();
+    this.fires.dispose();
     this.grenades.dispose();
     this.fragWarning.dispose();
     this.mansion?.dispose();

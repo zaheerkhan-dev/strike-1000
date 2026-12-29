@@ -34,6 +34,7 @@ const KIND_Y_OFFSET: Readonly<Record<GrenadeKind, number>> = {
   he: 0,
   flash: 0.008,
   smoke: 0.014,
+  fire: 0.014,
 };
 
 const PRIME: Readonly<Record<'over' | 'under', readonly Key[]>> = {
@@ -61,6 +62,7 @@ const RING_HINGE_Z: Readonly<Record<GrenadeKind, number>> = {
   he: -1.14,
   flash: -1.0,
   smoke: -0.96,
+  fire: -0.96,
 };
 const X_AXIS = new THREE.Vector3(1, 0, 0);
 const Z_AXIS = new THREE.Vector3(0, 0, 1);
@@ -233,6 +235,11 @@ export function sampleGrenade(
   }
 
   out.leftHand.decompose(pA, qA, sA);
+  // A ring waits on the grenade; the lighter comes up in the hand that strikes it.
+  if (kind === 'fire' && reach < 1) {
+    out.held.decompose(pB, qB, sA);
+    out.ring.setPosition(pB.copy(LEFT_AWAY).sub(pA).multiplyScalar((1 - reach) / VM_SCALE).applyQuaternion(qB.invert()));
+  }
   if (reach < 1) pA.lerp(LEFT_AWAY, 1 - reach);
   if (guide > 0) {
     GUIDE_POSE.decompose(pB, qB, sA);

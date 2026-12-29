@@ -140,8 +140,9 @@ export const LANE_PICKUPS: [number, number, number, 1 | 2 | 3 | 4 | 5, string][]
   [21.5, -4.6, 0, 3, 'MP5'],
   [30, 41.2, LOW, 1, 'AK-47'],
 ];
-export const LANE_GRENADES: [number, number, number, 'he' | 'smoke' | 'flash'][] = [
+export const LANE_GRENADES: [number, number, number, 'he' | 'smoke' | 'flash' | 'fire'][] = [
   [28.8, -39.4, 3.1, 'he'], [33.4, -11, 0, 'he'], [22, 8.4, 0, 'smoke'], [11.6, -33.4, 0, 'smoke'], [27.6, 17, 0, 'flash'], [42, -26, 0, 'flash'],
+  [31, -16.6, 0, 'fire'],
 ];
 /** Free-for-all spots out in the lanes. */
 export const LANE_SPAWNS: [number, number][] = [

@@ -9,6 +9,7 @@ import type { ScreenFxState } from '../game/types';
  *      double-vision split + blinding whiteout + peripheral recovery haze)
  *   2. M18 Volumetric Smoke inside-cloud fog veil tinted by corridor torchlight
  *   3. The bomb's flash, one soft fade that covers the map changing underneath
+ *   4. The heat round the edges of the screen while you are on fire
  *
  * Driven directly via `engine.subscribeScreenFx(...)` mutating canvas/DOM refs
  * in place so frame pacing stays silky at 60–240 Hz.
@@ -20,6 +21,7 @@ export function FlashOverlay({ engine }: { engine: GameEngine }) {
   const haloRef = useRef<HTMLDivElement | null>(null);
   const smokeRef = useRef<HTMLDivElement | null>(null);
   const bombRef = useRef<HTMLDivElement | null>(null);
+  const burnRef = useRef<HTMLDivElement | null>(null);
   const lastSnapId = useRef(-1);
   const lastSmokeKey = useRef(-1);
   const wasActiveRef = useRef(true);
@@ -78,6 +80,16 @@ export function FlashOverlay({ engine }: { engine: GameEngine }) {
         veil.style.display = fx.bombVeil > 0.004 ? 'block' : 'none';
         veil.style.opacity = fx.bombVeil.toFixed(3);
         veil.style.background = fx.bombVeilDim ? '#2b1d18' : '#fff8ec';
+      }
+
+      const heat = burnRef.current;
+      if (heat) {
+        const on = fx.burn > 0.004;
+        heat.style.display = on ? 'block' : 'none';
+        // Firelight never holds still; Reduced effects keeps it steady.
+        const t = performance.now() / 1000;
+        const flicker = fx.bombVeilDim ? 0.85 : 0.84 + 0.1 * Math.sin(t * 17) + 0.06 * Math.sin(t * 41);
+        if (on) heat.style.opacity = (Math.min(1, 0.35 + fx.burn * 0.65) * Math.min(1, fx.burn * 5) * flicker).toFixed(3);
       }
 
       const active =
@@ -183,6 +195,18 @@ export function FlashOverlay({ engine }: { engine: GameEngine }) {
     >
       {/* The bomb's flash */}
       <div ref={bombRef} data-testid="bomb-veil" className="absolute inset-0 z-[1]" style={{ display: 'none' }} />
+
+      {/* On fire: heat at the edges, the middle left clear to aim through */}
+      <div
+        ref={burnRef}
+        data-testid="burn-edge"
+        className="absolute inset-0"
+        style={{
+          display: 'none',
+          background:
+            'radial-gradient(ellipse at 50% 42%, rgba(255,120,30,0) 46%, rgba(255,112,26,0.26) 74%, rgba(255,74,10,0.62) 100%), linear-gradient(to top, rgba(255,140,40,0.42), rgba(255,110,30,0) 34%)',
+        }}
+      />
 
       {/* Inside M18 smoke cloud fog veil */}
       <div
