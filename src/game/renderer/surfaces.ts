@@ -9,6 +9,7 @@
  */
 import * as THREE from '../three';
 import { LIFT } from '../map/map-long-second';
+import { SIREN_MAST } from '../map/spread';
 import { getFile } from './files';
 import { lightJobs } from './light-jobs';
 import { bindVolume, VOLUME_GLSL, volumeUniforms, type LightVolume } from './light-volume';
@@ -335,7 +336,7 @@ const GLSL_SURFACE = /* glsl */ `
   sLight = volumeLight(vP, normalize(mix(n, sN, .8)));
 
   if (uSweep.y > 0.) {
-    float beam = pow(max(0., cos(atan(vP.z + 37.2, vP.x + 20.) - uSweep.x)), 30.);
+    float beam = pow(max(0., cos(atan(vP.z + ${(-SIREN_MAST.z).toFixed(2)}, vP.x + ${(-SIREN_MAST.x).toFixed(2)}) - uSweep.x)), 30.);
     sLight += vec3(.85, .03, .01) * beam * uSweep.y * (.4 + .6 * max(n.y, 0.));
   }
 

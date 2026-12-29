@@ -2,7 +2,7 @@
 import { ACTIVE_MAP } from './active-map';
 import { LANE_PLACES } from './map-grounds';
 import { LIFT } from './map-long-second';
-import { spreadX, spreadZ } from './spread';
+import { OUT_NORTH, spreadX, spreadZ } from './spread';
 
 /** x0, x1, z0, z1 and the name, in plan metres; the first match wins. */
 type Place = [number, number, number, number, string];
@@ -51,7 +51,7 @@ const UPPER: Place[] = [
 /** The old rooms, moved with the grounds, then the lanes between them. */
 const moved = (list: Place[]): Place[] => list.map(([x0, x1, z0, z1, n]) => [spreadX(x0), spreadX(x1), spreadZ(z0), spreadZ(z1), n]);
 const LANES: Place[] = LANE_PLACES.flatMap(([x0, x1, z0, z1, east, west]) => mirror(-x1, -x0, z0, z1, west, east));
-const [LOW_LIST, GROUND_LIST, UPPER_LIST] = [moved(LOWER), [[-9, 9, 15, 29.5, 'Bandstand'] as Place, [-18.5, 18.5, -44, -22, 'Forecourt'] as Place, ...LANES, ...moved(GROUND)], [...LANES, ...moved(UPPER)]];
+const [LOW_LIST, GROUND_LIST, UPPER_LIST] = [moved(LOWER), [[-9, 9, 15, 29.5, 'Bandstand'] as Place, [-18.5, 18.5, -26.5 - OUT_NORTH, -22, 'Forecourt'] as Place, ...LANES, ...moved(GROUND)], [...LANES, ...moved(UPPER)]];
 
 export function placeName(x: number, y: number, z: number): string {
   if (ACTIVE_MAP.id !== 'long-second') return ACTIVE_MAP.meta.name;

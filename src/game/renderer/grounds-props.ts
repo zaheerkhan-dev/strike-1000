@@ -146,7 +146,7 @@ function lampPost(): Part[] {
 
 /** Lamps down both avenues, round the forecourt and through the vineyard. Slim enough to walk past. */
 const LAMPS: [number, number][] = [
-  [19, -21.8], [24.2, -17], [19, -8], [24.2, 2.6], [36.6, 3.8], [43.8, -21.8], [50.4, -21.8], [6, -28.2], [6, -38.4], [18, -26], [18, -42.8], [24.2, 7], [40, 7.4], [50.4, 7.6], [6.4, 17.4], [6.4, 27.6], [30.4, 28.6], [40, -46],
+  [19, -21.8], [24.2, -17], [19, -8], [24.2, 2.6], [36.6, 3.8], [43.8, -21.8], [50.4, -21.8], [6, -28.2], [4.4, -38.4], [18, -26], [18.4, -54.6], [24.2, 7], [40, 7.4], [50.4, 7.6], [6.4, 17.4], [6.4, 27.6], [30.4, 28.6], [40.4, -54.6],
 ];
 
 /** Makes the model for a box of the outer grounds when called, or null when the kit or the plain box will do. */

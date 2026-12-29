@@ -3,6 +3,7 @@
  * pigeon feet. Nothing here moves on its own or blocks anyone.
  */
 import * as THREE from '../three';
+import { SIREN_MAST } from '../map/spread';
 
 /** Plan heights, as in `life.ts`. */
 const UP = 3.6;
@@ -186,10 +187,10 @@ function outdoors(k: LifeKit): void {
   for (const [i, m] of [k.red, k.green, k.brass].entries()) k.rod(g, 0.026, 0.035, 23.6, 0.34 + i * 0.04, -0.9, m);
 
   // The siren mast: base plate, climbing rungs and stay wires.
-  k.box(g, 1.1, 0.12, 1.1, -20, 0.06, -37.2, k.dark);
-  for (let y = 0.8; y < 12; y += 0.45) k.box(g, 0.56, 0.035, 0.035, -20, y, -37.2, k.steel);
+  k.box(g, 1.1, 0.12, 1.1, SIREN_MAST.x, 0.06, SIREN_MAST.z, k.dark);
+  for (let y = 0.8; y < 12; y += 0.45) k.box(g, 0.56, 0.035, 0.035, SIREN_MAST.x, y, SIREN_MAST.z, k.steel);
   for (const [dx, dz] of [[1, 0], [-1, 0], [0, -1]]) {
-    const wire = k.rod(g, 0.012, 9.8, -20 + dx * 1.3, 4.5, -37.2 + dz * 1.3, k.dark);
+    const wire = k.rod(g, 0.012, 9.8, SIREN_MAST.x + dx * 1.3, 4.5, SIREN_MAST.z + dz * 1.3, k.dark);
     wire.rotation.set(-dz * 0.27, 0, dx * 0.27);
   }
 

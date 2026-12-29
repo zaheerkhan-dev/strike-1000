@@ -27,7 +27,7 @@ const CLUES: Record<ClueId, [title: string, detail: string]> = {
 const KEY = 'strike1000.clues.v1';
 
 /** Where the pilot hangs under a parachute. The plane itself is long gone by the flash. */
-export const JUMPER = { x: -46, y: LIFT + 30, z: -74 };
+export const JUMPER = { x: -46, y: LIFT + 30, z: -94.5 };
 const PIANO = { x: 8.5, z: -18.5 };
 /** The one red book on the bookcase that hides the room. */
 export const RED_BOOK: Spot3 = { x: 11.62, y: LIFT + 1.42, z: -19.27 };

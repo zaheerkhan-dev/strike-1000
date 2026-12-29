@@ -404,7 +404,7 @@ function angDelta(a: number, b: number): number {
 }
 
 /** The mansion's three lanes, north to south, as strips of z. */
-const LANES: [number, number][] = [[-60, -23], [-23, 5], [5, 46]];
+const LANES: [number, number][] = [[-81, -23], [-23, 5], [5, 46]];
 
 const scratchNormal = { x: 0, y: 0, z: 0 };
 const shotPath = newPath();

@@ -10,6 +10,7 @@ import type { Bot } from '../ai/bot-controller';
 import { ACTIVE_MAP, SOLIDS } from '../map/active-map';
 import { isSunk, setSunk, type Spot3 } from '../map/map-def';
 import { CHANDELIER, FIRE_RADIUS, LIFT, ZIP } from '../map/map-long-second';
+import { OUT_NORTH } from '../map/spread';
 import type { AABB } from '../types';
 import { NO_HIT, rayAABB } from '../weapons/ballistics';
 import type { ShotPath } from '../weapons/shot-path';
@@ -62,7 +63,7 @@ export interface Bottles {
 const TRUCK = 'Fireworks truck, jackknifed';
 /** Seconds the floor burns where gas bottles went up. */
 export const BOTTLE_FIRE = 11;
-const TRUCK_TOP = { x: 2, y: LIFT + 3.3, z: -52.2 };
+const TRUCK_TOP = { x: 2, y: LIFT + 3.3, z: -30.2 - OUT_NORTH };
 /** Where the evening's planned fireworks go up: over the sea. */
 const SEA_SHOW = { x: 0, y: 0.5, z: 52 };
 export const VALVES: Spot3[] = [-1, 1].map((s) => ({ x: s * 10.9, y: LIFT + 1.1, z: 7.2 }));
@@ -594,7 +595,7 @@ export class Reactive {
       }
       if (f === TRUCK_TOP) {
         const close = (p: { x: number; y: number; z: number }): boolean =>
-          p.y > LIFT - 1 && p.y < LIFT + 4 && Math.hypot(Math.max(-1.5 - p.x, 0, p.x - 5.6), Math.max(-53.5 - p.z, 0, p.z + 51)) < 3;
+          p.y > LIFT - 1 && p.y < LIFT + 4 && Math.hypot(Math.max(-1.5 - p.x, 0, p.x - 5.6), Math.max(-31.5 - OUT_NORTH - p.z, 0, p.z + 29 + OUT_NORTH)) < 3;
         this.scorch(dt, close, 10, 'FIREWORKS');
       }
     }

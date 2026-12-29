@@ -350,7 +350,7 @@ export function buildBombVisuals(profile: PerfProfile, stageTwo: AABB[], sunDir:
         const z = BLAST.z + (c - DROP_AT) * PLANE_SPEED;
         plane.position.set(BLAST.x, PLANE_Y, z);
         plane.rotation.z = Math.sin(clock * 0.9) * 0.03;
-        if (z > -60 && z < 70) {
+        if (z > -81 && z < 70) {
           shadowMoving = true;
           planeShadow.visible = true;
           planeShadow.position.set(BLAST.x, 0, z).addScaledVector(sunDir, PLANE_Y / sunDir.y);

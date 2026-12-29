@@ -7,7 +7,7 @@
  * `src/game/map/spread.ts` is shifted with the ground it stands on. Things keep
  * their shape; only the open country is stretched to meet them.
  *
- * Run it again after changing `OUT_X`: files that were spread before only move the
+ * Run it again after changing `OUT_X` or `OUT_NORTH`: files that were spread before only move the
  * difference. A file that already agrees is left alone.
  *
  *   node scripts/map/spread.mjs
@@ -19,15 +19,16 @@ import { build } from 'esbuild';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const bundled = await build({ entryPoints: [`${root}src/game/map/spread.ts`], bundle: true, format: 'esm', write: false });
-const { CUT_X, OUT_X, spreadX, spreadZ, hangsByHouse } = await import(`data:text/javascript,${encodeURIComponent(bundled.outputFiles[0].text)}`);
+const { CUT_X, CUT_NORTH, OUT_X, OUT_NORTH, spreadX, spreadZ, hangsByHouse } = await import(`data:text/javascript,${encodeURIComponent(bundled.outputFiles[0].text)}`);
 /** name -> [x0, x1, y0, y1, z0, z1][] in the first plan */
 const boxes = JSON.parse(readFileSync(new URL('./obstacle-boxes.json', import.meta.url), 'utf8'));
 
-/** `OUT_X` of files that were spread before the number was kept in them. */
+/** The numbers of files that were spread before they were kept in them. */
 const FIRST_OUT_X = 26;
+const FIRST_OUT_NORTH = 22;
 
 /** The move still to be made by a file already spread by `was`. Zero means it is in the first plan. */
-const further = (was) => (was ? { x: (x) => (Math.abs(x) > CUT_X + was ? x + Math.sign(x) * (OUT_X - was) : x), z: (z) => z } : { x: spreadX, z: spreadZ });
+const further = (was) => (was ? { x: (x) => (Math.abs(x) > CUT_X + was.x ? x + Math.sign(x) * (OUT_X - was.x) : x), z: (z) => (z < CUT_NORTH - was.north ? z - (OUT_NORTH - was.north) : z) } : { x: spreadX, z: spreadZ });
 
 /** Anything bigger than this that crosses a cut is ground or wall, not a thing. */
 const THING = 5;
@@ -115,7 +116,7 @@ function moveObstacle(name, pos, origin, was) {
   if (!list) throw new Error(`no boxes for ${name}`);
   const all = boxShifts(list);
   // Where each box stands in this file now, and what it has still to go.
-  const done = all.map(([dx, dz]) => (was ? [Math.sign(dx) * was, dz] : [0, 0]));
+  const done = all.map(([dx, dz]) => (was ? [Math.sign(dx) * was.x, dz < 0 ? -was.north : dz] : [0, 0]));
   const shifts = all.map(([dx, dz], k) => [dx - done[k][0], dz - done[k][1]]);
   for (let i = 0; i < pos.length; i += 3) {
     const x = pos[i] + origin[0];
@@ -138,8 +139,8 @@ for (const file of ['props', 'obstacles', 'vehicles', 'indoors', 'arch', 'scatte
   const buf = raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength);
   const headLen = new DataView(buf).getUint32(0, true);
   const head = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 4, headLen)));
-  const was = head.spread ? (head.outX ?? FIRST_OUT_X) : 0;
-  if (was === OUT_X) {
+  const was = head.spread ? { x: head.outX ?? FIRST_OUT_X, north: head.outNorth ?? FIRST_OUT_NORTH } : null;
+  if (was?.x === OUT_X && was.north === OUT_NORTH) {
     console.log(`${file}: already spread`);
     continue;
   }
@@ -165,6 +166,7 @@ for (const file of ['props', 'obstacles', 'vehicles', 'indoors', 'arch', 'scatte
   }
   head.spread = true;
   head.outX = OUT_X;
+  head.outNorth = OUT_NORTH;
   let text = JSON.stringify(head);
   while ((4 + Buffer.byteLength(text)) % 4) text += ' ';
   const start = Buffer.alloc(4);

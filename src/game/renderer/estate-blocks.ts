@@ -4,6 +4,7 @@
  */
 import * as THREE from '../three';
 import { solidsNear } from '../map/solid-grid';
+import { OUT_NORTH } from '../map/spread';
 import type { AABB } from '../types';
 import { SURF, TURNED } from './surfaces';
 
@@ -17,7 +18,11 @@ const CREAM = 0xf3e6cd;
 
 const EAST_CUTS = [8, 11, 13, 17, 19.5, 23.5, 24, 34, 36, 51];
 const GROUND_CUTS_X = [...EAST_CUTS.map((x) => -x).reverse(), ...EAST_CUTS];
-const GROUND_CUTS_Z = [-48.25, -44, -41, -32, -22, -14, -11.5, -4.25, -2, 2, 6, 13, 15.5, 29.5];
+/** Middle of the wall between the forecourt and the coast road. */
+const ROAD_EDGE = -26.25 - OUT_NORTH;
+/** The forecourt is paved from here to the road, right across the map. */
+const DRIVE_EDGE = -42;
+const GROUND_CUTS_Z = [ROAD_EDGE, DRIVE_EDGE, -41, -32, -22, -14, -11.5, -4.25, -2, 2, 6, 13, 15.5, 29.5];
 
 export function groundKind(x: number, z: number): 'lawn' | 'wild' | 'none' {
   const c = groundCoat(x, z)[0];
@@ -26,9 +31,9 @@ export function groundKind(x: number, z: number): 'lawn' | 'wild' | 'none' {
 
 function groundCoat(x: number, z: number): Coat {
   const ax = Math.abs(x);
-  if (z < -48.25) return [SURF.asphalt, WHITE];
+  if (z < ROAD_EDGE) return [SURF.asphalt, WHITE];
   if (z > 29.5) return [SURF.path, WHITE];
-  if (z < -44) return [SURF.paving, 0xd8d2c8];
+  if (z < DRIVE_EDGE) return [SURF.paving, 0xe2d5bd];
   if (ax > 51 && z > -11.5 && z < 2) return [SURF.decking, WHITE];
   // Coach houses and guest cottages; the avenues that link the lanes; the drive; the bandstand.
   if (ax > 24 && ((ax < 36 && z > -14 && z < -2) || (ax < 34 && z > -41 && z < -32))) return [SURF.decking, 0xf0e2cc];

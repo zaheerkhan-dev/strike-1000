@@ -5,6 +5,7 @@
  */
 import * as THREE from '../three';
 import { LIFT } from '../map/map-long-second';
+import { OUT_NORTH, SIREN_MAST } from '../map/spread';
 import type { Host } from '../systems/host';
 import type { PerfProfile } from './perf-config';
 import { trimLife } from './life-trim';
@@ -651,18 +652,18 @@ export class Life {
     this.box(g, 0.2, 0.08, 0.08, 20.85, 0.05, -5.2, this.wood);
     // The coast road: broken glass, gravel, tyre marks and dropped fireworks.
     const glassy = new THREE.MeshStandardMaterial({ color: 0xd8f0ff, roughness: 0.05, metalness: 0.9 });
-    strew(g, new THREE.TetrahedronGeometry(0.035), glassy, 180, -50, 50, -58, -49.5, 0.012, 0.4);
-    strew(g, pebble, std(0x6d665c, 0.95), 260, -53, 53, -59.4, -48.8, 0.015, 3);
+    strew(g, new THREE.TetrahedronGeometry(0.035), glassy, 180, -50, 50, -36 - OUT_NORTH, -27.5 - OUT_NORTH, 0.012, 0.4);
+    strew(g, pebble, std(0x6d665c, 0.95), 260, -53, 53, -37.4 - OUT_NORTH, -26.8 - OUT_NORTH, 0.015, 3);
     const rubber = new THREE.MeshBasicMaterial({ color: 0x0b0a0a, transparent: true, opacity: 0.55, depthWrite: false });
-    for (const [x, z, a] of [[-12, -53, 0.14], [3, -52, -0.09], [17, -54, 0.2], [34, -55, -0.12], [-36, -53, 0.1], [8, -34, 0.3]]) {
+    for (const [x, z, a] of [[-12, -31 - OUT_NORTH, 0.14], [3, -30 - OUT_NORTH, -0.09], [17, -32 - OUT_NORTH, 0.2], [34, -33 - OUT_NORTH, -0.12], [-36, -31 - OUT_NORTH, 0.1], [8, -45, 0.3], [-22, -48, -0.15], [26, -61, 0.1]]) {
       for (const off of [-0.35, 0.35]) {
         const mark = this.mesh(g, new THREE.PlaneGeometry(7, 0.16).rotateX(-Math.PI / 2), rubber, x, 0.011, z + off);
         mark.rotation.y = a;
       }
     }
     const tube = new THREE.CylinderGeometry(0.045, 0.045, 0.34, 8).rotateZ(Math.PI / 2);
-    strew(g, tube, this.red, 16, 3, 9, -51.5, -49, 0.045, 0.3);
-    strew(g, tube.clone(), std(0x1f4fb4, 0.5), 10, 3, 9.6, -51.8, -49, 0.045, 0.3);
+    strew(g, tube, this.red, 16, 3, 9, -29.5 - OUT_NORTH, -27 - OUT_NORTH, 0.045, 0.3);
+    strew(g, tube.clone(), std(0x1f4fb4, 0.5), 10, 3, 9.6, -29.8 - OUT_NORTH, -27 - OUT_NORTH, 0.045, 0.3);
     // The beach: shells, seaweed, stones and a coil of rope.
     strew(g, new THREE.SphereGeometry(0.035, 7, 4).scale(1, 0.4, 1.2), std(0xf0dccb, 0.5), 260, -52, 52, 37, 44, -2.59);
     strew(g, new THREE.PlaneGeometry(0.4, 0.07).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ color: 0x35521f, roughness: 0.6, side: THREE.DoubleSide }), 170, -52, 52, 41, 44.5, -2.585, 0.2);
@@ -679,9 +680,9 @@ export class Life {
       this.napkins.push({ mesh, x, z, p: r() * 6 });
     }
     // The siren on its mast, out by the road.
-    this.rod(g, 0.22, 13, -20, 6.5, -59.2, this.steel, 0.12);
+    this.rod(g, 0.22, 13, SIREN_MAST.x, 6.5, SIREN_MAST.z, this.steel, 0.12);
     for (const a of [0, 1, 2, 3]) {
-      const horn = this.mesh(g, new THREE.ConeGeometry(0.42, 0.9, 12, 1, true).rotateX(-Math.PI / 2).translate(0, 0, 0.5), this.red, -20, 12.8, -59.2);
+      const horn = this.mesh(g, new THREE.ConeGeometry(0.42, 0.9, 12, 1, true).rotateX(-Math.PI / 2).translate(0, 0, 0.5), this.red, SIREN_MAST.x, 12.8, SIREN_MAST.z);
       horn.rotation.y = (a * Math.PI) / 2;
     }
   }
@@ -714,8 +715,8 @@ export class Life {
     hang(new THREE.TorusGeometry(0.07, 0.008, 5, 10, 4.2), this.steel, 40, -12, 12, 2, 4.5, -14, -2);
     hang(new THREE.BoxGeometry(0.3, 0.035, 0.22), std(0x9a4a34, 0.8), 60, -16, 16, 5.5, 10, -26, -4);
     // Sparks and gravel lifted off the road, and spray that never fell on the beach.
-    hang(new THREE.SphereGeometry(0.016, 5, 4), ember, 260, -46, 46, 0.3, 3, -58, -26);
-    hang(new THREE.DodecahedronGeometry(0.035), std(0x6d665c, 0.95), 220, -46, 46, 0.2, 1.4, -58, -26);
+    hang(new THREE.SphereGeometry(0.016, 5, 4), ember, 260, -46, 46, 0.3, 3, -36 - OUT_NORTH, -26);
+    hang(new THREE.DodecahedronGeometry(0.035), std(0x6d665c, 0.95), 220, -46, 46, 0.2, 1.4, -36 - OUT_NORTH, -26);
     const spray = new THREE.MeshStandardMaterial({ color: 0xcdf2ff, roughness: 0.05, metalness: 0.4, transparent: true, opacity: 0.75, emissive: 0x1a4a52 });
     hang(new THREE.SphereGeometry(0.025, 6, 5), spray, 640, -44, 44, -1.6, 2.2, 43, 46);
     // The piano, the dinner table and the chandelier, stuck above the floating path.
