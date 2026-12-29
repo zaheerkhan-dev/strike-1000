@@ -76,6 +76,7 @@ export const Radar = memo(function Radar({
   ffa = false,
   map: mapId,
   alarm = false,
+  drop = null,
 }: {
   blips: RadarBlip[];
   ffa?: boolean;
@@ -83,6 +84,8 @@ export const Radar = memo(function Radar({
   map?: MapId;
   /** The siren is running: mark where the bomb kills. */
   alarm?: boolean;
+  /** A supply crate, down or on its way. */
+  drop?: { x: number; z: number } | null;
 }) {
   const map = mapId ? getMapDef(mapId) : ACTIVE_MAP;
   const B = map.meta.bounds;
@@ -109,6 +112,10 @@ export const Radar = memo(function Radar({
           map.danger.map((d, i) => (
             <rect key={`d${i}`} x={d.minX} y={d.minZ} width={d.maxX - d.minX} height={d.maxZ - d.minZ} fill="rgba(240,60,40,0.34)" />
           ))}
+
+        {drop && (
+          <path d="M0 -1.9 L1.9 0 L0 1.9 L-1.9 0 Z" transform={`translate(${drop.x} ${drop.z}) scale(${S})`} fill="#ffd166" stroke="#0a0806" strokeWidth={0.35} />
+        )}
 
         {/* player view cone */}
         {blips

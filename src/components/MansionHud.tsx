@@ -62,7 +62,7 @@ function Key({ children }: { children: string }) {
   return <span className="rounded-[3px] bg-[rgba(255,255,255,0.16)] px-1.5 py-[1px] font-mono-t text-[11px] font-semibold text-white">{children}</span>;
 }
 
-const USES = { door: 'Open', close: 'Close', zip: 'Zip line', drive: 'Drive' } as const;
+const USES = { door: 'Open', close: 'Close', zip: 'Zip line', drive: 'Drive', crate: 'Open supply crate' } as const;
 const LEDGES = { up: 'Climb', over: 'Jump over' } as const;
 
 export function MansionHud({ snap, engine, compact }: { snap: HudSnapshot; engine: GameEngine; compact: boolean }) {

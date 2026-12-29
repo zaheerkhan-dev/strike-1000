@@ -6,6 +6,7 @@
 import { Foley, type Play, type Sound } from './foley';
 import { EngineVoice, type EngineState } from './engine-voice';
 import { Music, TUNE, type MusicState } from './music';
+import { PlaneVoice, type PlaneState } from './plane-voice';
 
 const GUNS: Record<number, [Sound, number]> = { 1: ['ak', 0.78], 2: ['m4', 0.7], 3: ['mp5', 0.55], 4: ['deagle', 0.8], 5: ['awp', 0.98] };
 
@@ -13,6 +14,7 @@ export class SoundEngine {
   private music: Music | null = null;
   private foley: Foley | null = null;
   private motor: EngineVoice | null = null;
+  private cargo: PlaneVoice | null = null;
   private musicVolume = 0.5;
   private ctx: AudioContext | null = null;
   private master: GainNode | null = null;
@@ -424,6 +426,45 @@ export class SoundEngine {
 
   stringSnap(dist: number, pan: number): void {
     this.from('click', 0.3, dist, pan, 4, 18, { rate: 1.8 });
+  }
+
+  /* ------------------------------------------------------- supply drop */
+  /** The plane overhead; null once it is gone. Call every step while it flies. */
+  cargoPlane(state: PlaneState | null): void {
+    if (!state) {
+      this.cargo?.stop();
+      this.cargo = null;
+      return;
+    }
+    if (!this.cargo && this.ctx && this.worldBus && this.noise) this.cargo = new PlaneVoice(this.ctx, this.worldBus, this.noise);
+    this.cargo?.update(state);
+  }
+
+  chuteOpen(dist: number, pan: number): void {
+    this.from('chute', 0.9, dist, pan, 26, 130);
+  }
+
+  chuteHit(dist: number, pan: number): void {
+    this.from('cloth', 0.5, dist, pan, 16, 70, { rate: 1.5 });
+  }
+
+  /** It folds up and the air goes out of it. */
+  chuteTear(dist: number, pan: number): void {
+    this.from('rope', 0.6, dist, pan, 18, 80, { rate: 0.8 });
+    this.from('cloth', 0.8, dist, pan, 18, 80, { rate: 0.7, delay: 0.05 });
+  }
+
+  /** `k` 0..1: set down, or dropped. */
+  crateLand(k: number, dist: number, pan: number): void {
+    this.from('crateThud', 0.6 + k * 0.4, dist, pan, 11, 65, { rate: 1.1 - k * 0.25 });
+  }
+
+  crateOpen(dist: number, pan: number): void {
+    this.from('crateLid', 0.65, dist, pan, 6, 28);
+  }
+
+  crateBreak(dist: number, pan: number): void {
+    this.from('crateBreak', 0.95, dist, pan, 11, 60);
   }
 
   glassBreak(dist: number, pan: number): void {
