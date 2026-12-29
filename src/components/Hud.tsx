@@ -4,11 +4,11 @@ import type { GameEngine } from '../game/engine/game-engine';
 import type { GrenadeKind, HudSnapshot } from '../game/types';
 import { DeathScreen, MansionHud } from './MansionHud';
 import { Radar } from './Radar';
-import { WEAPONS } from '../game/weapons/weapon-specs';
+import { WEAPON_ORDER, WEAPONS } from '../game/weapons/weapon-specs';
 import { BASE_FOV, TOUCH_TAP_SLOP } from '../game/constants';
 import { MAP_META } from '../game/map/active-map';
 
-const WEAPON_KEYS = [1, 2, 3, 4, 5] as const;
+const WEAPON_KEYS = WEAPON_ORDER;
 const AWP_ZOOM_LABELS = WEAPONS[5].zoomFovs.map((fov) => `${Math.round(BASE_FOV / fov)}× ZOOM`);
 
 const GRENADE_SLOTS: {

@@ -3,6 +3,7 @@
  * time and most important first, so that pressing play has almost nothing left
  * to wait for.
  */
+import { WEAPON_ORDER } from '../weapons/weapon-specs';
 import { TEAM_LOOKS } from '../renderer/character-catalog';
 import { checkFiles, dropFiles, getFile } from '../renderer/files';
 import { KIT_FILES } from '../renderer/kit-files';
@@ -32,7 +33,7 @@ export function loadEarly({ map, graphics, botCount }: MatchSettings): () => voi
     for (const url of FIRST_SHEETS) jobs.push(() => getFile(url));
   }
   for (const [team, i] of looksFor(botCount)) jobs.push(() => loadSkinnedCharacter(team, i));
-  for (const id of [1, 2, 3, 4, 5] as WeaponId[]) jobs.push(() => loadWorldWeaponGlb(id));
+  for (const id of WEAPON_ORDER) jobs.push(() => loadWorldWeaponGlb(id));
   if (outdoor) {
     for (const group of ['country', 'ruin'] as const) jobs.push(() => openKit(group));
     for (const url of fineSheets(resolvePerfProfile(graphics))) jobs.push(() => getFile(url));

@@ -5,9 +5,9 @@
 import { useEffect, useRef, type CSSProperties } from 'react';
 import type { GameEngine } from '../game/engine/game-engine';
 import type { HudSnapshot, WeaponId } from '../game/types';
-import { WEAPONS } from '../game/weapons/weapon-specs';
+import { WEAPON_ORDER, WEAPONS } from '../game/weapons/weapon-specs';
 
-const GUNS = [1, 2, 3, 4, 5] as const satisfies readonly WeaponId[];
+const GUNS = WEAPON_ORDER;
 const SHADOW: CSSProperties = { textShadow: '0 1px 5px rgba(0,0,0,0.9)' };
 
 /** One mark in the world, moved every frame without re-rendering React. */

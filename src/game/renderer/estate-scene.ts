@@ -10,6 +10,7 @@
  * is a spotlight either way (the sun is just very far off), because swapping
  * light types mid-match would make every material recompile.
  */
+import { WEAPON_ORDER } from '../weapons/weapon-specs';
 import * as THREE from '../three';
 import { ACTIVE_MAP, getMapDef, MAP_META, PICKUPS, SOLIDS } from '../map/active-map';
 import { isSunk, setSunk, type MapDef } from '../map/map-def';
@@ -321,7 +322,7 @@ export function buildEstateScene(
   /* ----------------------------------------------------------- pickups */
   const pickups = new PickupSystem(PICKUPS, SOLIDS, textures.glow);
   group.add(pickups.group);
-  for (const id of [1, 2, 3, 4, 5] as const) pickups.hydrateAuthored(id);
+  for (const id of WEAPON_ORDER) pickups.hydrateAuthored(id);
 
   let prevTime = 0;
   let planeShadowDrawn = false;

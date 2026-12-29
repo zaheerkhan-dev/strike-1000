@@ -18,7 +18,7 @@ import {
 import { isTouchDevice } from '../../game/input/touch-input';
 import { MAX_COMBATANTS } from '../../game/constants';
 import type { BotDifficulty, MatchMode, MatchSettings, WeaponId } from '../../game/types';
-import { WEAPONS } from '../../game/weapons/weapon-specs';
+import { WEAPON_ORDER, WEAPONS } from '../../game/weapons/weapon-specs';
 import { SKINS, SKIN_ORDER, type SkinDef } from '../../game/renderer/skins';
 import { MobileSettings } from '../MobileSettings';
 
@@ -430,7 +430,7 @@ export function SettingsPanel({
           {!settings.allWeapons && (
             <SettingRow label="Locked Weapon" hint={WEAPONS[settings.startWeapon].name}>
               <div className="flex gap-1">
-                {([1, 2, 3, 4, 5] as WeaponId[]).map((id) => (
+                {WEAPON_ORDER.map((id) => (
                   <button
                     key={id}
                     type="button"

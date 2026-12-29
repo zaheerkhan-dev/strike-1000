@@ -15,7 +15,7 @@ import {
 } from 'lucide-react';
 import type { GameEngine } from '../game/engine/game-engine';
 import type { MatchSettings, TouchState, WeaponId } from '../game/types';
-import { WEAPONS } from '../game/weapons/weapon-specs';
+import { WEAPON_ORDER, WEAPONS } from '../game/weapons/weapon-specs';
 import { readStick } from '../game/input/touch-input';
 import { gyro } from '../game/input/gyro';
 import { actionMeta, type GlyphKey } from '../game/input/touch-actions';
@@ -28,7 +28,7 @@ import {
   type TouchLayout,
 } from '../game/input/touch-layout';
 
-const WEAPON_IDS: WeaponId[] = [1, 2, 3, 4, 5];
+const WEAPON_IDS: WeaponId[] = WEAPON_ORDER;
 const HINT_KEY = 'strike1000.hintSeen.v1';
 
 export const GLYPHS: Record<GlyphKey, LucideIcon> = {

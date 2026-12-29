@@ -6,6 +6,7 @@
  * over bulletproof red-brick walls/pillars, photogrammetry red-brick cover, and
  * destructible 3-part Blender wall braziers with live GLSL fire.
  */
+import { WEAPON_ORDER } from '../weapons/weapon-specs';
 import * as THREE from '../three';
 import { CEILING_Y } from '../constants';
 import { SOLIDS, TORCHES, PICKUPS, MAP_META } from '../map/active-map';
@@ -493,7 +494,7 @@ export function buildStaticScene(
   group.add(pickups.group);
 
   /* Async upgrade of the floor pads to real LOD2 InstancedMeshes (one draw call per weapon) */
-  for (const id of [1, 2, 3, 4, 5] as const) pickups.hydrateAuthored(id);
+  for (const id of WEAPON_ORDER) pickups.hydrateAuthored(id);
 
   /* ------------------------------------------------------------ update */
   let prevTime = 0;

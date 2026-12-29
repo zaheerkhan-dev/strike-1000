@@ -130,7 +130,7 @@ import {
   raycastSolids,
 } from '../weapons/ballistics';
 import { newPath, powerAt, traceShot, type ShotPath } from '../weapons/shot-path';
-import { WEAPONS, computeArmorDamage, computeSpread, patternAt } from '../weapons/weapon-specs';
+import { WEAPON_ORDER, WEAPONS, computeArmorDamage, computeSpread, patternAt } from '../weapons/weapon-specs';
 
 
 const DEG = Math.PI / 180;
@@ -854,7 +854,7 @@ export class GameEngine {
   /* ------------------------------------------------------------- setup */
   private resetWeapons(): void {
     this.weapons = {};
-    for (const id of [1, 2, 3, 4, 5] as WeaponId[]) {
+    for (const id of WEAPON_ORDER) {
       this.weapons[id] = { mag: WEAPONS[id].mag, reserve: WEAPONS[id].reserve };
     }
     this.unlockedWeapons.clear();
@@ -1333,7 +1333,7 @@ export class GameEngine {
     const now = performance.now();
     if (now - this.lastWheelAt < WHEEL_DEBOUNCE_MS) return;
     this.lastWheelAt = now;
-    const order: WeaponId[] = ([1, 2, 3, 4, 5] as WeaponId[]).filter((id) => this.canUse(id));
+    const order: WeaponId[] = WEAPON_ORDER.filter((id) => this.canUse(id));
     if (order.length <= 1) return;
     const i = Math.max(0, order.indexOf(this.weaponId));
     const next = order[(i + (e.deltaY > 0 ? 1 : order.length - 1)) % order.length];
@@ -3320,7 +3320,7 @@ export class GameEngine {
   }
 
   private refillAll(): void {
-    for (const id of [1, 2, 3, 4, 5] as WeaponId[]) {
+    for (const id of WEAPON_ORDER) {
       this.weapons[id].mag = WEAPONS[id].mag;
       this.weapons[id].reserve = WEAPONS[id].reserve;
     }
@@ -4502,7 +4502,7 @@ export class GameEngine {
    */
   async prepare(report: Report): Promise<void> {
     const clock = new LoadClock();
-    const guns: WeaponId[] = [1, 2, 3, 4, 5];
+    const guns: WeaponId[] = WEAPON_ORDER;
     const people = [...this.botModels.values()].map((m) => m.ready);
     const parts = [
       clock.time('map', this.staticScene.ready?.()),
@@ -5160,7 +5160,7 @@ export class GameEngine {
     );
 
     const leader = this.getFfaLeader();
-    const unlockedWeapons = ([1, 2, 3, 4, 5] as WeaponId[]).filter((id) => this.canUse(id));
+    const unlockedWeapons = WEAPON_ORDER.filter((id) => this.canUse(id));
 
     return {
       health: Math.round(this.health),

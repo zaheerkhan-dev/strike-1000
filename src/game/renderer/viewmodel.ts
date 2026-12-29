@@ -6,7 +6,7 @@
  */
 import * as THREE from '../three';
 import { clockModel } from './clock-model';
-import { WEAPONS } from '../weapons/weapon-specs';
+import { WEAPON_ORDER, WEAPONS } from '../weapons/weapon-specs';
 import { VM_FOV_HIP, WEAPON_3D_CONFIGS } from '../weapons/weapon-3d-config';
 import type { CharacterLoadout, GrenadeKind, SkinId, WeaponId } from '../types';
 import { DEFAULT_CT_LOADOUT } from './character-catalog';
@@ -38,7 +38,7 @@ interface Build {
   readonly pivot: THREE.Vector3;
 }
 
-const WEAPON_IDS: readonly WeaponId[] = [1, 2, 3, 4, 5];
+const WEAPON_IDS: readonly WeaponId[] = WEAPON_ORDER;
 
 export interface VmState {
   speed: number;
