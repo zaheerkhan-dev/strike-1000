@@ -10,28 +10,31 @@ import { offThread } from './off-thread';
 
 const TOOL = 'https://esm.sh/three@0.188.0/examples/jsm/libs/meshopt_simplifier.module.js';
 
+interface Tool {
+  MeshoptSimplifier: {
+    ready: Promise<void>;
+    simplify(index: Uint32Array, position: Float32Array, stride: number, want: number, error: number, flags: string[]): [Uint32Array, number];
+    simplifySloppy(index: Uint32Array, position: Float32Array, stride: number, lock: null, want: number, error: number): [Uint32Array, number];
+  };
+}
+
 /** Its text is all that reaches the other thread, so it uses nothing from outside. */
-const jobs = () => {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  let tool: Promise<any> | null = null;
+const jobs = (tool?: Tool) => {
   return {
-    thin: async (url: string, index: Uint32Array, position: Float32Array, share: number, error: number, rough: boolean): Promise<Uint32Array> => {
-      // Hidden from the bundler, which would otherwise wrap it in helpers that do not exist here.
-      tool ??= (new Function('u', 'return import(u)')(url) as Promise<{ MeshoptSimplifier: { ready: Promise<void> } }>).then(async (m) => {
-        await m.MeshoptSimplifier.ready;
-        return m.MeshoptSimplifier;
-      });
-      const s = await tool;
+    thin: async (index: Uint32Array, position: Float32Array, share: number, error: number, rough: boolean): Promise<Uint32Array> => {
+      if (!tool) throw new Error('the simplifier did not load');
+      const s = tool.MeshoptSimplifier;
+      await s.ready;
       const want = Math.max(12, Math.floor((index.length * share) / 3) * 3);
-      let [out] = s.simplify(index, position, 3, want, error, rough ? ['Prune', 'Permissive'] : ['Permissive']) as [Uint32Array, number];
+      let [out] = s.simplify(index, position, 3, want, error, rough ? ['Prune', 'Permissive'] : ['Permissive']);
       // Models made of many small loose parts hardly give way to the careful method.
-      if (rough && out.length > want * 1.6) [out] = s.simplifySloppy(index, position, 3, null, want, error * 1.5) as [Uint32Array, number];
+      if (rough && out.length > want * 1.6) [out] = s.simplifySloppy(index, position, 3, null, want, error * 1.5);
       return new Uint32Array(out);
     },
   };
 };
 
-let thread: ReturnType<typeof offThread<ReturnType<typeof jobs>>> | null = null;
+let thread: ReturnType<typeof offThread<ReturnType<typeof jobs>, Tool>> | null = null;
 let useless = false;
 
 /**
@@ -40,9 +43,9 @@ let useless = false;
  */
 export async function thinner(position: Float32Array, index: Uint32Array, share: number, error: number, rough = true): Promise<Uint32Array | null> {
   if (useless || index.length < 60) return null;
-  thread ??= offThread(jobs);
+  thread ??= offThread<ReturnType<typeof jobs>, Tool>(jobs, TOOL);
   try {
-    const out = await thread.jobs.thin(TOOL, index, position, share, error, rough);
+    const out = await thread.jobs.thin(index, position, share, error, rough);
     return out.length >= 12 && out.length < index.length * 0.9 ? out : null;
   } catch (err) {
     if (!useless) console.warn('[simpler] models keep their full detail:', err);

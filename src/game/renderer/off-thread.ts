@@ -41,8 +41,15 @@ postMessage([0, true]);`;
 /** A thread that has not said hello after this many milliseconds never will. */
 const HELLO = 5000;
 
-/** `make`'s jobs on a thread of their own, and `stop` to end it. */
-export function offThread<T extends Jobs>(make: () => T): { jobs: Remote<T>; stop: () => void } {
+/** One that has to fetch a tool first gets this long. */
+const HELLO_TOOL = 40000;
+
+/**
+ * `make`'s jobs on a thread of their own, and `stop` to end it. With `tool`, the
+ * address of a module, the thread imports that first and hands it to `make`. Back
+ * here there is no tool: jobs must then fail, or do without.
+ */
+export function offThread<T extends Jobs, M = unknown>(make: (tool?: M) => T, tool?: string): { jobs: Remote<T>; stop: () => void } {
   const waiting = new Map<number, Waiting>();
   let local: T | null = null;
   let worker: Worker | null = null;
@@ -73,10 +80,11 @@ export function offThread<T extends Jobs>(make: () => T): { jobs: Remote<T>; sto
 
   try {
     // Some builds wrap functions in a small naming helper; give it one.
-    const code = `const __name = (f) => f;\nconst jobs = (${make.toString()})();\n${HARNESS}`;
+    const start = tool ? `import * as tool from ${JSON.stringify(tool)};\n` : 'const tool = undefined;\n';
+    const code = `${start}const __name = (f) => f;\nconst jobs = (${make.toString()})(tool);\n${HARNESS}`;
     const url = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
-    worker = new Worker(url);
-    setTimeout(() => URL.revokeObjectURL(url), 30000);
+    worker = new Worker(url, { type: tool ? 'module' : 'classic' });
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
     worker.onmessage = ({ data: [id, ok, value] }: MessageEvent<[number, boolean, unknown]>) => {
       awake = true;
       stir();
@@ -102,7 +110,7 @@ export function offThread<T extends Jobs>(make: () => T): { jobs: Remote<T>; sto
         giveUp();
       }, wait);
     };
-    look(HELLO, false);
+    look(tool ? HELLO_TOOL : HELLO, false);
   } catch {
     worker = null;
   }
