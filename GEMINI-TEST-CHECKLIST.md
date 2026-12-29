@@ -84,3 +84,13 @@ For every problem, write: what you did, what you saw, what you expected, and any
 - [ ] Red mark on a live frag within 12 m, on the screen edge when it is behind you. Bots run from it.
 - [ ] Bots on medium and up sometimes throw a frag where they last saw you; never two at once.
 - [ ] Easy, medium, hard and pro each feel clearly harder than the one before, and none of them kills you the moment you are seen.
+
+## Shotgun, knife, fire bomb, supply drop
+- [ ] Shotgun (9): pump after each shot, shells go in one at a time, firing stops the reload. Left hand sits on the pump, fingers hold the shell.
+- [ ] Shotgun damage: deadly up close, weak past 20 m. Bots with it come closer first.
+- [ ] Knife (X or 0): left click slashes, right click stabs, a stab in the back kills. Wrist and arm angles look natural, also on your body in replays.
+- [ ] Knife: faster running, bots do not hear a miss, no ammo shown.
+- [ ] Fire bomb (B or G): breaks on landing, fire spreads on the floor only, burns about 7 s, smoke puts it out, bots run out of it and go round.
+- [ ] Fire is not too bright and does not cost many frames.
+- [ ] Supply drop (mansion): plane after about 50 s, crate by parachute, E opens it, bots go for it too. Shoot the parachute: it falls fast.
+- [ ] Every key: 1-5, 9, X, 0, 6-8, B, G, Q, mouse wheel. Touch buttons reach all of them.

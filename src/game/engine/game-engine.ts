@@ -134,7 +134,8 @@ import {
 } from '../weapons/ballistics';
 import { newPath, powerAt, traceShot, type ShotPath } from '../weapons/shot-path';
 import { SHOTGUN, sumPellets, tracePellets, type Pellet, type PelletTarget } from '../weapons/shotgun';
-import { WEAPON_ORDER, WEAPONS, computeArmorDamage, computeSpread, patternAt } from '../weapons/weapon-specs';
+import { KnifeSwing, blowOf, fromBehind, knifeDamage, reachFor, type KnifeMove } from '../weapons/knife';
+import { KNIFE, WEAPON_ORDER, WEAPONS, computeArmorDamage, computeSpread, patternAt } from '../weapons/weapon-specs';
 
 
 const DEG = Math.PI / 180;
@@ -194,6 +195,8 @@ const BOUND_GAME_CODES = new Set([
   'KeyB',
   'KeyE',
   'KeyF',
+  'KeyX',
+  'Digit0',
   'Space',
   'ControlLeft',
   'ControlRight',
@@ -302,6 +305,7 @@ export class GameEngine {
   /* weapons */
   private weaponId: WeaponId = 1;
   private lastWeapon: WeaponId = 4;
+  private readonly swing = new KnifeSwing();
   private weapons: Record<number, WeaponState> = {};
   private unlockedWeapons = new Set<WeaponId>();
   private silenced = false;
@@ -1043,7 +1047,8 @@ export class GameEngine {
     this.deathCard = null;
     this.watchId = -1;
     this.stopwatchOut = false;
-    if (this.nextWeapon !== null && this.canUse(this.nextWeapon)) this.weaponId = this.nextWeapon;
+    this.swing.cancel();
+    this.weaponId = this.nextWeapon !== null && this.canUse(this.nextWeapon) ? this.nextWeapon : this.gunInHand();
     this.nextWeapon = null;
     this.mansion?.onSpawn();
     this.baseYaw = s.yaw;
@@ -1213,6 +1218,7 @@ export class GameEngine {
     if (e.code === 'KeyR') this.startReload();
     if (e.code === 'KeyQ') this.quickSwitch();
     if (e.code === 'KeyV') this.toggleSilencer();
+    if (e.code === 'KeyX' || e.code === 'Digit0') this.switchWeapon(KNIFE);
     if (e.code === 'KeyG') this.cycleGrenade();
     if (e.code === 'KeyB') this.equipGrenade('fire');
     if (e.code.startsWith('Digit')) {
@@ -1448,7 +1454,13 @@ export class GameEngine {
 
   /* ---------------------------------------------------------- weapons */
   private canUse(id: WeaponId): boolean {
-    return this.settings.allWeapons || this.unlockedWeapons.has(id);
+    return id === KNIFE || this.settings.allWeapons || this.unlockedWeapons.has(id);
+  }
+
+  /** The gun you carry; with the knife out, the one you put away for it. */
+  private gunInHand(): WeaponId {
+    if (this.weaponId !== KNIFE) return this.weaponId;
+    return this.lastWeapon !== KNIFE && this.canUse(this.lastWeapon) ? this.lastWeapon : this.settings.startWeapon;
   }
 
   private switchWeapon(id: WeaponId): void {
@@ -1470,6 +1482,7 @@ export class GameEngine {
       this.lastWeapon = this.weaponId;
     }
     this.weaponId = id;
+    this.swing.cancel();
     this.scoped = 0;
     this.pendingRescope = 0;
     this.zoomHeld = false;
@@ -1480,7 +1493,8 @@ export class GameEngine {
     this.shotIndex = 0;
     this.recoilHeat = 0;
     this.viewmodel.setWeapon(id, this.silenced);
-    this.sound.weaponDraw();
+    if (id === KNIFE) this.sound.knifeDraw();
+    else this.sound.weaponDraw();
   }
 
   private quickSwitch(): void {
@@ -1488,9 +1502,11 @@ export class GameEngine {
       this.switchWeapon(this.weaponId);
       return;
     }
-    if (!this.canUse(this.lastWeapon)) return;
     const prev = this.weaponId;
-    this.switchWeapon(this.lastWeapon);
+    // With only one gun to your name, it is the gun and the knife in turn.
+    const to = this.lastWeapon !== prev && this.canUse(this.lastWeapon) ? this.lastWeapon : prev === KNIFE ? this.gunInHand() : KNIFE;
+    this.switchWeapon(to);
+    if (this.weaponId !== to) return;
     this.lastWeapon = prev;
   }
 
@@ -1914,6 +1930,10 @@ export class GameEngine {
 
   private toggleZoom(): void {
     if (!this.alive || this.activeGrenade) return;
+    if (this.weaponId === KNIFE) {
+      this.swingKnife(true);
+      return;
+    }
     const spec = WEAPONS[this.weaponId];
     if (this.reloadTimer > 0 || this.boltTimer > 0) return;
     if (spec.id === 5) {
@@ -2244,7 +2264,7 @@ export class GameEngine {
    * player backs off or turns away.
    */
   private muzzleJammed(): boolean {
-    if (!this.alive || this.activeGrenade !== null) return false;
+    if (!this.alive || this.activeGrenade !== null || this.weaponId === KNIFE) return false;
     const ox = this.body.pos.x;
     const oy = this.body.pos.y + this.body.eye + this.stepLift;
     const oz = this.body.pos.z;
@@ -2266,8 +2286,90 @@ export class GameEngine {
     return hit.surface === 'solid' && hit.t > 0.02 && Math.abs(this.scratchNormal.y) < 0.7;
   }
 
+  /* -------------------------------------------------------------- knife */
+  /** Starts a slash or a stab; `landKnife` follows when the blade gets there. */
+  private swingKnife(stab: boolean): void {
+    if (!this.alive || this.paused || !this.combatLive || this.stopwatchOut || this.handsBusy() || this.fireCooldown > 0) return;
+    const move = this.swing.start(stab);
+    this.fireCooldown = blowOf(move).every;
+    this.playerSpawnProtect = 0;
+    this.viewmodel.swingKnife(move);
+    this.sound.knifeSwing(stab);
+    this.vibrate(6);
+    if (this.bomb) {
+      // For the replay, which only needs to know when the arm moved.
+      const { pos, eye } = this.body;
+      this.plays.shot({ t: this.time, ox: pos.x, oy: pos.y + eye, oz: pos.z, ex: pos.x, ey: pos.y + eye, ez: pos.z, color: 0, weapon: KNIFE, by: PLAYER_REF });
+    }
+  }
+
+  private landKnife(move: KnifeMove): void {
+    if (!this.alive || this.weaponId !== KNIFE || !this.combatLive || this.activeGrenade || this.stopwatchOut || this.handsBusy()) return;
+    const ox = this.body.pos.x;
+    const oy = this.body.pos.y + this.body.eye + this.stepLift;
+    const oz = this.body.pos.z;
+    const pitch = Math.max(-PITCH_LIMIT, Math.min(PITCH_LIMIT, this.basePitch + this.recoilPitch));
+    const ffa = this.settings.mode === 'FFA';
+    const path = this.shotPath;
+    const normal = this.scratchNormal;
+    const hit = reachFor(move, ox, oy, oz, this.baseYaw + this.recoilYaw, pitch, SOLIDS, this.bots.bots, (b) => !ffa && b.team === 'CT', normal, path);
+    const { dx, dy, dz } = hit;
+    let { who, t } = hit;
+
+    // Lamps and dropped guns in front of whatever the blade was going for.
+    const lamp = this.staticScene.raycastBrazier(ox, oy, oz, dx, dy, dz, t);
+    if (lamp) t = lamp.t;
+    const gun = this.staticScene.raycastPickup(ox, oy, oz, dx, dy, dz, t);
+    if (gun) t = gun.t;
+    if (lamp || gun) who = null;
+
+    const behind = who !== null && fromBehind(who, ox, oz);
+    const damage = knifeDamage(move, behind, this.swing.followUp);
+    // Glass, balloons, cars and the rest take it like a very short shot.
+    this.mansion?.onShot(path, ox, oy, oz, dx, dy, dz, t, knifeDamage(move, false, false), PLAYER_REF);
+
+    const hx = ox + dx * t;
+    const hy = oy + dy * t;
+    const hz = oz + dz * t;
+    const { dist, pan } = this.spatialOf(hx, hz);
+    const side = move === 'slashB' ? -1 : 1;
+    // The view leans into the blow; more when it lands.
+    this.hurtPunchRoll += side * (move === 'stab' ? 0.004 : 0.011);
+    this.hurtPunchPitch -= move === 'stab' ? 0.012 : 0.004;
+
+    if (who) {
+      this.effects.spawnImpact(hx, hy, hz, -dx, -dy, -dz, 'flesh', move === 'stab' || behind ? 1.5 : 1);
+      this.damageBot(who, damage, false, false, KNIFE, 'YOU', 'CT', PLAYER_REF, true, ox, oz, undefined, undefined, hx, hz);
+      this.hitmarkerT = 0.22;
+      this.sound.knifeHit(move === 'stab');
+      this.viewmodel.knifeStruck('flesh');
+    } else if (gun || lamp) {
+      this.effects.spawnImpact(hx, hy, hz, -dx, -dy, -dz, gun ? 'metal' : 'stone');
+      if (gun) this.staticScene.kickPickup(gun.index, dx, dy, dz, damage, gun.x, gun.y, gun.z);
+      else if (lamp?.intact) {
+        if (this.staticScene.destroyBrazier(lamp.index, dx, dy, dz)) this.sound.brazierDestroy(dist, pan);
+      } else if (lamp) this.staticScene.kickBrazier(lamp.index, lamp.part, dx, dy, dz, damage);
+      this.sound.knifeWall(true);
+      this.viewmodel.knifeStruck('hard');
+    } else if (path.surface !== 'none') {
+      const box = path.surface === 'solid' && path.index >= 0 ? SOLIDS[path.index] : null;
+      const hard = box?.mat !== 'soft';
+      this.effects.spawnImpact(hx, hy, hz, normal.x, normal.y, normal.z, box?.kind ?? 'stone', 0.7);
+      if (hard) this.effects.spawnImpact(hx, hy, hz, normal.x, normal.y, normal.z, 'metal', 0.8);
+      this.sound.knifeWall(hard);
+      this.viewmodel.knifeStruck(hard ? 'hard' : 'flesh');
+      if (hard) this.hurtPunchRoll -= side * 0.008;
+    } else return;
+    // Steel on flesh or stone carries a few metres; a miss is silent.
+    this.bots.alertBots(ox, oz, this.world, 'CT', 0.15, this.body.pos.y);
+  }
+
   /* ------------------------------------------------------------- firing */
   private tryFire(): void {
+    if (this.weaponId === KNIFE) {
+      this.swingKnife(false);
+      return;
+    }
     if (!this.alive || this.paused || !this.combatLive || this.stopwatchOut || this.handsBusy()) return;
     const spec = WEAPONS[this.weaponId];
     if (spec.id === SHOTGUN && this.shotgunBusy()) return;
@@ -3922,6 +4024,9 @@ export class GameEngine {
 
     /* full-auto only — semi-auto (Deagle / AWP) requires a fresh click */
     if (this.fireHeld && this.alive && !this.activeGrenade && !this.stopwatchOut && spec.auto) this.tryFire();
+    else if (this.rmbHeld && this.weaponId === KNIFE && !this.activeGrenade) this.swingKnife(true);
+    const landed = this.swing.step(dt);
+    if (landed) this.landKnife(landed);
 
     /* respawning grenade floor pads (5.0 s cooldown per pad, cap 2 per type) */
     if (this.alive) {
@@ -4229,7 +4334,7 @@ export class GameEngine {
       weapon: this.deathCard.weapon,
       health: killer ? Math.max(0, Math.round(killer.health)) : null,
       ready: !this.isRoundMode() && this.respawnIn <= RESPAWN_TIME - PICK_AFTER,
-      nextWeapon: this.nextWeapon ?? this.weaponId,
+      nextWeapon: this.nextWeapon ?? this.gunInHand(),
     };
   }
 
@@ -4591,6 +4696,10 @@ export class GameEngine {
     const b = this.bomb;
     if (!r || !b) return;
     for (const s of r.step(dt)) {
+      if (s.weapon === KNIFE) {
+        this.sound.knifeSwing(false);
+        continue;
+      }
       this.effects.spawnTracer(s.ox, s.oy, s.oz, s.ex, s.ey, s.ez, s.color);
       const c = this.camera.position;
       this.sound.shotAt(s.weapon, false, Math.hypot(s.ox - c.x, s.oz - c.z), 0);

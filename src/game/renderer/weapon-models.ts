@@ -17,6 +17,7 @@ import type { SkinId, WeaponId } from '../types';
 import { VM_SCALE, WEAPON_3D_CONFIGS } from '../weapons/weapon-3d-config';
 import { getFile } from './files';
 import { disposeShotgun, shotgunForTorso, shotgunInHands, shotgunOnFloor, shotgunViewModel } from './shotgun-model';
+import { buildKnifeRig, disposeKnifeModel, knifeWorldModel } from './knife-model';
 import { SKINS } from './skins';
 import { addWeaponDetails } from './weapon-detail-geo';
 
@@ -57,7 +58,7 @@ interface WeaponAssetDef {
   suppressor?: SuppressorSpec;
 }
 
-/** Guns with a model file. The shotgun has none: it is built in `shotgun-model.ts`. */
+/** Guns with a model file. The shotgun and the knife have none: they are built in code. */
 const WEAPON_REGISTRY: Readonly<Record<number, WeaponAssetDef>> = {
   1: {
     id: 1,
@@ -767,6 +768,7 @@ function buildHollowOpticGeo(
  */
 export async function loadWeaponViewModel(id: WeaponId): Promise<WeaponViewModelRig> {
   if (id === 6) return shotgunViewModel();
+  if (id === 7) return buildKnifeRig();
   const def = WEAPON_REGISTRY[id];
   const fit = WEAPON_3D_CONFIGS[id].socketFit;
 
@@ -934,6 +936,7 @@ export function loadWeaponWorldLod(
   targetBounds: THREE.Box3,
 ): Promise<THREE.Group | null> {
   if (id === 6) return Promise.resolve(shotgunForTorso());
+  if (id === 7) return Promise.resolve(knifeWorldModel());
   let p = worldLodCache.get(id);
   if (!p) {
     p = (async () => {
@@ -998,6 +1001,7 @@ export function loadWeaponWorldLod(
  */
 export function loadWeaponSocketLod(id: WeaponId): Promise<THREE.Group | null> {
   if (id === 6) return Promise.resolve(shotgunInHands());
+  if (id === 7) return Promise.resolve(knifeWorldModel());
   let p = socketLodCache.get(id);
   if (!p) {
     const gen = weaponAssetGen;
@@ -1081,6 +1085,7 @@ export async function loadWeaponPickupGeometry(
   id: WeaponId,
 ): Promise<{ geometry: THREE.BufferGeometry; material: THREE.MeshStandardMaterial } | null> {
   if (id === 6) return shotgunOnFloor();
+  if (id === 7) return null;
   const def = WEAPON_REGISTRY[id];
   try {
     const [parts, res] = await Promise.all([getParsedLod2(id), getSharedResources(id)]);
@@ -1191,6 +1196,7 @@ export function setWeaponAnisotropy(cap: number): void {
 export function disposeAllWeaponAssets(): void {
   disposeShotgun();
   weaponAssetGen++;
+  disposeKnifeModel();
   resourceCache.forEach((p) => {
     void p
       .then((res) => {

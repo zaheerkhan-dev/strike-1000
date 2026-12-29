@@ -4,7 +4,8 @@ import type { GameEngine } from '../game/engine/game-engine';
 import type { GrenadeKind, HudSnapshot } from '../game/types';
 import { DeathScreen, MansionHud } from './MansionHud';
 import { Radar } from './Radar';
-import { WEAPON_ORDER, WEAPONS } from '../game/weapons/weapon-specs';
+import { KNIFE, WEAPON_ORDER, WEAPONS } from '../game/weapons/weapon-specs';
+import { KnifeIcon } from './KnifeIcon';
 import { BASE_FOV, TOUCH_TAP_SLOP } from '../game/constants';
 import { MAP_META } from '../game/map/active-map';
 import { ShotgunIcon } from './ShotgunIcon';
@@ -129,6 +130,8 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
       : null;
 
   const curSpec = WEAPONS[snap.weapon];
+  // The Stopwatch borrows the ammo area whatever is in your other hand.
+  const knifeOut = snap.weapon === KNIFE && !activeGrenadeMeta && snap.weaponName === curSpec.name;
   const magFrac = activeGrenadeMeta
     ? Math.min(1, snap.grenades[activeGrenadeMeta.kind] / 2)
     : Math.max(0, Math.min(1, snap.mag / Math.max(1, curSpec.mag)));
@@ -316,7 +319,7 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
           style={{
             background: activeGrenadeMeta
               ? activeGrenadeMeta.color
-              : snap.mag <= 3
+              : snap.mag <= 3 && !knifeOut
                 ? '#f05a4a'
                 : 'rgba(245,166,35,0.85)',
             transformOrigin: 'bottom',
@@ -349,6 +352,11 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
                 </span>
               )}
             </div>
+            {knifeOut && (
+              <span className="font-heading text-[9px] tracking-[0.12em] text-[var(--orunk-muted)]">
+                {compact ? 'FIRE SLASH · ZOOM STAB' : 'LMB SLASH · RMB STAB'}
+              </span>
+            )}
             {activeGrenadeMeta ? (
               <span className="font-heading text-[9px] tracking-[0.12em] text-[var(--orunk-muted)]">
                 {snap.grenadePriming
@@ -377,7 +385,7 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
                           color: eq ? 'var(--orunk-accent)' : '#cbd5e1',
                         }}
                       >
-                        {WEAPONS[id].slot} {WEAPONS[id].short}
+                        {id === KNIFE ? 'X' : WEAPONS[id].slot} {WEAPONS[id].short}
                       </span>
                     );
                   })}
@@ -386,6 +394,9 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
             )}
           </div>
 
+          {knifeOut ? (
+            <KnifeIcon width={compact ? 44 : 68} className="mb-1 shrink-0 text-[#f8fafc]" />
+          ) : (
           <div className="flex items-baseline gap-1 pr-1">
             <span
               className={`hud-value font-bold ${compact ? 'text-[22px]' : 'text-[38px]'}`}
@@ -403,6 +414,7 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
               / {activeGrenadeMeta ? '2' : snap.reserve}
             </span>
           </div>
+          )}
         </div>
         {snap.reloading && !activeGrenadeMeta && (
           <div className="mt-1.5 h-[3px] w-full overflow-hidden rounded-full bg-[rgba(255,255,255,0.12)]">
@@ -475,7 +487,9 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
             >
               {k.killer}
             </span>
-            {k.headshot ? (
+            {k.weapon === WEAPONS[KNIFE].short ? (
+              <KnifeIcon width={34} className="text-[rgba(244,246,248,0.85)]" />
+            ) : k.headshot ? (
               <Crosshair size={11} className="text-[var(--orunk-accent)]" />
             ) : (
               <span className="flex items-center gap-1 rounded-[2px] bg-[rgba(255,255,255,0.08)] px-1 font-mono-t text-[8.5px] text-[rgba(244,246,248,0.72)]">
@@ -921,7 +935,8 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
               </span>
               {!compact && (
                 <div className="flex items-center gap-2 text-[9px] text-[var(--orunk-muted)]">
-                  <span><span className="keycap mr-1">1–5</span>GUNS</span>
+                  <span><span className="keycap mr-1">1–5 · 9</span>GUNS</span>
+                  <span><span className="keycap mr-1">X</span>KNIFE</span>
                   <span><span className="keycap mr-1">6–8 · B</span>GRENADES</span>
                   <span><span className="keycap mr-1">V</span>SUPPRESSOR</span>
                   <span><span className="keycap mr-1">R</span>RELOAD</span>

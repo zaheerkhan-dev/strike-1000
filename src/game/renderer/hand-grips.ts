@@ -7,7 +7,8 @@
 import * as THREE from '../three';
 import type { GrenadeKind, WeaponId } from '../types';
 import { GRIP_LIBRARY, GUIDE_HAND, RELAXED_HANDS, RELEASE_HAND, SHIELD_HANDS } from '../weapons/grip-data';
-import type { GripPair, HandGrip, ObjectGrips } from '../weapons/grip-types';
+import type { GripLibrary, GripPair, HandGrip, ObjectGrips } from '../weapons/grip-types';
+import { KNIFE_GRIP, KNIFE_GUARD } from '../weapons/knife-grip';
 import { SHOTGUN_GRIPS } from '../weapons/shotgun-grips';
 
 export type GripSocket = keyof ObjectGrips;
@@ -33,9 +34,13 @@ function resolve(g: HandGrip): ResolvedGrip {
   return { hand, object: hand.clone().invert(), fingers: g.f };
 }
 
+/** The knife is held in one hand; the other has a place beside it for anything that asks. */
+const knifeFree: GripPair = { bare: { ...KNIFE_GUARD, p: [-0.24, 0.02, 0.06] }, gloved: { ...KNIFE_GUARD, p: [-0.24, 0.02, 0.06] } };
+const HELD: GripLibrary = { ...GRIP_LIBRARY, 7: { right: KNIFE_GRIP, support: knifeFree, mag: knifeFree } };
+
 /** Resolved up front: lookups happen several times per operator per frame. */
 const GRIPS: Record<string, Partial<Record<GripSocket, ResolvedPair>>> = {};
-for (const [held, sockets] of Object.entries({ ...GRIP_LIBRARY, 6: SHOTGUN_GRIPS })) {
+for (const [held, sockets] of Object.entries({ ...HELD, 6: SHOTGUN_GRIPS })) {
   GRIPS[held] = {};
   for (const [socket, pair] of Object.entries(sockets) as [GripSocket, GripPair][]) {
     GRIPS[held][socket] = { bare: resolve(pair.bare), gloved: resolve(pair.gloved) };
@@ -54,5 +59,7 @@ export function resolveGrip(held: WeaponId | GrenadeKind, socket: GripSocket, gl
 /** Open free hands in camera space at arm scale 1: balancing a throw (left), just let go (right). */
 export const GUIDE = resolve(GUIDE_HAND);
 export const RELEASE = resolve(RELEASE_HAND);
+/** The free hand up as a guard while the other holds the knife; the same space. */
+export const GUARD = resolve(KNIFE_GUARD);
 
 export { RELAXED_HANDS, SHIELD_HANDS };
