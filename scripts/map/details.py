@@ -1579,6 +1579,7 @@ FUN = [(.96, .24, .35), (1, .75, .12), (.1, .65, .72), (.62, .35, .9), (.35, .8,
 
 
 def balloon(p, at, col, tie=None):
+    return  # they are alive in the game now: src/game/renderer/balloons.ts
     x, y, z = at
     p.lathe([(.012, -.19), (.06, -.15), (.115, -.05), (.13, .04), (.105, .12), (.055, .165), (0, .18)], 10, PAINT, col, at=at)
     cone(p, (x, y - .215, z), .022, .03, PAINT, col, 5)

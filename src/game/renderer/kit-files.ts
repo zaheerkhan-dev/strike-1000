@@ -3,9 +3,9 @@ export type KitGroup = 'party' | 'country' | 'ruin' | 'fine';
 
 /** The files under `models/estate/` that hold each group. */
 export const KIT_FILES: Record<KitGroup, readonly string[]> = {
-  party: ['party1-2e8e22e4.bin', 'party2-49ed024c.bin'],
+  party: ['party1-72c8f95f.bin', 'party2-10341ee3.bin'],
   country: ['country-95c2a4a8.bin'],
-  ruin: ['ruin-43709d05.bin'],
+  ruin: ['ruin-5723ca35.bin'],
   fine: ['fine-bfa59289.bin'],
 };
 

@@ -207,6 +207,8 @@ const RECIPES = {
   whoosh: () => cut(0.32).hiss(0, 0.22, 0.6, 250, 1700, { attack: 0.09, to: 700 }),
   crumble: () => rubble(cut(1.3).hiss(0, 0.05, 1.1, 90, 4000, { to: 900 }).thump(0, 130, 48, 0.12, 0.8), 30, 0.03, 1, 0.42),
   glass: () => shards(cut(1.25).hiss(0, 0.05, 1.1, 1800, 14000), 34, 0.005, 0.95, 0.15),
+  /** Stretched rubber letting go: one dry crack, and the slap of the rags. */
+  pop: () => cut(0.24).hiss(0, 0.004, 2, 1100, 16000).hiss(0.001, 0.028, 1.2, 320, 6500, { to: 900 }).thump(0, 430, 150, 0.028, 0.8).drive(2).hiss(0.018, 0.05, 0.12, 900, 5200),
   chime: () => shards(cut(1.1), 3, 0, 0.25, 0.22),
   /** A boot on oak: the slap, the panel booming, the lock tearing out, then the leaf hitting the wall. */
   kick: () => {

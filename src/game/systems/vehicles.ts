@@ -50,6 +50,14 @@ export interface Vehicle {
   rolled: number;
   /** Tyres sliding, 0..1. */
   slip: number;
+  /** How far the back tyres have let go, 0 gripping .. 1 fully sideways. */
+  drift: number;
+  /** Standing with the handbrake on. A car left while moving rolls until it stops by itself. */
+  parked: boolean;
+  /** Whoever set it moving; what it runs over is theirs. */
+  sentBy: number;
+  /** Seconds a dead driver's foot stays on the pedal. */
+  slump: number;
   revs: number;
   gear: number;
   health: number;
@@ -80,6 +88,13 @@ const SIT_TIME = 0.62;
 const FUSE = 3.4;
 const COMES_BACK = 26;
 const GRAVITY = 17;
+/** Hardest the tyres can pull it round a bend while they grip, m/s². */
+const CORNER = 20;
+/** In a drift: how fast full lock swings the nose, and how hard the car wants to straighten out again. */
+const SWING = 2.4;
+const STRAIGHTEN = 1.9;
+/** Seconds after you get out in which your own car cannot run you over. */
+const CLEAR_OF_IT = 1;
 const GEARS = [0, 0.22, 0.42, 0.66, 1.02];
 
 /** Where the map first put each box. The boxes are shared by every match, and cars leave them all over the place. */
@@ -93,6 +108,8 @@ function first(b: AABB): AABB {
 const wrap = (a: number): number => Math.atan2(Math.sin(a), Math.cos(a));
 const clamp = (v: number, lo: number, hi: number): number => Math.max(lo, Math.min(hi, v));
 
+const IDLE: Pedals = { gas: 0, steer: 0, hand: false };
+
 export class Vehicles {
   readonly list: Vehicle[] = [];
   driving: Vehicle | null = null;
@@ -103,6 +120,7 @@ export class Vehicles {
   private near: AABB[] = [];
   private crunchWait = 0;
   private noiseWait = 0;
+  private leftAt = -9;
   private stage = -1;
   /** For the visuals: something hit something here, this hard. */
   onScrape: ((x: number, y: number, z: number, nx: number, nz: number, hard: number) => void) | null = null;
@@ -160,6 +178,7 @@ export class Vehicles {
       ...v.home, was: { ...v.home }, vx: 0, vy: 0, vz: 0, spin: 0, steer: 0, gas: 0, hand: false, pitch: 0, roll: 0,
       squat: 0, lean: 0, bounce: 0, bounceV: 0, rolled: 0, slip: 0, revs: 0, gear: 0, health: v.spec.health, fuse: -1, wreck: false,
       drowned: false, lostFor: 0, lastHitBy: BY_NOBODY, door: 0, seated: 0, awake: false,
+      drift: 0, parked: true, sentBy: BY_NOBODY, slump: 0,
     });
   }
 
@@ -247,6 +266,9 @@ export class Vehicles {
     this.driving = v;
     v.seated = 0;
     v.awake = true;
+    v.parked = false;
+    v.slump = 0;
+    v.sentBy = BY_PLAYER;
     v.lastHitBy = BY_NOBODY;
     const n = this.host.near(v.x, v.z);
     this.host.sound.carDoor(true, n.dist, n.pan);
@@ -254,12 +276,16 @@ export class Vehicles {
     this.host.alert(v.x, v.z, 0.8, v.y);
   }
 
-  /** Out of the driver's door, or whichever side has room. */
-  leave(): void {
+  /**
+   * Out of the driver's door, or whichever side has room. The car carries on
+   * without you; a driver who was killed keeps a foot on the pedal for a moment.
+   */
+  leave(killed = false): void {
     const v = this.driving;
     if (!v) return;
     this.driving = null;
-    v.gas = 0;
+    this.leftAt = this.host.time;
+    v.slump = killed && v.gas > 0.2 && !v.wreck && !v.drowned ? 0.5 + Math.random() * 0.8 : 0;
     v.hand = false;
     v.seated = 0;
     v.door = 1;
@@ -279,9 +305,10 @@ export class Vehicles {
       body.pos.z = z;
       break;
     }
-    body.vel.x = v.vx * 0.5;
+    // You leave at the speed you were going.
+    body.vel.x = v.vx * 0.85;
     body.vel.y = 0;
-    body.vel.z = v.vz * 0.5;
+    body.vel.z = v.vz * 0.85;
     body.grounded = false;
     body.stoodAt = body.pos.y;
     const n = this.host.near(v.x, v.z);
@@ -307,10 +334,44 @@ export class Vehicles {
       v.door += clamp(wantDoor - v.door, -dt / 0.3, dt / 0.2);
       if (!v.awake) continue;
       const ready = mine && v.seated >= 1 && !v.wreck && !v.drowned;
-      this.step(v, ready ? pedals : { gas: 0, steer: 0, hand: !mine }, dt);
-      if (!mine && Math.hypot(v.vx, v.vz) < 0.05 && Math.abs(v.vy) < 0.05 && v.door === 0) v.awake = false;
+      this.step(v, ready ? pedals : mine ? IDLE : this.alone(v, dt), dt);
+      if (mine || Math.hypot(v.vx, v.vz) >= 0.05 || Math.abs(v.vy) >= 0.05) continue;
+      v.parked = true;
+      v.sentBy = BY_NOBODY;
+      if (v.door === 0) v.awake = false;
     }
     if (this.driving) this.carry(this.driving, dt);
+  }
+
+  /** What the pedals do with nobody at the wheel. */
+  private alone(v: Vehicle, dt: number): Pedals {
+    v.slump = v.wreck || v.drowned ? 0 : Math.max(0, v.slump - dt);
+    const p = this.empty;
+    p.gas = v.slump > 0 ? 0.55 : 0;
+    // The wheel stays where it was let go, and slowly finds straight again.
+    p.steer = v.parked ? 0 : v.steer * 0.9;
+    p.hand = v.parked && !v.wreck;
+    return p;
+  }
+
+  private readonly empty: Pedals = { gas: 0, steer: 0, hand: false };
+
+  /**
+   * How far the back has let go. The handbrake breaks it loose, so does braking
+   * hard into a bend or flooring it on full lock; then the throttle holds it
+   * there until the car has come straight.
+   */
+  private letGo(v: Vehicle, p: Pedals, along: number, angle: number, dt: number): void {
+    const turning = Math.abs(p.steer);
+    let want = 0;
+    if (along > 3) {
+      if (p.hand) want = turning > 0.15 ? 1 : 0.6;
+      else if (v.drift > 0.12 && p.gas > 0.25 && along > 4 && Math.abs(angle) > 0.14) want = 0.74;
+      else if (p.gas < -0.5 && turning > 0.6 && along > 10) want = 0.45;
+      else if (p.gas > 0.9 && turning > 0.85 && along > 5 && along < 12) want = 0.3;
+    } else if (p.hand && p.gas > 0.5 && turning > 0.15 && along > -1) want = 1;
+    v.drift += (want - v.drift) * (1 - Math.exp(-(want > v.drift ? 12 : 3.2) * dt));
+    if (v.drift < 0.01) v.drift = 0;
   }
 
   private step(v: Vehicle, p: Pedals, dt: number): void {
@@ -331,15 +392,34 @@ export class Vehicles {
       const hurt = v.health < spec.health * 0.3 ? 0.7 : 1;
       if (p.gas > 0.02) along += (along < -0.5 ? spec.brake : spec.power * hurt * Math.max(0, 1 - along / spec.top)) * p.gas * dt;
       else if (p.gas < -0.02) along += (along > 0.5 ? spec.brake : spec.power * 0.65 * Math.max(0, 1 + along / spec.reverse)) * p.gas * dt;
-      else along *= Math.exp(-0.55 * dt);
-      if (p.hand) along -= clamp(along, -11 * dt, 11 * dt);
-      // Sliding sideways bleeds off; part of it is turned into forward speed, so a drift carries.
-      const kept = Math.exp(-(p.hand ? spec.slide : spec.grip) * dt);
-      along += Math.abs(aside) * (1 - kept) * 0.32 * Math.sign(along);
-      aside *= kept;
+      else {
+        // Rolling free: the engine and the tyres take a little off, more on bare rims.
+        const drag = v.wreck ? 6 : Math.abs(along) < 1.2 ? 1.3 : 0.45;
+        along = along * Math.exp((v === this.driving ? -0.5 : -0.24) * dt);
+        along -= clamp(along, -drag * dt, drag * dt);
+      }
+      const speed = Math.hypot(along, aside);
+      // How far the nose points inside the way it is really going; right is positive.
+      const angle = along > 0 && speed > 1.5 ? Math.atan2(-aside, along) : 0;
+      this.letGo(v, p, along, angle, dt);
+      // Only the back wheels lock, so it slows far less than the brakes do, least of all sideways.
+      if (p.hand) {
+        const drag = v.parked ? 11 : p.gas > 0.5 ? 1.5 : 7 - 3 * v.drift;
+        along -= clamp(along, -drag * dt, drag * dt);
+      }
+      // Tyres kill the sideways speed. What they bite out of a slide comes back as speed along the nose.
+      const wide = aside * aside;
+      aside *= Math.exp(-spec.grip * (spec.slide / spec.grip) ** v.drift * dt);
+      along = Math.sign(along) * Math.sqrt(along * along + (wide - aside * aside) * (0.35 + 0.45 * v.drift));
+
       const lock = (spec.lock / (1 + (along / spec.lockSpeed) ** 2)) * v.steer;
-      const turn = ((along * Math.tan(lock)) / spec.wheelbase) * (p.hand ? 1.7 : 1);
-      v.spin += (turn - v.spin) * (1 - Math.exp(-(p.hand ? 5 : 11) * dt));
+      const most = CORNER / Math.max(4, Math.abs(along));
+      const round = clamp((along * Math.tan(lock)) / spec.wheelbase, -most, most);
+      // Sideways, the wheel sets the angle: hold it to stay out, let go or steer against it to come back.
+      const pace = Math.max(clamp(speed / 7, 0, 1), p.hand && p.gas > 0.5 ? 0.75 : 0);
+      const swing = (SWING * v.steer - STRAIGHTEN * angle) * pace;
+      const turn = round + (swing - round) * Math.min(1, v.drift * 1.35);
+      v.spin += (turn - v.spin) * (1 - Math.exp(-(11 - 5 * v.drift) * dt));
     }
     v.yaw = wrap(v.yaw - v.spin * dt);
     v.vx = fx * along - fz * aside;
@@ -375,7 +455,7 @@ export class Vehicles {
     /* what it looks and sounds like */
     const speed = Math.hypot(v.vx, v.vz);
     v.rolled += (along / BODY.wheelR) * dt;
-    v.slip = flying ? 0 : clamp((Math.abs(aside) - 1.2) / 5 + (p.hand && speed > 3 ? 0.35 : 0) + (p.gas > 0.8 && along < 4 && along > 0.2 ? 0.3 : 0), 0, 1);
+    v.slip = flying ? 0 : clamp((Math.abs(aside) - 1.2) / 5 + (speed > 3 || p.gas > 0.5 ? v.drift * 0.45 : 0) + (p.gas > 0.8 && along < 4 && along > 0.2 ? 0.3 : 0), 0, 1);
     const push = clamp((along - before) / Math.max(dt, 1e-3) / 20, -1, 1);
     v.squat += (push * 0.045 - v.squat) * (1 - Math.exp(-7 * dt));
     v.lean += (clamp(v.spin * along * 0.006, -0.075, 0.075) - v.lean) * (1 - Math.exp(-7 * dt));
@@ -385,7 +465,7 @@ export class Vehicles {
     while (v.gear < GEARS.length - 2 && share > GEARS[v.gear + 1]) v.gear++;
     while (v.gear > 0 && share < GEARS[v.gear] * 0.86) v.gear--;
     const inGear = clamp((share - GEARS[v.gear] * 0.7) / (GEARS[v.gear + 1] - GEARS[v.gear] * 0.7), 0, 1);
-    const want = clamp(0.16 + inGear * 0.74 + Math.max(0, v.gas) * 0.1, 0.16, 1);
+    const want = clamp(0.16 + inGear * 0.74 + Math.max(0, v.gas) * (0.1 + v.drift * 0.3), 0.16, 1);
     v.revs += (want - v.revs) * (1 - Math.exp(-9 * dt));
     this.place(v);
   }
@@ -463,7 +543,7 @@ export class Vehicles {
             other.vz -= nz * into * 0.62;
             other.spin += (nx * fz - nz * fx) * into * 0.12;
             other.awake = true;
-            if (v === this.driving) other.lastHitBy = BY_PLAYER;
+            if (v.sentBy !== BY_NOBODY) other.sentBy = other.lastHitBy = v.sentBy;
             if (into > 5) this.hurt(other, (into - 5) * 9, other.lastHitBy);
           }
           if (into > 1.2) this.crunch(v, into, qx, qz, nx, nz);
@@ -474,7 +554,7 @@ export class Vehicles {
 
   private crunch(v: Vehicle, into: number, x: number, z: number, nx: number, nz: number): void {
     this.onScrape?.(x, v.y + 0.55, z, nx, nz, into);
-    if (into > 5) this.hurt(v, (into - 5) * 8, v === this.driving ? BY_PLAYER : v.lastHitBy);
+    if (into > 5) this.hurt(v, (into - 5) * 8, v.sentBy !== BY_NOBODY ? v.sentBy : v.lastHitBy);
     if (this.crunchWait > 0 || into < 2) return;
     this.crunchWait = 0.16;
     const n = this.host.near(x, z);
@@ -501,13 +581,14 @@ export class Vehicles {
     this.host.body.pos.y = Math.max(this.host.body.pos.y, surface - 1.2);
   }
 
-  /** People in the way of a moving car. */
+  /** People in the way of a moving car, whether or not anybody is driving it. */
   private runOver(v: Vehicle): void {
     const speed = Math.hypot(v.vx, v.vz);
     if (speed < 1) return;
     const h = this.host;
     const fx = -Math.sin(v.yaw);
     const fz = -Math.cos(v.yaw);
+    if (v !== this.driving) this.runDown(v, fx, fz);
     for (const b of h.bots) {
       if (!b.alive || b.pos.y > v.y + 1.1 || b.pos.y + 1.6 < v.y) continue;
       const dx = b.pos.x - v.x;
@@ -522,19 +603,45 @@ export class Vehicles {
       const nz = oz / d;
       const toward = v.vx * nx + v.vz * nz;
       this.shove(b, nx * (r - d), nz * (r - d));
-      if (toward < 3) continue;
+      if (toward < 2.2) continue;
       if (h.time - (this.lastRun.get(b.id) ?? -9) < 0.6) continue;
       this.lastRun.set(b.id, h.time);
       b.vel.x = v.vx * 1.05 + nx * 2;
       b.vel.z = v.vz * 1.05 + nz * 2;
-      const by = v === this.driving ? BY_PLAYER : v.lastHitBy;
-      h.hurt(b, (toward - 2) * 16, 'RUN OVER', by, v.x, v.z, 1);
+      const by = v.sentBy !== BY_NOBODY ? v.sentBy : v.lastHitBy;
+      h.hurt(b, (toward - 1.4) * 18, 'RUN OVER', by, v.x, v.z, 1);
       const n = h.near(b.pos.x, b.pos.z);
       h.sound.carThump(clamp(toward / 14, 0.25, 1), n.dist, n.pan);
       if (v === this.driving) h.shake(0.12);
-      v.vx *= 0.94;
-      v.vz *= 0.94;
+      v.vx *= 0.95;
+      v.vz *= 0.95;
     }
+  }
+
+  /** You, on foot, in front of a car nobody is stopping. */
+  private runDown(v: Vehicle, fx: number, fz: number): void {
+    const h = this.host;
+    const { pos, vel } = h.body;
+    if (!h.alive || this.driving || h.time - this.leftAt < CLEAR_OF_IT || pos.y > v.y + 1.1 || pos.y + 1.6 < v.y) return;
+    const dx = pos.x - v.x;
+    const dz = pos.z - v.z;
+    const along = clamp(dx * fx + dz * fz, -SPREAD, SPREAD);
+    const ox = dx - fx * along;
+    const oz = dz - fz * along;
+    const d = Math.hypot(ox, oz) || 0.01;
+    if (d >= 1.36) return;
+    const nx = ox / d;
+    const nz = oz / d;
+    const toward = (v.vx - vel.x) * nx + (v.vz - vel.z) * nz;
+    if (toward < 2.2 || v.vx * nx + v.vz * nz < 1.5 || h.time - (this.lastRun.get(BY_PLAYER) ?? -9) < 0.6) return;
+    this.lastRun.set(BY_PLAYER, h.time);
+    vel.x = v.vx * 1.05 + nx * 2;
+    vel.y = Math.min(4, 1 + toward * 0.25);
+    vel.z = v.vz * 1.05 + nz * 2;
+    h.body.grounded = false;
+    h.hurt(null, (toward - 1.4) * 14, 'RUN OVER', BY_NOBODY, v.x, v.z, 1);
+    h.sound.carThump(clamp(toward / 14, 0.25, 1), 0, 0);
+    h.shake(0.3);
   }
 
   private shove(b: Bot, dx: number, dz: number): void {
@@ -662,6 +769,7 @@ export class Vehicles {
       v.spin += (Math.random() - 0.5) * k * 3;
       v.bounceV -= k * 1.4;
       v.awake = true;
+      v.sentBy = by;
       this.hurt(v, 330 * k, by);
     }
   }

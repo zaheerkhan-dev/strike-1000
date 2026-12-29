@@ -418,6 +418,14 @@ export class SoundEngine {
     this.play('breath', 0.36);
   }
 
+  balloonPop(dist: number, pan: number): void {
+    this.from('pop', 0.75, dist, pan, 9, 55, { rate: 0.9 + Math.random() * 0.25 });
+  }
+
+  stringSnap(dist: number, pan: number): void {
+    this.from('click', 0.3, dist, pan, 4, 18, { rate: 1.8 });
+  }
+
   glassBreak(dist: number, pan: number): void {
     this.from('glass', 0.62, dist, pan, 8, 42);
   }

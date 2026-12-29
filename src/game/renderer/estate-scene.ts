@@ -272,7 +272,7 @@ export function buildEstateScene(
   };
   setMood(ACTIVE_MAP.stage > 0);
 
-  const bomb = ACTIVE_MAP.lastStage > 0 ? buildBombVisuals(profile, getMapDef(ACTIVE_MAP.id, 2).solids, SUN_DIR) : null;
+  const bomb = ACTIVE_MAP.lastStage > 0 ? buildBombVisuals(profile, getMapDef(ACTIVE_MAP.id, 0).solids, getMapDef(ACTIVE_MAP.id, 1).solids, getMapDef(ACTIVE_MAP.id, 2).solids, SUN_DIR) : null;
   if (bomb) group.add(bomb.group);
 
   /** Bring in a stage's models. Its plain boxes go once they are up; if they cannot be had, the boxes stay. */

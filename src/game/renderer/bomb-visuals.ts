@@ -9,8 +9,9 @@
  */
 import * as THREE from '../three';
 import { FALLING_CAR, LIFT } from '../map/map-long-second';
-import { DROP_AT, FREEZE_AT, SLIP_SECONDS, SLIP_WARNING, type BombEvent } from '../systems/bomb-event';
+import { DROP_AT, FREEZE_AT, REWIND_AT, SLIP_SECONDS, SLIP_WARNING, type BombEvent } from '../systems/bomb-event';
 import type { AABB } from '../types';
+import { brokenLump, Collapse } from './collapse';
 import { buildMushroom } from './mushroom';
 import type { PerfProfile } from './perf-config';
 import { planeParts } from './plane-model';
@@ -184,7 +185,8 @@ export interface BombVisuals {
   dispose: () => void;
 }
 
-export function buildBombVisuals(profile: PerfProfile, stageTwo: AABB[], sunDir: THREE.Vector3): BombVisuals {
+/** `whole` and `stageOne`: the solids just before and just after the flash. */
+export function buildBombVisuals(profile: PerfProfile, whole: AABB[], stageOne: AABB[], stageTwo: AABB[], sunDir: THREE.Vector3): BombVisuals {
   const group = new THREE.Group();
   group.name = 'bomb';
   const disc = softDisc();
@@ -218,18 +220,25 @@ export function buildBombVisuals(profile: PerfProfile, stageTwo: AABB[], sunDir:
     const s = r() < 0.05 ? 1.1 + r() * 1.2 : 0.14 + Math.pow(r(), 2.4) * 0.75;
     return new THREE.Vector3(s, s * (0.3 + r() * 0.5), s * (0.5 + r() * 0.7));
   });
-  const chunkMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshLambertMaterial({ color: 0xffffff }), chunkCount);
+  const chunkMesh = new THREE.InstancedMesh(brokenLump(7, 1, 1, 1, 0), new THREE.MeshStandardMaterial({ color: 0xffffff, vertexColors: true, roughness: 0.95 }), chunkCount);
   const shards = scatter(shardCount, 1945, 8, 30, (r) => {
     const s = 0.035 + r() * 0.07;
     return new THREE.Vector3(s, s * 0.25, s * (1 + r() * 1.4));
   });
-  const shardMesh = new THREE.InstancedMesh(new THREE.TetrahedronGeometry(1), new THREE.MeshBasicMaterial({ color: 0xffffff }), shardCount);
+  // Splinters of timber, tile and glass. They are lit by the fire, not lights of their own.
+  const shardMesh = new THREE.InstancedMesh(new THREE.TetrahedronGeometry(1), new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.8 }), shardCount);
   {
     const r = seeded(99);
     const c = new THREE.Color();
     const tints = [0xb9a98c, 0x8d7f6c, 0xa65f45, 0x5c5048, 0xcabb9d];
     for (let i = 0; i < chunkCount; i++) chunkMesh.setColorAt(i, c.setHex(tints[Math.floor(r() * tints.length)]));
-    for (let i = 0; i < shardCount; i++) shardMesh.setColorAt(i, c.setHSL(0.06 + r() * 0.07, 1, 0.45 + r() * 0.5));
+    for (let i = 0; i < shardCount; i++) {
+      // A few still burn; the rest is charred, or plain rubbish.
+      const kind = r();
+      if (kind < 0.07) c.setRGB(3.2 + r() * 2, 0.9 + r() * 0.5, 0.12);
+      else c.setHex(kind < 0.55 ? 0x2b231d : kind < 0.8 ? 0x5d4630 : 0x9a8d7a);
+      shardMesh.setColorAt(i, c);
+    }
   }
   for (const m of [chunkMesh, shardMesh]) {
     m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -242,8 +251,9 @@ export function buildBombVisuals(profile: PerfProfile, stageTwo: AABB[], sunDir:
   const { north: waveNorth, south: waveSouth } = splash;
   group.add(waveNorth, waveSouth);
   /** Dust off the ground, spray off the water. */
-  const puffs = new Puffs(fine ? 150 : 60);
-  group.add(puffs.mesh);
+  const puffs = new Puffs(fine ? 220 : 80);
+  const collapse = new Collapse(profile, puffs, whole, stageOne);
+  group.add(puffs.mesh, collapse.group);
 
   /* ------------------------------------------------------ things that fall */
   const carBoxes = stageTwo.filter((b) => b.name === FALLING_CAR);
@@ -273,12 +283,15 @@ export function buildBombVisuals(profile: PerfProfile, stageTwo: AABB[], sunDir:
   let fire = 0;
   let clock = 0;
   let surged = false;
+  let fell = false;
   let lastSlipT = -1;
 
   const placePieces = (mesh: THREE.InstancedMesh, pieces: Piece[], k: number, falling: boolean): void => {
     for (let i = 0; i < pieces.length; i++) {
       const p = pieces[i];
       v.copy(p.to).sub(p.from).multiplyScalar(k).add(p.from);
+      // Thrown up and over, not slid along a line.
+      if (k < 1) v.y += Math.sin(k * Math.PI) * (1.5 + p.spin * 0.45);
       if (!falling && k > 0.98 && v.y < p.floor) v.y = p.floor;
       q.setFromAxisAngle(p.axis, p.spin * k);
       mesh.setMatrixAt(i, m4.compose(v, q, p.scale));
@@ -315,6 +328,7 @@ export function buildBombVisuals(profile: PerfProfile, stageTwo: AABB[], sunDir:
   const hideAll = (): void => {
     for (const o of group.children) o.visible = false;
     puffs.clear();
+    collapse.reset();
   };
   hideAll();
 
@@ -331,7 +345,7 @@ export function buildBombVisuals(profile: PerfProfile, stageTwo: AABB[], sunDir:
       drawnAt = -1;
       shadowMoving = false;
       fire = 0;
-      surged = false;
+      surged = fell = false;
       lastSlipT = -1;
     },
     setCar,
@@ -393,13 +407,17 @@ export function buildBombVisuals(profile: PerfProfile, stageTwo: AABB[], sunDir:
         mushroom.set(e * 1.4 + clock * 0.02 + worry * 0.25, shape, (1 - run) * 0.8 + slipping * 0.3 + Math.min(0.5, end * 0.2), Math.min(1, e * 2.5) * (0.5 + 0.35 * (1 - run)));
         glow.position.copy(cloud.position);
         glow.scale.setScalar(radius * (4.4 + slipping));
-        glowMat.opacity = Math.min(0.85, 0.24 * fire + 0.5 * (1 - run));
+        glowMat.opacity = Math.min(0.7, 0.15 * fire + 0.45 * (1 - run));
 
         const reach = Math.max(0.1, (Math.min(FREEZE_AT, e) - 0.3) * 40 + extra * 6 + end * 40);
         front.position.set(BLAST.x, LIFT - 0.4, BLAST.z);
         front.scale.set(reach, 6 + reach * 0.13, reach);
         collar.position.set(BLAST.x, cloud.position.y + radius * (0.35 + 0.35 * shape), BLAST.z);
         collar.scale.setScalar(radius * (0.6 + 1.25 * grown) + extra * 0.4 + end * 26);
+        if (!fell && !ev.rewinding && e < FREEZE_AT) {
+          fell = true;
+          collapse.start();
+        }
         if (!surged && !ev.rewinding && e > 0.35 && e < FREEZE_AT) {
           surged = true;
           surge();
@@ -441,12 +459,16 @@ export function buildBombVisuals(profile: PerfProfile, stageTwo: AABB[], sunDir:
       }
 
       /* dust where something lands */
+      // Every lurch of time shakes more of the house loose.
+      if (lastSlipT < 0 && ev.slipT >= 0 && ev.phase === 'frozen') for (let i = 0; i < 4; i++) collapse.crumble(fine ? 9 : 4);
       if (lastSlipT < 0 && ev.slipT >= 0 && ev.slip === 3) dust(SLAB_LANDS.x, SLAB_LANDS.y + 0.5, SLAB_LANDS.z, 1.5);
       if (lastSlipT >= 0 && ev.slipT < 0 && ev.phase === 'frozen' && (ev.slip === 1 || (ev.slip === 2 && next === 0))) {
         dust(CAR_LANDS.x, CAR_LANDS.y + 0.3, CAR_LANDS.z, 1);
       }
       if (lastSlipT >= 0 && ev.slipT < 0 && ev.phase === 'frozen' && ev.slip === 2) spray();
       lastSlipT = ev.slipT;
+      if (ev.rewinding && ev.phase === 'finale') collapse.rewind(Math.max(0, 1 - ev.finaleT / REWIND_AT));
+      else collapse.update(dt);
       puffs.update(dt);
     },
     dispose: () => {
@@ -460,6 +482,7 @@ export function buildBombVisuals(profile: PerfProfile, stageTwo: AABB[], sunDir:
       shardMesh.dispose();
       mushroom.dispose();
       splash.dispose();
+      collapse.dispose();
       puffs.dispose();
       disc.dispose();
     },

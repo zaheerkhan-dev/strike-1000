@@ -67,3 +67,11 @@ For every problem, write: what you did, what you saw, what you expected, and any
 - [ ] Doors open and close cleanly and the handles move with the door.
 - [ ] Beach, road, lawn and the view over the walls have no floating or flickering bits.
 - [ ] The second map (Sandstone Vault) still looks and plays the same.
+
+## Car physics, balloons and the falling house
+- [ ] Get out at full speed: the car rolls on, slows by itself, and hurts whoever it hits. Same when you die at the wheel.
+- [ ] Your own empty car can hit you, but not in the first second after you get out.
+- [ ] Drift: steer and tap Space with W held. It stays sideways on the throttle and comes back when you let go or steer against it.
+- [ ] Balloons (lanterns and doors): a hit bursts it, a hit on the string sets it free, a blast bursts those close by.
+- [ ] Bomb: walls break apart, fall and lie still; nothing hangs in mid-air by mistake or blocks a doorway.
+- [ ] Frame rate in the ten seconds after the bomb, on low settings too.

@@ -445,7 +445,7 @@ export class CarFleet {
   }
 
   private tracks(dt: number): void {
-    const v = this.cars.driving;
+    const v = this.cars.driving ?? this.cars.list.find((q) => q.awake && !q.wreck && q.slip > 0.3);
     this.skidWait -= dt;
     this.puffWait -= dt;
     if (!v || v.drowned) return;

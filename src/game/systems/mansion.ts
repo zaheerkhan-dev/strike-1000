@@ -9,6 +9,7 @@ import type { Spot3 } from '../map/map-def';
 import { solidsNear } from '../map/solid-grid';
 import { solidUnder } from '../map/walk';
 import { findLedge } from '../physics/player-physics';
+import { Balloons } from '../renderer/balloons';
 import { CarFleet } from '../renderer/car-fleet';
 import type { PerfProfile } from '../renderer/perf-config';
 import { ReactiveVisuals } from '../renderer/reactive-visuals';
@@ -68,6 +69,7 @@ export class Mansion {
   readonly pedals: Pedals = { gas: 0, steer: 0, hand: false };
   private readonly secretVisuals: SecretVisuals;
   private readonly life: Life;
+  private readonly balloons: Balloons;
   private birdsDown = 0;
   private bomb: BombEvent | null = null;
   breath = BREATH;
@@ -96,6 +98,8 @@ export class Mansion {
     this.visuals.group.add(this.secretVisuals.group);
     this.life = new Life(host, profile, () => host.bots.map((b) => b.name));
     this.visuals.group.add(this.life.group);
+    this.balloons = new Balloons(host, profile);
+    this.visuals.group.add(this.balloons.group);
     this.vehicles = new Vehicles(host, (box, x, z) => this.reactive.ram(box, x, z));
     this.fleet = new CarFleet(this.vehicles, this.visuals, host.sound, profile, opt.reducedFx);
     this.visuals.group.add(this.fleet.group);
@@ -185,7 +189,7 @@ export class Mansion {
     this.stopwatch.onDeath(who, x, y, z);
     if (who !== BY_PLAYER) return;
     this.reactive.letGo();
-    this.vehicles.leave();
+    this.vehicles.leave(true);
   }
 
   onSpawn(): void {
@@ -201,6 +205,7 @@ export class Mansion {
     this.reactive.onBlast(x, y, z, by);
     this.vehicles.onBlast(x, y, z, by);
     this.life.flock.blast(x, y, z);
+    this.balloons.onBlast(x, y, z);
   }
 
   onShotHeard(x: number, y: number, z: number): void {
@@ -220,6 +225,7 @@ export class Mansion {
     this.reactive.onShot(path, ox, oy, oz, dx, dy, dz, end, damage, by);
     this.vehicles.onShot(path, end, damage, by);
     this.stopwatch.shotAt(ox, oy, oz, dx, dy, dz, end);
+    this.balloons.onShot(ox, oy, oz, dx, dy, dz, end);
     if (this.life.onShot(ox, oy, oz, dx, dy, dz, end) && by === BY_PLAYER && this.birdsDown++ === 0) this.say(4, 'NICE SHOT', 'That pigeon did nothing to you');
     if (by === BY_PLAYER) this.secrets.onShot(ox, oy, oz, dx, dy, dz, end, by, this.bomb);
   }
@@ -392,6 +398,7 @@ export class Mansion {
     const b = this.bomb;
     const wind = !b ? 0.35 : b.phase === 'party' ? 0.35 : b.phase === 'siren' ? 1.1 - b.countdown / 40 : b.slipT >= 0 ? 1.2 : 0;
     this.life.update(dt, this.host.time, ACTIVE_MAP.stage, wind);
+    this.balloons.update(dt, ACTIVE_MAP.stage, wind);
     if (this.bomb) this.secretVisuals.update(this.bomb, ACTIVE_MAP.stage, this.bomb.rewinding);
     this.fleet.update(dt, alpha, this.host.time, camera, frustum);
     this.visuals.update(dt, this.host.time);
@@ -403,6 +410,7 @@ export class Mansion {
     this.reactive.reset();
     this.stopwatch.reset();
     this.life.reset();
+    this.balloons.reset();
     this.birdsDown = 0;
     this.dares.reset();
     this.visuals.setStage();
@@ -424,6 +432,7 @@ export class Mansion {
     this.secrets.reset();
     this.secretVisuals.dispose();
     this.life.dispose();
+    this.balloons.dispose();
     this.vehicles.dispose();
     this.fleet.dispose();
     this.reactive.reset();

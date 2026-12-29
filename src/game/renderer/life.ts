@@ -677,11 +677,11 @@ export class Life {
     ash.side = THREE.DoubleSide;
     // Over the house: ash, embers, bent cutlery and roof tiles.
     hang(new THREE.PlaneGeometry(0.05, 0.04), ash, 500, -15, 15, 1.9, 9, -24, -2);
-    hang(new THREE.SphereGeometry(0.014, 5, 4), ember, 180, -14, 14, 1.9, 10, -22, -3);
+    hang(new THREE.SphereGeometry(0.014, 5, 4), ember, 46, -14, 14, 1.9, 10, -22, -3);
     hang(new THREE.TorusGeometry(0.07, 0.008, 5, 10, 4.2), this.steel, 40, -12, 12, 2, 4.5, -14, -2);
     hang(new THREE.BoxGeometry(0.3, 0.035, 0.22), std(0x9a4a34, 0.8), 60, -16, 16, 5.5, 10, -26, -4);
     // Sparks and gravel lifted off the road, and spray that never fell on the beach.
-    hang(new THREE.SphereGeometry(0.016, 5, 4), ember, 260, -46, 46, 0.3, 3, -36 - OUT_NORTH, -26);
+    hang(new THREE.SphereGeometry(0.016, 5, 4), ember, 50, -46, 46, 0.3, 3, -36 - OUT_NORTH, -26);
     hang(new THREE.DodecahedronGeometry(0.035), std(0x6d665c, 0.95), 220, -46, 46, 0.2, 1.4, -36 - OUT_NORTH, -26);
     const spray = new THREE.MeshStandardMaterial({ color: 0xcdf2ff, roughness: 0.05, metalness: 0.4, transparent: true, opacity: 0.75, emissive: 0x1a4a52 });
     hang(new THREE.SphereGeometry(0.025, 6, 5), spray, 640, -44, 44, -1.6, 2.2, 43, 46);
