@@ -165,6 +165,7 @@ export const DESKTOP_BINDS: readonly [string, string][] = [
   ['LMB / RMB', 'Fire / ADS'],
   ['1–5', 'Weapons'],
   ['6–8 / G', 'Grenades'],
+  ['B', 'Fire Bomb'],
   ['R', 'Reload'],
   ['V', 'Suppressor'],
   ['TAB / ESC', 'Scoreboard / Menu'],

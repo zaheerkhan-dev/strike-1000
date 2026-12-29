@@ -18,6 +18,7 @@ import {
 import { DEFAULT_CT_LOADOUT, type CharacterLoadout } from './character-catalog';
 import { sampleGrenade, createGrenadeSample } from './grenade-timeline';
 import type { GrenadeParts } from './grenade-models';
+import { lightRag } from './fire-bottle';
 import type { Reach } from './body-acts';
 import { GUIDE, RELEASE, resolveGrip } from './hand-grips';
 import { HandRig } from './hand-rig';
@@ -471,6 +472,7 @@ export class FirstPersonArmsRig {
     seatPart(pullPinRing, parts.pinRestPos, s.ring);
     if (parts.pullRingLoop) parts.pullRingLoop.quaternion.copy(s.ringLoop);
     seatPart(safetySpoon, parts.spoonRestPos, s.spoon);
+    if (kind === 'fire') lightRag(root, throwing || primeT > 0.42);
   }
 
   dispose(): void {

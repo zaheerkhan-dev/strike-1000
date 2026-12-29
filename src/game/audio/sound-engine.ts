@@ -5,6 +5,7 @@
  */
 import { Foley, type Play, type Sound } from './foley';
 import { EngineVoice, type EngineState } from './engine-voice';
+import { FireVoice, type FireState } from './fire-voice';
 import { Music, TUNE, type MusicState } from './music';
 
 const GUNS: Record<number, [Sound, number]> = { 1: ['ak', 0.78], 2: ['m4', 0.7], 3: ['mp5', 0.55], 4: ['deagle', 0.8], 5: ['awp', 0.98] };
@@ -13,6 +14,7 @@ export class SoundEngine {
   private music: Music | null = null;
   private foley: Foley | null = null;
   private motor: EngineVoice | null = null;
+  private blaze: FireVoice | null = null;
   private musicVolume = 0.5;
   private ctx: AudioContext | null = null;
   private master: GainNode | null = null;
@@ -569,9 +571,47 @@ export class SoundEngine {
   }
 
   /** Distance-attenuated metallic canister bounce off stone/brick floors & walls. */
-  grenadeBounce(kind: 'he' | 'flash' | 'smoke', dist: number, pan: number, speed: number): void {
+  grenadeBounce(kind: 'he' | 'flash' | 'smoke' | 'fire', dist: number, pan: number, speed: number): void {
+    if (kind === 'fire') {
+      this.from('ball', 0.4, dist, pan, 5, 24, { rate: 0.8 });
+      return;
+    }
     const velScale = Math.min(1, Math.max(0.2, speed / 9.0));
     this.from('can', 0.5 * velScale, dist, pan, 5.5, 26, { rate: kind === 'he' ? 0.85 : kind === 'flash' ? 1.2 : 0.7 });
+  }
+
+  /** A lighter struck and a rag catching. */
+  lightRag(): void {
+    this.play('click', 0.3, 0, { rate: 1.4 });
+    this.play('crackle', 0.16, 0, { delay: 0.09 });
+    this.play('whoosh', 0.12, 0, { delay: 0.1, rate: 1.3 });
+  }
+
+  bottleThrow(underhand: boolean): void {
+    this.play('whoosh', underhand ? 0.24 : 0.38, 0, { rate: underhand ? 0.8 : 0.95 });
+  }
+
+  bottleSmash(dist: number, pan: number): void {
+    this.from('smash', 0.75, dist, pan, 9, 48);
+  }
+
+  fireCatch(dist: number, pan: number): void {
+    this.from('whoomp', 0.85, dist, pan, 11, 60, { delay: 0.03 });
+  }
+
+  fireOut(dist: number, pan: number): void {
+    this.from('quench', 0.5, dist, pan, 8, 34);
+  }
+
+  /** The nearest fire on the ground; null when there is none. Call every step while one burns. */
+  fireLoop(state: FireState | null): void {
+    if (!state) {
+      this.blaze?.stop();
+      this.blaze = null;
+      return;
+    }
+    if (!this.blaze && this.ctx && this.worldBus) this.blaze = new FireVoice(this.ctx, this.worldBus);
+    this.blaze?.update(this.atten(state.dist, 5, 32) * 0.42 * state.level, state.dist / 32, state.pan);
   }
 
   /** Multi-layer sub-bass thump + concussive blast crack + stone debris rain for M67 HE. */
@@ -915,6 +955,7 @@ export class SoundEngine {
   dispose(): void {
     this.music?.dispose();
     this.music = null;
+    this.fireLoop(null);
     this.foley?.dispose();
     this.foley = null;
     this.stopTinnitusNodes();

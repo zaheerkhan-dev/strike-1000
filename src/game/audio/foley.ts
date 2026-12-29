@@ -280,6 +280,16 @@ const RECIPES = {
   },
   /** A shoulder of cloth and bone against a bonnet. */
   bump: () => cut(0.5).thump(0, 150, 48, 0.12, 1.1).hiss(0, 0.05, 0.8, 100, 1500).ring(0.004, 0.12, HEAVY_STEEL).hiss(0.05, 0.12, 0.25, 250, 1600, { attack: 0.02 }),
+  /** A bottle thrown down hard: the crack, the pieces, and fuel slapping the ground. */
+  smash: () => shards(cut(1).hiss(0, 0.012, 1.5, 1500, 15000).thump(0, 240, 90, 0.04, 0.6).hiss(0.004, 0.07, 0.8, 1300, 11000).hiss(0.03, 0.16, 0.4, 300, 3200, { attack: 0.02 }), 26, 0.004, 0.55, 0.17),
+  /** Fuel catching: the air pulled in, then a soft heavy whoomp and the rush after it. */
+  whoomp: () => {
+    const c = cut(1.7).hiss(0, 0.14, 0.3, 200, 2600, { attack: 0.09 }).thump(0.09, 88, 30, 0.34, 1.3).hiss(0.08, 0.42, 1.2, 45, 1300, { attack: 0.06, to: 260 }).drive(1.5);
+    c.hiss(0.2, 1.3, 0.5, 90, 1900, { attack: 0.2, to: 420 });
+    return c.many(16, 0.25, 1.4, (t) => c.hiss(t, 0.005, rnd(0.06, 0.28), 1500, 10000));
+  },
+  /** Fire drowned: one long breath of steam. */
+  quench: () => cut(1.8).hiss(0, 0.05, 0.5, 200, 2600).hiss(0.01, 1.6, 0.6, 1700, 9500, { attack: 0.05, to: 2600 }),
 } satisfies Record<string, () => Cut>;
 
 export type Sound = keyof typeof RECIPES;
