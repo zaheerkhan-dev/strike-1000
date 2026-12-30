@@ -7,6 +7,7 @@
  * per-weapon hand offsets: a new weapon only needs a solved grip.
  */
 import * as THREE from '../three';
+import { BOTTLE_RAG_LIT } from '../constants';
 import type { GrenadeKind } from '../types';
 import { VM_SCALE, WEAPON_3D_CONFIGS } from '../weapons/weapon-3d-config';
 import {
@@ -509,7 +510,7 @@ export class FirstPersonArmsRig {
     seatPart(pullPinRing, parts.pinRestPos, s.ring);
     if (parts.pullRingLoop) parts.pullRingLoop.quaternion.copy(s.ringLoop);
     seatPart(safetySpoon, parts.spoonRestPos, s.spoon);
-    if (kind === 'fire') lightRag(root, throwing || primeT > 0.42);
+    if (kind === 'fire') lightRag(root, throwing || primeT >= BOTTLE_RAG_LIT);
   }
 
   dispose(): void {

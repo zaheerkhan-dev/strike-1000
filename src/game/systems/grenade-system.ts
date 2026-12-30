@@ -55,6 +55,10 @@ import { BOTTLE_LIFE, flyBottle } from './fire-bomb';
 
 /* ----------------------------------------------------------- callbacks */
 
+export const GRENADE_FUSES: Record<GrenadeKind, number> = {
+  he: HE_FUSE_TIME, flash: FLASH_FUSE_TIME, smoke: SMOKE_FUSE_TIME, fire: BOTTLE_LIFE,
+};
+
 export interface GrenadeCallbacks {
   onBounce: (kind: GrenadeKind, x: number, y: number, z: number, speed: number) => void;
   /** `owner`: the bot that threw it, or undefined. */
@@ -1006,6 +1010,22 @@ export class GrenadeSystem {
 
   /* ------------------------------------------------- throw & ballistics */
 
+  /** Resolve the same effects at the hand or at the end of a flight. */
+  detonate(kind: GrenadeKind, x: number, y: number, z: number, player: boolean, owner?: number): void {
+    if (kind === 'he') {
+      this.triggerHeVfx(x, y, z);
+      this.cb.onHeDetonate(x, y, z, player, owner);
+    } else if (kind === 'flash') {
+      this.triggerFlashVfx(x, y, z);
+      this.cb.onFlashDetonate(x, y, z, player);
+    } else if (kind === 'fire') {
+      this.cb.onBottleEnd?.(true, x, y, z, player);
+    } else {
+      this.igniteSmokeCloud(x, y, z);
+      this.cb.onSmokeIgnite(x, y, z);
+    }
+  }
+
   /**
    * Spawn a live thrown grenade projectile (without pin or spoon) and fling its
    * detached 3D `SafetySpoon` into world space with metallic tumble physics.
@@ -1022,6 +1042,7 @@ export class GrenadeSystem {
     rightZ: number,
     ownerIsPlayer: boolean,
     owner?: number,
+    fuse = GRENADE_FUSES[kind],
   ): void {
     // Pick a free slot (or recycle oldest smoking canister if full)
     let slot: ActiveProjectile | null = null;
@@ -1072,8 +1093,7 @@ export class GrenadeSystem {
     slot.ax = (Math.random() - 0.5) * 14 + 7;
     slot.ay = (Math.random() - 0.5) * 10;
     slot.az = (Math.random() - 0.5) * 12;
-    slot.fuse =
-      kind === 'he' ? HE_FUSE_TIME : kind === 'flash' ? FLASH_FUSE_TIME : SMOKE_FUSE_TIME;
+    slot.fuse = fuse;
     slot.settledT = 0;
     slot.smokingCanister = false;
     slot.canisterLife = 0;
@@ -1082,7 +1102,6 @@ export class GrenadeSystem {
 
     if (kind === 'fire') {
       // No lever to shed: the rag is already burning.
-      slot.fuse = BOTTLE_LIFE;
       lightRag(parts.root, true);
       return;
     }
@@ -1667,7 +1686,7 @@ export class GrenadeSystem {
       g.parts = null;
     }
     if (drowned) this.cb.onFizzle?.(g.x, g.y, g.z);
-    else this.cb.onBottleEnd?.(broken, g.x, g.y, g.z, g.ownerIsPlayer);
+    else this.detonate('fire', g.x, g.y, g.z, g.ownerIsPlayer);
   }
 
   /* --------------------------------------------------- main tick */
@@ -1882,26 +1901,10 @@ export class GrenadeSystem {
       const detonateNow =
         g.fuse <= 0 || (g.kind === 'smoke' && g.settledT >= SMOKE_SETTLE_DELAY);
       if (detonateNow) {
-        if (g.kind === 'he') {
-          this.triggerHeVfx(g.x, g.y, g.z);
-          this.cb.onHeDetonate(g.x, g.y, g.z, g.ownerIsPlayer, g.owner);
-          g.active = false;
-          if (g.parts) {
-            this.group.remove(g.parts.root);
-            disposeFallbackGrenade(g.parts);
-            g.parts = null;
-          }
-        } else if (g.kind === 'flash') {
-          this.triggerFlashVfx(g.x, g.y, g.z);
-          this.cb.onFlashDetonate(g.x, g.y, g.z, g.ownerIsPlayer);
-          g.active = false;
-          if (g.parts) {
-            this.group.remove(g.parts.root);
-            disposeFallbackGrenade(g.parts);
-            g.parts = null;
-          }
-        } else if (submerged) {
-          this.cb.onFizzle?.(g.x, g.y, g.z);
+        const fizzled = g.kind === 'smoke' && submerged;
+        if (fizzled) this.cb.onFizzle?.(g.x, g.y, g.z);
+        else this.detonate(g.kind, g.x, g.y, g.z, g.ownerIsPlayer, g.owner);
+        if (g.kind !== 'smoke' || fizzled) {
           g.active = false;
           if (g.parts) {
             this.group.remove(g.parts.root);
@@ -1909,9 +1912,6 @@ export class GrenadeSystem {
             g.parts = null;
           }
         } else {
-          // M18 Smoke: ignite cloud AND leave canister visibly smoking upright/tipped on floor!
-          this.igniteSmokeCloud(g.x, g.y, g.z);
-          this.cb.onSmokeIgnite(g.x, g.y, g.z);
           g.smokingCanister = true;
           g.canisterLife = SMOKE_JET_TIME + SMOKE_ACTIVE_TIME + SMOKE_FADE_TIME;
           if (g.parts) {

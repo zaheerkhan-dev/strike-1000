@@ -7,7 +7,7 @@
  * the ring drops away. `primeT` and `throwT` run 0..1 over `GRENADE_PIN_TIME` and `GRENADE_THROW_TIME`.
  */
 import * as THREE from '../three';
-import { GRENADE_LAUNCH_TIME, GRENADE_THROW_TIME } from '../constants';
+import { GRENADE_PIN_PULLED as PULLED_T, GRENADE_LAUNCH_TIME, GRENADE_THROW_TIME } from '../constants';
 import type { GrenadeKind } from '../types';
 import { VM_SCALE } from '../weapons/weapon-3d-config';
 import { GUIDE, RELEASE, resolveGrip } from './hand-grips';
@@ -23,7 +23,6 @@ interface Key {
 
 /** Prime phases (share of `GRENADE_PIN_TIME`). */
 const HOOKED_T = 0.34;
-const PULLED_T = 0.6;
 
 const HOLD: Key = { t: 0, p: [0.084, -0.098, -0.34], r: [0.1, 0.2, -0.03] };
 const HOOK: Key = { t: HOOKED_T, p: [0.088, -0.104, -0.345], r: [0.08, 0.14, -0.05] };

@@ -127,6 +127,9 @@ export const GRENADE_PICKUP_RESPAWN = 5.0;
 export const GRENADE_PICKUP_RADIUS = 1.25;
 
 export const GRENADE_PIN_TIME = 0.38;
+/** Fraction of the prime animation where the pin clears or the rag lights. */
+export const GRENADE_PIN_PULLED = 0.6;
+export const BOTTLE_RAG_LIT = 0.42;
 /** Whole throw, from letting go of the button to the gun coming back (s). */
 export const GRENADE_THROW_TIME = 0.36;
 /** When the simulated projectile replaces the grenade in the hand (s into the throw). */

@@ -340,13 +340,11 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
             )}
             {activeGrenadeMeta ? (
               <span className="font-heading text-[9px] tracking-[0.12em] text-[var(--orunk-muted)]">
-                {snap.grenadePriming
-                  ? snap.grenadePrimeMode === 'under'
-                    ? 'LOB READY'
-                    : snap.activeGrenade === 'fire'
-                      ? 'RAG LIT'
-                      : 'PIN PULLED'
-                  : compact
+                {snap.grenadeFuse !== null ? (
+                  <span className={snap.grenadeFuse <= 1 ? 'text-red-400' : 'text-[#ffd08a]'}>
+                    {snap.grenadePrimeMode === 'under' ? 'LOB' : 'THROW'} · {(Math.ceil(snap.grenadeFuse * 10) / 10).toFixed(1)}s
+                  </span>
+                ) : snap.grenadePriming ? 'PRIMING' : compact
                     ? 'FIRE THROW · ZOOM LOB'
                     : 'LMB THROW · RMB LOB'}
               </span>

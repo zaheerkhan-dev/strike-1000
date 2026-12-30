@@ -19,7 +19,7 @@ import { SparkCloud } from '../renderer/spark-cloud';
 import type { AABB } from '../types';
 import type { Vehicles } from './vehicles';
 
-/** A bottle that never lands goes out after this long. */
+/** Maximum time from lighting the rag to breaking the bottle. */
 export const BOTTLE_LIFE = 6;
 
 /** Seconds at full burn, and to die down afterwards. */

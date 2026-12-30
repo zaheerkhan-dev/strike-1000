@@ -18,6 +18,8 @@ import {
   GRENADE_MAX_COUNT,
   GRENADE_LAUNCH_TIME,
   GRENADE_PIN_TIME,
+  GRENADE_PIN_PULLED,
+  BOTTLE_RAG_LIT,
   GRENADE_START_COUNT,
   GRENADE_THROW_SPEED_OVER,
   GRENADE_THROW_SPEED_UNDER,
@@ -127,7 +129,7 @@ import { resting, StillThings } from '../renderer/still-things';
 import { onlyShown } from '../renderer/scene-matrices';
 import { easedBefore, hasCrashed, isWeak, matchSettled, noteCrash, noteEased, noteSlow } from './device';
 import { ViewModel, type VmState } from '../renderer/viewmodel';
-import { GrenadeSystem } from '../systems/grenade-system';
+import { GRENADE_FUSES, GrenadeSystem } from '../systems/grenade-system';
 import { FireBombs } from '../systems/fire-bomb';
 import { SoundEngine } from '../audio/sound-engine';
 import {
@@ -357,7 +359,7 @@ export class GameEngine {
   private grenadeThrowing = false;
   private grenadeThrowT = 0;
   private grenadeLaunched = false;
-  private grenadeThrowKind: GrenadeKind = 'he';
+  private grenadeFuse: number | null = null;
   private grenadePickupKind: GrenadeKind | null = null;
   private grenadePickupT = 0;
   private flashedCount = 0;
@@ -1313,6 +1315,7 @@ export class GameEngine {
   /** Open or close a door quietly, grab the zip line, or get in and out of a car. */
   useThing(): void {
     if (this.paused || !this.alive || this.body.climb || this.finaleWinner || !this.mansion) return;
+    if (this.grenadeFuse !== null) return;
     const was = this.driving();
     this.mansion.use();
     // Out of the car is a new place, not a very fast walk.
@@ -1356,6 +1359,7 @@ export class GameEngine {
   }
 
   private drawStopwatch(): void {
+    if (this.grenadeFuse !== null || this.grenadeThrowing) return;
     this.activeGrenade = null;
     this.grenadePriming = false;
     this.grenadePrimeT = 0;
@@ -1530,7 +1534,7 @@ export class GameEngine {
   }
 
   private switchWeapon(id: WeaponId): void {
-    if (!this.alive || this.grenadeThrowing || this.silly === 'stopwatch') return;
+    if (!this.alive || this.grenadeFuse !== null || this.grenadeThrowing || this.silly === 'stopwatch') return;
     const leavingGrenade = this.activeGrenade !== null || this.stopwatchOut;
     if (this.stopwatchOut && !this.canUse(id)) return;
     this.stopwatchOut = false;
@@ -1583,6 +1587,7 @@ export class GameEngine {
   /* ---------------------------------------------------------- grenades */
 
   private resetGrenadesForSpawn(): void {
+    this.grenadeFuse = null;
     this.grenadeCounts.he = GRENADE_START_COUNT;
     this.grenadeCounts.flash = GRENADE_START_COUNT;
     this.grenadeCounts.smoke = GRENADE_START_COUNT;
@@ -1623,7 +1628,7 @@ export class GameEngine {
 
   /** Equip a specific grenade (`'he' | 'flash' | 'smoke' | 'fire'`) if the player carries >= 1. */
   equipGrenade(kind: GrenadeKind): boolean {
-    if (!this.alive || this.grenadeThrowing || this.silly === 'stopwatch') return false;
+    if (!this.alive || this.grenadeFuse !== null || this.grenadeThrowing || this.silly === 'stopwatch') return false;
     if (this.grenadeCounts[kind] <= 0) return false;
     if (this.activeGrenade === kind) return true;
     this.keepShell();
@@ -1684,16 +1689,59 @@ export class GameEngine {
     this.grenadeThrowing = true;
     this.grenadeThrowT = 0;
     this.grenadeLaunched = false;
-    this.grenadeThrowKind = this.activeGrenade;
-    if (this.grenadeThrowKind === 'fire') this.sound.bottleThrow(this.grenadePrimeMode === 'under');
+    // A quick tap skips the rest of the pin animation.
+    this.grenadeFuse ??= GRENADE_FUSES[this.activeGrenade];
+    if (this.activeGrenade === 'fire') this.sound.bottleThrow(this.grenadePrimeMode === 'under');
     else this.sound.grenadeThrow(this.grenadePrimeMode === 'under');
     this.vibrate(14);
   }
 
-  private launchHeldGrenade(): void {
-    const kind = this.grenadeThrowKind;
-    if (this.grenadeCounts[kind] <= 0) return;
-    this.grenadeCounts[kind] = Math.max(0, this.grenadeCounts[kind] - 1);
+  private stepHeldGrenade(dt: number): void {
+    const kind = this.activeGrenade;
+    if (!kind) return;
+    if (this.grenadePriming) {
+      const armedAt = kind === 'fire' ? BOTTLE_RAG_LIT : GRENADE_PIN_PULLED;
+      const untilArmed = (armedAt - this.grenadePrimeT) * GRENADE_PIN_TIME;
+      this.grenadePrimeT = Math.min(1, this.grenadePrimeT + dt / GRENADE_PIN_TIME);
+      if (this.grenadeFuse === null && this.grenadePrimeT >= armedAt) {
+        this.grenadeFuse = GRENADE_FUSES[kind] + untilArmed;
+      }
+    }
+    // The fuse keeps running through the wind-up, until the projectile leaves the hand.
+    if (this.grenadeFuse !== null) {
+      this.grenadeFuse -= dt;
+      if (this.grenadeFuse <= 0) {
+        this.resolveHeldGrenade('expire');
+        return;
+      }
+    }
+    if (!this.grenadeThrowing) return;
+    this.grenadeThrowT += dt;
+    if (!this.grenadeLaunched && this.grenadeThrowT >= GRENADE_LAUNCH_TIME) {
+      this.grenadeLaunched = true;
+      this.resolveHeldGrenade('throw');
+    }
+    if (this.grenadeThrowT >= GRENADE_THROW_TIME) this.finishGrenade();
+  }
+
+  private finishGrenade(): void {
+    this.grenadePriming = false;
+    this.grenadePrimeT = 0;
+    this.grenadeThrowing = false;
+    this.grenadeThrowT = 0;
+    this.grenadeLaunched = false;
+    this.activeGrenade = null;
+    this.viewmodel.setWeapon(this.weaponId, this.silenced);
+    this.fireCooldown = 0.16;
+  }
+
+  private resolveHeldGrenade(action: 'throw' | 'expire' | 'drop'): void {
+    const kind = this.activeGrenade;
+    const fuse = this.grenadeFuse;
+    if (!kind || fuse === null) return;
+    // Clear before damage callbacks so a lethal self-hit cannot drop a second grenade.
+    this.grenadeFuse = null;
+    this.grenadeCounts[kind]--;
     this.playerSpawnProtect = 0;
 
     const under = this.grenadePrimeMode === 'under';
@@ -1720,13 +1768,22 @@ export class GameEngine {
     const oy = eyeY + sdY * pull;
     const oz = eyeZ + sdZ * pull;
 
+    if (action === 'expire') {
+      this.finishGrenade();
+      this.grenades.detonate(kind, ox, oy, oz, true);
+      return;
+    }
+    if (action === 'drop') {
+      this.grenades.spawnThrow(kind, ox, oy, oz, 0, 0, 0, rx, rz, true, undefined, fuse);
+      return;
+    }
     const baseSpd = under ? GRENADE_THROW_SPEED_UNDER : GRENADE_THROW_SPEED_OVER;
     const loft = under ? 2.15 : 2.95;
     const vx = fx * baseSpd + this.body.vel.x * 0.38;
     const vy = fy * baseSpd + loft + Math.max(0, this.body.vel.y * 0.25);
     const vz = fz * baseSpd + this.body.vel.z * 0.38;
 
-    this.grenades.spawnThrow(kind, ox, oy, oz, vx, vy, vz, rx, rz, true);
+    this.grenades.spawnThrow(kind, ox, oy, oz, vx, vy, vz, rx, rz, true, undefined, fuse);
   }
 
   private hasBlastLos(x1: number, y1: number, z1: number, x2: number, y2: number, z2: number): boolean {
@@ -3107,6 +3164,7 @@ export class GameEngine {
 
     if (this.health <= 0) {
       this.health = 0;
+      this.resolveHeldGrenade('drop');
       this.alive = false;
       this.playerDeaths++;
       this.stopwatchOut = false;
@@ -4139,26 +4197,6 @@ export class GameEngine {
     this.hurtPunchPitch *= punchDecay;
     this.hurtPunchRoll *= punchDecay;
 
-    /* grenade prime, throw release & auto-switch back to gun */
-    if (this.grenadePriming) {
-      this.grenadePrimeT = Math.min(1, this.grenadePrimeT + dt / GRENADE_PIN_TIME);
-    }
-    if (this.grenadeThrowing) {
-      this.grenadeThrowT += dt;
-      if (!this.grenadeLaunched && this.grenadeThrowT >= GRENADE_LAUNCH_TIME) {
-        this.grenadeLaunched = true;
-        if (this.combatLive && this.alive) this.launchHeldGrenade();
-      }
-      if (this.grenadeThrowT >= GRENADE_THROW_TIME) {
-        this.grenadeThrowing = false;
-        this.grenadeThrowT = 0;
-        this.grenadeLaunched = false;
-        this.activeGrenade = null;
-        this.viewmodel.setWeapon(this.weaponId, this.silenced);
-        this.fireCooldown = 0.16;
-      }
-    }
-
     /* M84 player stun curve & disorientation sway */
     let stunSlow = 1.0;
     if (this.flashDur > 0 && this.flashAge < this.flashDur) {
@@ -4356,6 +4394,8 @@ export class GameEngine {
        once the round is decided so a late frag cannot fight for a dead round. */
     if (this.combatLive) {
       this.grenades.update(dt);
+      // Advance held items after projectiles so launch never charges the same tick twice.
+      if (this.alive) this.stepHeldGrenade(dt);
       this.fires.update(dt);
     }
 
@@ -5686,8 +5726,10 @@ export class GameEngine {
     this.rmbHeld = false;
     this.scoped = 0;
     this.pendingRescope = 0;
-    this.grenadePriming = false;
-    this.grenadePrimeT = 0;
+    if (this.grenadeFuse === null) {
+      this.grenadePriming = false;
+      this.grenadePrimeT = 0;
+    }
     this.touchCrouch = false;
     this.touchWalk = false;
     this.jumpQueued = false;
@@ -6045,6 +6087,7 @@ export class GameEngine {
       grenades: { ...this.grenadeCounts },
       activeGrenade: this.activeGrenade,
       grenadePriming: this.grenadePriming,
+      grenadeFuse: this.grenadeFuse,
       grenadePrimeMode: this.grenadePrimeMode,
       grenadePickupKind: this.grenadePickupKind,
       grenadePickupT: this.grenadePickupT,
