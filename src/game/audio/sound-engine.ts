@@ -3,7 +3,7 @@
  * played from memory); this decides when, how loud, and from where. The bomb's
  * long story sounds and the few interface notes are still shaped live.
  */
-import { Foley, type Play, type Sound } from './foley';
+import { Foley, type Play, type Sound, type Footing } from './foley';
 import { EngineVoice, type EngineState } from './engine-voice';
 import { FireVoice, type FireState } from './fire-voice';
 import { Music, TUNE, type MusicState } from './music';
@@ -31,6 +31,10 @@ export class SoundEngine {
   private ambienceGain: GainNode | null = null;
   private ambienceSource: AudioBufferSourceNode | null = null;
   private ambienceLfo: OscillatorNode | null = null;
+  private rain: AudioBufferSourceNode | null = null;
+  private rainFilter: BiquadFilterNode | null = null;
+  private sheltered = false;
+  private left = false;
   private lastShotAtMs = 0;
   private lastFootAtMs = 0;
   private lastChipAtMs = 0;
@@ -251,7 +255,11 @@ export class SoundEngine {
     if (!this.ctx || gainScale <= 0.01 || weapon === 7) return;
     this.music?.duck(gainScale * 1.3);
     const [name, gain] = (silenced ? ['quiet', 0.42] : GUNS[weapon] ?? GUNS[2]) as [Sound, number];
-    this.play(name, gain * gainScale, pan, { far, room: 0.16 + far * 0.5 });
+    this.play(name, gain * gainScale, pan, {
+      far: Math.min(1, far * 1.35),
+      room: (this.sheltered ? 0.32 : 0.14) + far * 0.34,
+      rate: silenced ? (weapon === 3 ? 1.14 : 0.94) : 1,
+    });
   }
 
   /** Spatialized gunshot from another combatant (distance rolloff + stereo pan + air dulling). */
@@ -284,8 +292,15 @@ export class SoundEngine {
     this.play('shellIn', 0.42);
   }
 
-  reload(): void {
-    this.play('reload', 0.4);
+  reloadAction(action: 'reach' | 'release' | 'pouch' | 'seat' | 'grip', weapon: number): void {
+    const rate = weapon === 5 ? 0.81 : weapon === 4 || weapon === 3 ? 1.16 : 1;
+    if (action === 'reach') this.play('cloth', 0.095, -0.14, { room: 0 });
+    if (action === 'release') this.play('handle', 0.32, -0.08, { rate });
+    if (action === 'pouch') this.play('cloth', 0.18, -0.22, { rate: 0.74, room: 0 });
+    if (action === 'seat') {
+      this.play('magSeat', 0.44, -0.06, { rate });
+    }
+    if (action === 'grip') this.play('handle', 0.22, 0.07, { rate: rate * 1.15 });
   }
 
   weaponDraw(): void {
@@ -338,7 +353,7 @@ export class SoundEngine {
   }
 
   headshot(): void {
-    this.play('helmet', 0.48, 0, { room: 0.1 });
+    this.play('helmet', 0.36, 0, { room: 0.1 });
   }
 
   killConfirm(headshot: boolean, heavy = false): void {
@@ -353,34 +368,34 @@ export class SoundEngine {
   }
 
   hurt(): void {
-    this.play('flesh', 0.5, 0, { rate: 0.8, room: 0 });
+    this.play('flesh', 0.45, 0, { rate: 0.8, room: 0 });
+    this.play('breath', 0.11, 0, { delay: 0.045, rate: 1.24, room: 0 });
   }
 
-  footstep(gainScale = 1, pan = 0): void {
-    if (gainScale <= 0.01) return;
-    this.music?.duck(gainScale * 0.6);
-    this.play(Math.random() < 0.3 ? 'stepGravel' : 'stepStone', 0.2 * gainScale, pan, { room: 0.1 });
+  footstep(surface: Footing, gain: number, speed: number): void {
+    this.left = !this.left;
+    const side = this.left ? -1 : 1;
+    const rate = 0.88 + Math.min(1, speed / 7) * 0.18 + side * 0.018;
+    this.play(surface, gain * (surface === 'stepWet' ? 0.24 : 0.21) * (0.89 + Math.random() * 0.2),
+      side * 0.105, { rate, room: this.sheltered ? 0.2 : 0.065 });
+    this.play('cloth', gain * 0.031, side * 0.16, { rate, delay: 0.045, room: 0 });
   }
 
-  /** A running step in knee-deep water. */
-  splash(gainScale = 1, pan = 0): void {
-    this.play('stepWet', 0.24 * gainScale, pan, { room: 0.1 });
-  }
-
-  footstepAt(dist: number, pan: number, wet = false): void {
+  footstepAt(dist: number, pan: number, surface: Footing): void {
     const gain = this.atten(dist, 4.5, 18) * 1.15;
     if (gain <= 0.02) return;
-    const nowMs = typeof performance !== 'undefined' ? performance.now() : 0;
+    const nowMs = performance.now();
     if (nowMs - this.lastFootAtMs < 35 && dist > 6) return;
     this.lastFootAtMs = nowMs;
-    if (wet) this.splash(gain * 1.5, pan);
-    else this.footstep(gain, pan);
+    const level = surface === 'stepWet' ? 0.36 : surface === 'stepGrass' ? 0.16 : 0.23;
+    this.play(surface, gain * level, pan, { far: dist / 21, room: 0.12 + dist * 0.012 });
   }
 
-  land(intensity: number): void {
+  land(intensity: number, surface: Footing): void {
     const g = Math.max(0.2, Math.min(1, intensity));
-    this.play('thud', 0.36 * g, 0, { room: 0.1 });
-    this.play('stepGravel', 0.26 * g, 0, { rate: 0.8 });
+    this.play('thud', 0.31 * g, 0, { room: 0.1 });
+    this.play(surface, 0.27 * g, -0.09, { rate: 0.88 });
+    this.play(surface, 0.16 * g, 0.09, { rate: 0.94, delay: 0.035 + Math.random() * 0.035 });
   }
 
   crackle(): void {
@@ -510,7 +525,7 @@ export class SoundEngine {
   door(how: 'open' | 'kick' | 'swing' | 'shut', dist: number, pan: number): void {
     if (how === 'kick') this.from('kick', 1, dist, pan, 8, 38);
     else if (how === 'open') this.from('latch', 0.5, dist, pan, 3.5, 14);
-    else if (how === 'swing') this.from('hinge', 0.34, dist, pan, 3.5, 14);
+    else if (how === 'swing') this.from('hinge', 0.16, dist, pan, 3.5, 14);
     else this.from('shut', 0.55, dist, pan, 4, 16);
   }
 
@@ -701,7 +716,7 @@ export class SoundEngine {
 
   /**
    * Acoustic trauma on player stun: slams the global world low-pass filter down
-   * to underwater muffling (~400 Hz) while playing a bypass-routed dual-harmonic
+   * to underwater muffling (~400 Hz) while playing a bypass-routed dual-tone
    * tinnitus ear-ring that smoothly fades as hearing opens back to 22 kHz.
    */
   flashStun(strength: number, duration: number): void {
@@ -723,7 +738,10 @@ export class SoundEngine {
       df.setValueAtTime(Math.max(200, df.value), now);
     }
     const startCut = Math.max(200, Math.min(df.value, minCut));
-    df.exponentialRampToValueAtTime(startCut, now + 0.015);
+    // Let the initial crack through before the pressure wave muffles the room.
+    df.setValueAtTime(Math.max(200, df.value), now + 0.018);
+    df.exponentialRampToValueAtTime(startCut, now + 0.044);
+    this.noiseVoice(0.75, 270, 0.6, s * 0.32, 'lowpass', 1, 0, 0.03);
     // Hold full muffling longer before organically opening hearing back up
     const hold = dur * 0.38;
     df.setValueAtTime(startCut, now + hold);
@@ -733,15 +751,15 @@ export class SoundEngine {
     this.stopTinnitusNodes();
 
     const tGain = ctx.createGain();
-    const peakGain = 0.045 + s * 0.145;
+    const peakGain = 0.004 + s * 0.018;
     tGain.gain.setValueAtTime(0.0001, now);
     tGain.gain.exponentialRampToValueAtTime(peakGain, now + 0.035);
-    tGain.gain.setValueAtTime(peakGain, now + hold);
+    tGain.gain.setValueAtTime(peakGain * 0.48, now + hold);
     tGain.gain.exponentialRampToValueAtTime(0.0001, now + dur * 0.98);
-    // Bypass deafFilter directly to master so tinnitus stays piercing while the world is muffled!
+    // Bypass deafFilter directly to master so the soft ring remains audible through the low-pass.
     tGain.connect(this.master);
 
-    // Primary ear-ring + subtle beating high harmonic for eerie realism
+    // Primary ear-ring + subtle beating detuned layer for eerie realism
     const osc1 = ctx.createOscillator();
     osc1.type = 'sine';
     osc1.frequency.setValueAtTime(3860, now);
@@ -749,11 +767,11 @@ export class SoundEngine {
 
     const osc2 = ctx.createOscillator();
     osc2.type = 'sine';
-    osc2.frequency.setValueAtTime(7712, now);
-    osc2.frequency.linearRampToValueAtTime(7390, now + dur);
+    osc2.frequency.setValueAtTime(3866, now);
+    osc2.frequency.linearRampToValueAtTime(3693, now + dur);
 
     const g2 = ctx.createGain();
-    g2.gain.value = 0.22;
+    g2.gain.value = 0.14;
 
     osc1.connect(tGain);
     osc2.connect(g2).connect(tGain);
@@ -991,6 +1009,50 @@ export class SoundEngine {
   }
 
   /* ------------------------------------------------------------ ambience */
+  setSheltered(covered: boolean): void {
+    if (covered === this.sheltered) return;
+    this.sheltered = covered;
+    if (this.rainFilter && this.ctx) {
+      this.rainFilter.frequency.setTargetAtTime(covered ? 950 : 14500, this.ctx.currentTime, 0.18);
+    }
+  }
+
+  async startRain(): Promise<void> {
+    const ctx = this.ctx;
+    if (!ctx || this.rain || !this.ambienceGain) return;
+    try {
+      const response = await fetch('/audio/rain.mp3');
+      if (!response.ok) return;
+      const buffer = await ctx.decodeAudioData(await response.arrayBuffer());
+      if (this.ctx !== ctx || this.rain || !this.ambienceGain) return;
+      // Crossfade the last second into the opening, then loop past that opening.
+      const fade = buffer.sampleRate;
+      for (let ch = 0; ch < buffer.numberOfChannels; ch++) {
+        const data = buffer.getChannelData(ch);
+        for (let i = 0; i < fade; i++) {
+          const angle = i / fade * Math.PI / 2;
+          const j = data.length - fade + i;
+          data[j] = data[j] * Math.cos(angle) + data[i] * Math.sin(angle);
+        }
+      }
+      const src = ctx.createBufferSource();
+      src.buffer = buffer;
+      src.loop = true;
+      src.loopStart = 1;
+      src.loopEnd = buffer.duration;
+      const filter = ctx.createBiquadFilter();
+      filter.frequency.value = this.sheltered ? 950 : 14500;
+      filter.Q.value = 0;
+      const level = ctx.createGain();
+      level.gain.value = 0;
+      level.gain.setTargetAtTime(6, ctx.currentTime, 0.6);
+      src.connect(filter).connect(level).connect(this.ambienceGain);
+      src.start();
+      this.rain = src;
+      this.rainFilter = filter;
+    } catch { /* Keep the wind bed if the rain file is unavailable. */ }
+  }
+
   private startAmbience(): void {
     const ctx = this.ctx;
     const dest = this.worldBus ?? this.master;
@@ -1043,6 +1105,11 @@ export class SoundEngine {
     } catch {
       /* already stopped */
     }
+    this.rain?.stop();
+    this.rain?.disconnect();
+    this.rainFilter?.disconnect();
+    this.rain = null;
+    this.rainFilter = null;
     this.ambienceSource?.disconnect();
     this.ambienceLfo?.disconnect();
     this.ambienceGain?.disconnect();

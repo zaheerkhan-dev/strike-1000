@@ -29,6 +29,14 @@ export function groundKind(x: number, z: number): 'lawn' | 'wild' | 'none' {
   return c === SURF.lawn ? 'lawn' : c === SURF.path ? 'wild' : 'none';
 }
 
+export function groundFooting(x: number, z: number) {
+  const coat = groundCoat(x, z)[0];
+  if (coat === SURF.decking) return 'stepWood';
+  if (coat === SURF.lawn) return 'stepGrass';
+  if (coat === SURF.path) return 'stepGravel';
+  return 'stepStone';
+}
+
 function groundCoat(x: number, z: number): Coat {
   const ax = Math.abs(x);
   if (z < ROAD_EDGE) return [SURF.asphalt, WHITE];

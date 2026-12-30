@@ -107,31 +107,46 @@ const GLASS = [[3140, 0.16, 1], [4720, 0.12, 0.8], [6480, 0.09, 0.6], [8350, 0.0
 const clack = (c: Cut, at: number, gain: number, low = 1): Cut =>
   c.hiss(at, 0.014, gain, 900 * low, 7500).ring(at, gain * 0.16, STEEL).ring(at, gain * 0.35, WOOD);
 
-interface Gun { len: number; crack: number; body: number; low: number; bright: number; tail: number }
+interface Gun { pitch: number; len: number; crack: number; body: number; low: number; bright: number; tail: number }
 
 const gun = (o: Gun) => (): Cut => {
   const j = rnd(0.93, 1.07);
   const c = cut(o.len)
     .hiss(0, 0.01, 1.5 * o.crack, 1500, 15000)
-    .hiss(0.0004, 0.045, 1.5, 240, 7800 * o.bright * j, { to: 1600 })
-    .hiss(0.001, 0.12 * o.body, 1.5 * o.body, 80, 2300 * j, { to: 420 })
-    .thump(0.0008, 165 * j, 46, 0.1 * o.low, 0.95 * o.low)
-    .drive(2.8);
-  clack(c, 0.034 * j, 0.09);
-  clack(c, 0.062 * j, 0.06, 0.7);
+    .hiss(0.0004, 0.045 * o.body, 1.5, 240, 7800 * o.bright * j, { to: 1600 })
+    .hiss(0.001, 0.145 * o.body, 1.5 * o.body, 80, 2300 * j, { to: 420 })
+    .thump(0.0008, o.pitch * j, o.pitch * 0.31, 0.1 * o.low, 0.95 * o.low)
+    .drive(1.55);
+  // The bolt cycles faster on lighter actions. Keep it audible between reports.
+  const cycle = 0.044 * Math.sqrt(o.body) * j;
+  clack(c, cycle, 0.23);
+  clack(c, cycle * 1.55, 0.15, 0.7);
+  c.hiss(0.009, 0.18 * o.body, 0.72, 95, 1850 * o.bright, { to: 380, attack: 0.005 });
   // The shot coming back off the house, the walls and the trees.
   for (const [t, g] of [[0.075, 0.34], [0.135, 0.24], [0.22, 0.17], [0.35, 0.1]]) c.hiss(t * rnd(0.85, 1.15), 0.16, g * o.tail, 130, 2700 * (1 - t), { attack: 0.014 });
-  return c.hiss(0.035, o.len * 0.78, 0.36 * o.tail, 60, 1500 * o.bright, { to: 210, attack: 0.03 });
+  return c.hiss(0.035, o.len * 0.78, 0.46 * o.tail, 60, 1500 * o.bright, { to: 210, attack: 0.03 });
 };
 
 const quietGun = (): Cut =>
   clack(clack(cut(0.35).hiss(0, 0.05, 0.75, 180, 3000, { to: 700 }).thump(0, 190, 80, 0.05, 0.35).drive(1.5), 0.022, 0.26), 0.05, 0.2, 0.7).hiss(0.02, 0.2, 0.05, 200, 1400);
 
-const step = (grit: number, hard: number) => (): Cut => {
-  const c = cut(0.24);
-  const roll = rnd(0.045, 0.075);
-  c.thump(0, 105, 55, 0.05, 0.4).hiss(0, 0.035, 0.6 * hard, 140, 1700 * rnd(0.8, 1.2)).hiss(roll, 0.05, 0.34 * hard, 260, 2300);
-  return c.many(Math.round(16 * grit), 0.002, 0.13, (t) => c.hiss(t, 0.006, rnd(0.05, 0.3) * grit, 1300, rnd(3500, 9000)));
+export type Footing = 'stepStone' | 'stepGrass' | 'stepGravel' | 'stepWood' | 'stepGlass' | 'stepWet';
+
+const step = (surface: Footing) => (): Cut => {
+  const soft = surface === 'stepGrass';
+  const roll = rnd(0.038, 0.078);
+  const c = cut(0.34)
+    .hiss(0, 0.095, 0.85, 80, soft ? 760 : 1900, { to: 380, attack: 0.004 })
+    .thump(0.004, rnd(95, 135), 58, 0.068, 0.2)
+    .hiss(roll, 0.09, 0.32, 170, soft ? 920 : 2100, { attack: 0.009 })
+    .hiss(roll + 0.026, 0.14, 0.095, 570, 3200, { attack: 0.018 });
+  if (soft) return c.many(26, 0, 0.15, t => c.hiss(t, rnd(0.016, 0.05), rnd(0.03, 0.11), 950, 4700, { attack: 0.004 }));
+  if (surface === 'stepWood') return c.ring(0.005, 0.18, [[134, 0.14, 1], [268, 0.09, 0.55], [470, 0.05, 0.35]]).ring(roll, 0.08, WOOD);
+  if (surface === 'stepGlass') shards(c, 7, 0.01, 0.13, 0.075);
+  if (surface === 'stepGravel' || surface === 'stepGlass') {
+    c.many(22, 0, 0.14, t => c.hiss(t, rnd(0.008, 0.025), rnd(0.08, 0.26), 460, rnd(2100, 6500)));
+  }
+  return c;
 };
 
 const shards = (c: Cut, n: number, from: number, to: number, gain: number): Cut =>
@@ -175,12 +190,12 @@ const water = (len: number, size: number) => (): Cut => {
 };
 
 const RECIPES = {
-  ak: gun({ len: 1.25, crack: 1, body: 1.15, low: 1.15, bright: 0.86, tail: 1 }),
-  m4: gun({ len: 1.05, crack: 1.15, body: 0.86, low: 0.85, bright: 1.15, tail: 0.85 }),
-  mp5: gun({ len: 0.7, crack: 0.7, body: 0.65, low: 0.65, bright: 1, tail: 0.55 }),
-  deagle: gun({ len: 1.2, crack: 1.1, body: 1.25, low: 1.35, bright: 0.8, tail: 1 }),
-  awp: gun({ len: 2.4, crack: 1.4, body: 1.8, low: 1.9, bright: 0.95, tail: 1.6 }),
-  shotgun: () => gun({ len: 1.9, crack: 0.95, body: 2, low: 2, bright: 0.68, tail: 1.45 })().thump(0.002, 92, 30, 0.24, 0.8),
+  ak: gun({ pitch: 148, len: 1.25, crack: 1, body: 1.15, low: 1.15, bright: 0.86, tail: 1 }),
+  m4: gun({ pitch: 192, len: 1.05, crack: 1.15, body: 0.86, low: 0.85, bright: 1.15, tail: 0.85 }),
+  mp5: gun({ pitch: 236, len: 0.7, crack: 0.7, body: 0.65, low: 0.65, bright: 1, tail: 0.55 }),
+  deagle: gun({ pitch: 126, len: 1.2, crack: 1.1, body: 1.25, low: 1.35, bright: 0.8, tail: 1 }),
+  awp: gun({ pitch: 158, len: 2.4, crack: 1.4, body: 1.8, low: 1.9, bright: 0.95, tail: 1.6 }),
+  shotgun: () => gun({ pitch: 100, len: 1.9, crack: 0.95, body: 2, low: 2, bright: 0.68, tail: 1.45 })().thump(0.002, 92, 30, 0.24, 0.8),
   // The slide runs back and stops hard, then home and locks.
   pumpBack: () => clack(clack(cut(0.26).hiss(0, 0.11, 0.2, 700, 4200, { attack: 0.02 }), 0.005, 0.3, 0.7), 0.115, 0.75, 0.55).thump(0.115, 190, 90, 0.04, 0.3),
   pumpHome: () => clack(clack(cut(0.3).hiss(0, 0.1, 0.18, 900, 5200, { attack: 0.02 }), 0.11, 0.85, 0.75).thump(0.11, 230, 110, 0.04, 0.34), 0.145, 0.4),
@@ -188,6 +203,7 @@ const RECIPES = {
   shellIn: () => clack(clack(cut(0.24).hiss(0, 0.07, 0.2, 500, 2600, { attack: 0.012 }), 0.012, 0.22, 0.5), 0.085, 0.5, 0.9).ring(0.09, 0.05, [[1240, 0.05, 1], [1980, 0.04, 0.6]]),
   quiet: quietGun,
   bolt: () => clack(clack(clack(cut(0.55), 0, 0.5), 0.13, 0.4, 0.7).hiss(0.02, 0.1, 0.08, 1200, 5200), 0.33, 0.65, 0.8),
+  magSeat: () => clack(clack(cut(0.22).thump(0, 205, 88, 0.06, 0.48), 0, 0.74, 0.6), 0.035, 0.24),
   reload: () => clack(clack(clack(cut(0.85).hiss(0.05, 0.12, 0.08, 500, 3200, { attack: 0.03 }), 0, 0.34), 0.4, 0.6, 0.5).thump(0.4, 170, 90, 0.05, 0.3), 0.62, 0.42),
   handle: () => clack(cut(0.22).hiss(0, 0.13, 0.22, 350, 2600, { attack: 0.03 }), 0.07, 0.24, 0.8),
   click: () => clack(cut(0.08), 0, 0.4),
@@ -195,8 +211,11 @@ const RECIPES = {
   thud: () => cut(0.25).thump(0, 120, 45, 0.11, 0.9).hiss(0, 0.05, 0.7, 90, 1100),
   flesh: () => cut(0.2).hiss(0, 0.035, 0.9, 200, 2400).thump(0, 180, 70, 0.06, 0.7).hiss(0.012, 0.05, 0.3, 700, 4200),
   helmet: () => cut(0.55).hiss(0, 0.008, 0.9, 1500, 12000).ring(0, 0.42, [[2140, 0.32, 1], [3390, 0.24, 0.7], [5020, 0.13, 0.5], [7100, 0.07, 0.3]]).thump(0, 210, 100, 0.04, 0.4),
-  stepStone: step(0.7, 1),
-  stepGravel: step(1.9, 0.7),
+  stepStone: step('stepStone'),
+  stepGrass: step('stepGrass'),
+  stepGlass: step('stepGlass'),
+  stepWood: step('stepWood'),
+  stepGravel: step('stepGravel'),
   stepWet: water(0.42, 0.55),
   plunge: water(1.3, 1.5),
   cloth: () => cut(0.3).hiss(0, 0.2, 0.5, 300, 2600, { attack: 0.05 }),
@@ -236,7 +255,7 @@ const RECIPES = {
   },
   /** The handle going down, the bolt drawing back, the door leaving its frame. */
   latch: () => {
-    const c = cut(0.42).hiss(0, 0.09, 0.12, 700, 3400, { attack: 0.03 }).ring(0.05, 0.05, STEEL);
+    const c = cut(0.75).hiss(0, 0.09, 0.12, 700, 3400, { attack: 0.03 }).ring(0.05, 0.05, STEEL);
     clack(clack(c, 0.1, 0.42, 0.75), 0.15, 0.24, 0.55);
     return c.thump(0.19, 120, 74, 0.05, 0.34).hiss(0.19, 0.07, 0.2, 140, 1100, { attack: 0.01 });
   },
@@ -245,16 +264,17 @@ const RECIPES = {
     const c = cut(0.95).hiss(0, 0.75, 0.05, 160, 900, { attack: 0.2 });
     let t = 0.03;
     const f = rnd(235, 300);
-    for (let i = 0; t < 0.72; i++) {
-      const k = t / 0.72;
+    while (t < 0.57) {
+      const k = t / 0.57;
       const hz = f * (1 + 0.35 * Math.sin(k * 3) + rnd(-0.02, 0.02));
       c.ring(t, 0.1 * Math.sin(Math.PI * Math.min(1, k + 0.12)), [[hz, 0.022, 1], [hz * 2.03, 0.016, 0.6], [hz * 3.1, 0.01, 0.35]]);
-      t += rnd(0.011, 0.017) + (i % 11 === 10 ? 0.03 : 0);
+      c.hiss(t, 0.035, 0.055, 240, 1700);
+      t += rnd(0.008, 0.024) + (Math.random() < 0.09 ? 0.026 : 0);
     }
     return c;
   },
   /** Pulled to: the leaf meets the frame and the bolt drops home. */
-  shut: () => clack(cut(0.5).hiss(0, 0.05, 0.16, 120, 900, { attack: 0.03 }).thump(0.05, 125, 52, 0.09, 0.95).hiss(0.05, 0.04, 0.55, 110, 1600).ring(0.052, 0.4, WOOD), 0.075, 0.34, 0.7),
+  shut: () => clack(cut(0.75).hiss(0, 0.05, 0.16, 120, 900, { attack: 0.03 }).thump(0.05, 125, 52, 0.09, 0.95).hiss(0.05, 0.04, 0.55, 110, 1600).ring(0.052, 0.4, WOOD), 0.075, 0.34, 0.7),
   blast: explosion(2.6, 1),
   bigBlast: explosion(3.4, 1.5),
   bang: () => cut(1.1).hiss(0, 0.03, 2.2, 900, 16000).hiss(0, 0.12, 1.2, 150, 6000, { to: 900 }).thump(0, 170, 60, 0.12, 0.8).drive(2.6).hiss(0.05, 0.8, 0.3, 200, 2400, { to: 500, attack: 0.03 }),
@@ -347,6 +367,8 @@ export class Foley {
   private takes = new Map<Sound, AudioBuffer[]>();
   private last = new Map<Sound, number>();
   private playing = 0;
+  private recordings = new Map<Sound, AudioBuffer[]>();
+  private disposed = false;
   private room: ConvolverNode;
 
   constructor(private ctx: AudioContext, private out: AudioNode) {
@@ -355,6 +377,26 @@ export class Foley {
     const back = ctx.createGain();
     back.gain.value = 0.55;
     this.room.connect(back).connect(out);
+    void this.loadLayers('boots', 0.3, 8, ['stepStone', 'stepGrass', 'stepWood', 'stepGlass', 'stepGravel']);
+    void this.loadLayers('door', 0.75, 2, ['latch', 'shut']);
+  }
+
+  /** Keep synthesized takes usable immediately, including offline or during a slow fetch. */
+  private async loadLayers(file: string, seconds: number, count: number, names: Sound[]): Promise<void> {
+    try {
+      const response = await fetch(`/audio/${file}.wav`);
+      if (!response.ok) return;
+      const decoded = await this.ctx.decodeAudioData(await response.arrayBuffer());
+      if (this.disposed) return;
+      const length = Math.round(seconds * decoded.sampleRate);
+      const samples = decoded.getChannelData(0);
+      const clips = Array.from({ length: count }, (_, i) => {
+        const clip = this.ctx.createBuffer(1, length, decoded.sampleRate);
+        clip.getChannelData(0).set(samples.subarray(i * length, (i + 1) * length));
+        return clip;
+      });
+      names.forEach((name, i) => this.recordings.set(name, file === 'boots' ? clips : [clips[i]]));
+    } catch { /* The procedural layer stands on its own. */ }
   }
 
   /** Make takes for up to `ms`, ahead of time; anything asked for early is made on the spot. Returns the share of all takes that exist. */
@@ -418,6 +460,25 @@ export class Foley {
     level.gain.value = gain;
     const nodes: AudioNode[] = [src, level];
     let node: AudioNode = src;
+    const start = ctx.currentTime + delay;
+    const clips = this.recordings.get(name);
+    if (clips) {
+      const layer = ctx.createBufferSource();
+      layer.buffer = clips[clips.length === 1 ? 0 : pick + (Math.random() < 0.5 ? 0 : TAKES)];
+      layer.playbackRate.value = src.playbackRate.value;
+      const mix = ctx.createGain();
+      const dry = ctx.createGain();
+      const blend = name === 'stepGrass' ? 0.24 : name === 'stepStone' ? 0.8 : clips.length === 1 ? 0.85 : 0.48;
+      dry.gain.value = 1 - blend * 0.65;
+      mix.gain.value = blend;
+      const sum = ctx.createGain();
+      src.connect(dry).connect(sum);
+      layer.connect(mix).connect(sum);
+      node = sum;
+      nodes.push(sum);
+      nodes.push(layer, mix, dry);
+      layer.start(start);
+    }
     if (far > 0.02) {
       const air = ctx.createBiquadFilter();
       air.type = 'lowpass';
@@ -444,11 +505,13 @@ export class Foley {
       this.playing--;
       for (const n of nodes) n.disconnect();
     };
-    src.start(ctx.currentTime + delay);
+    src.start(start);
   }
 
   dispose(): void {
     this.room.disconnect();
+    this.disposed = true;
+    this.recordings.clear();
     this.takes.clear();
   }
 }

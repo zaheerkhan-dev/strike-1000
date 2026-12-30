@@ -67,7 +67,7 @@ import { solidsNear } from '../map/solid-grid';
 import { placeName } from '../map/places';
 import { bodyFree, freeSpot, STEP_HEIGHT, supportTop } from '../map/walk';
 import { BLAST } from '../renderer/bomb-visuals';
-import { groundKind } from '../renderer/estate-blocks';
+import { groundFooting } from '../renderer/estate-blocks';
 import { BY_NOBODY, type Host } from '../systems/host';
 import { Temporal, inReach } from '../systems/temporal';
 import { TemporalConsole } from '../renderer/temporal-console';
@@ -135,6 +135,8 @@ import { easedBefore, hasCrashed, isWeak, matchSettled, noteCrash, noteEased, no
 import { ViewModel, type VmState } from '../renderer/viewmodel';
 import { GRENADE_FUSES, GrenadeSystem } from '../systems/grenade-system';
 import { FireBombs } from '../systems/fire-bomb';
+import { PULL_START, SWAP_OUT, SEATED } from '../renderer/reload-timeline';
+import type { Footing } from '../audio/foley';
 import { SoundEngine } from '../audio/sound-engine';
 import {
   NO_HIT,
@@ -322,6 +324,8 @@ export class GameEngine {
   private playerDamage = 0;
   private playerSpawnProtect = 0;
   private playerStepDist = 0;
+  private stride = 1.95;
+  private coverCheck = 0;
   private hurtPunchPitch = 0;
   private hurtPunchRoll = 0;
 
@@ -2322,7 +2326,7 @@ export class GameEngine {
     this.pendingRescope = 0;
     this.boltTimer = 0;
     this.viewmodel.startReload(spec.reloadTime);
-    this.sound.reload();
+    this.sound.reloadAction('reach', spec.id);
   }
 
   /* ----------------------------------------------------------- shotgun */
@@ -2981,11 +2985,7 @@ export class GameEngine {
       this.sound.empty();
       this.fireCooldown = 0.22;
       if (this.reserve > 0) {
-        window.setTimeout(() => {
-          if (!this.disposed && !this.paused && this.alive && this.reloadTimer > 0) {
-            this.sound.reload();
-          }
-        }, 110);
+        this.sound.reloadAction('reach', spec.id);
         this.reloadTimer = spec.reloadTime;
         this.reloadTotal = spec.reloadTime;
         this.scoped = 0;
@@ -3800,7 +3800,7 @@ export class GameEngine {
   private onBotStep(bot: Bot): void {
     if (bot.crouch > 0.5) return; // crouched movement stays silent
     const sp = this.spatialOf(bot.pos.x, bot.pos.z);
-    if (sp.dist < 18 && !this.mansion?.reactive.noisyAt(bot.pos.x, bot.pos.z)) this.sound.footstepAt(sp.dist, sp.pan, isWet(bot.pos.x, bot.pos.y, bot.pos.z));
+    if (sp.dist < 18 && !this.mansion?.reactive.noisyAt(bot.pos.x, bot.pos.z)) this.sound.footstepAt(sp.dist, sp.pan, this.footing(bot.pos));
   }
 
   /* -------------------------------------------------------------- match */
@@ -4419,6 +4419,12 @@ export class GameEngine {
     this.body.floaty = this.silly === 'moon' && after;
     if (this.silly === 'stopwatch' && this.alive && !this.stopwatchOut && !this.finaleWinner) this.drawStopwatch();
     if (this.night) this.stepNight(dt);
+    if ((this.coverCheck -= dt) <= 0) {
+      this.coverCheck = 0.2;
+      const { x, y, z } = this.body.pos;
+      this.sound.setSheltered(!ACTIVE_MAP.outdoor || solidsNear(SOLIDS, x, z).some(b =>
+        !b.unseen && b.minY > y + 1 && x >= b.minX && x <= b.maxX && z >= b.minZ && z <= b.maxZ));
+    }
 
     /* mouse look */
     if (this.alive) {
@@ -4490,7 +4496,14 @@ export class GameEngine {
     const handling = this.temporal?.handling(PLAYER_REF, 'CT') ?? 1;
     this.stepShotgun(this.viewmodel.shotgun.loading ? dt * handling : dt);
     if (this.reloadTimer > 0 && spec.id !== SHOTGUN) {
+      // Use the same clock as the hand animation so interruptions stop the remaining cues.
+      const before = 1 - this.reloadTimer / this.reloadTotal;
       this.reloadTimer -= dt * handling;
+      const after = 1 - this.reloadTimer / this.reloadTotal;
+      if (before < PULL_START && after >= PULL_START) this.sound.reloadAction('release', spec.id);
+      if (before < SWAP_OUT && after >= SWAP_OUT) this.sound.reloadAction('pouch', spec.id);
+      if (before < SEATED && after >= SEATED) this.sound.reloadAction('seat', spec.id);
+      if (before < 0.82 && after >= 0.82) this.sound.reloadAction('grip', spec.id);
       if (this.reloadTimer <= 0) {
         const need = spec.mag - this.mag;
         const take = Math.min(need, this.reserve);
@@ -4596,13 +4609,14 @@ export class GameEngine {
 
       // Stride-synced player footsteps (silent while walking with Alt or crouching!)
       const spd = horizSpeed(this.body.vel);
-      if (this.body.grounded && !crouch && !walk && spd > 1.3) {
+      if (this.body.grounded && !climb && this.body.slideT <= 0 && this.body.landedSpeed <= 1.8 && !crouch && !walk && spd > 1.3) {
         this.playerStepDist += spd * dt;
-        if (this.playerStepDist >= 1.95) {
-          this.playerStepDist = 0;
-          const ground = this.stepLoudness();
-          if (wading) this.sound.splash(0.8);
-          else this.sound.footstep(0.75 * ground);
+        if (this.playerStepDist >= this.stride) {
+          this.playerStepDist -= this.stride;
+          this.stride = 1.88 + Math.random() * 0.14;
+          const surface = this.footing(pos);
+          const ground = surface === 'stepGrass' ? 0.7 : surface === 'stepGravel' ? 1.2 : surface === 'stepGlass' ? 1.5 : 1;
+          this.sound.footstep(surface, wading ? 0.8 : 0.75 * ground, spd);
           // Running footsteps alert nearby enemies within ~45% of gunfire hearing radius
           if (!this.mansion?.reactive.noisyAt(this.body.pos.x, this.body.pos.z)) {
             this.bots.alertBots(this.body.pos.x, this.body.pos.z, this.world, 'CT', wading ? 0.7 : 0.45 * ground, this.body.pos.y);
@@ -4624,7 +4638,8 @@ export class GameEngine {
       // Landing thud + viewmodel dip
       if (this.body.landedSpeed > 1.8) {
         const landAmt = Math.min(1, this.body.landedSpeed / 7.5);
-        this.sound.land(landAmt);
+        this.playerStepDist = 0;
+        this.sound.land(landAmt, this.footing(pos));
         this.viewmodel.addLandingDip(this.body.landedSpeed);
         if (this.body.landedSpeed > 3.6 && !crouch) {
           this.bots.alertBots(this.body.pos.x, this.body.pos.z, this.world, 'CT', 0.5, this.body.pos.y);
@@ -4770,16 +4785,16 @@ export class GameEngine {
     }
   }
 
-  /** Grass is quiet, gravel is not, and broken glass gives you away. */
-  private stepLoudness(): number {
-    const { x, y, z } = this.body.pos;
-    if (this.mansion?.reactive.onGlassUnderfoot(x, z)) {
-      this.sound.glassBreak(6, 0);
-      return 1.5;
+  private footing({ x, y, z }: { x: number; y: number; z: number }): Footing {
+    if (isWet(x, y, z)) return 'stepWet';
+    if (this.mansion?.reactive.onGlassUnderfoot(x, z)) return 'stepGlass';
+    if (!ACTIVE_MAP.outdoor) return 'stepStone';
+    if (Math.abs(y - ACTIVE_MAP.levels[1].floor) <= 0.1) return groundFooting(x, z);
+    for (const b of solidsNear(SOLIDS, x, z)) {
+      if (b.name === 'floor' && Math.abs(b.maxY - y) < 0.1 &&
+        x >= b.minX && x <= b.maxX && z >= b.minZ && z <= b.maxZ) return 'stepWood';
     }
-    if (!ACTIVE_MAP.outdoor || Math.abs(y - ACTIVE_MAP.levels[1].floor) > 0.1) return 1;
-    const g = groundKind(x, z);
-    return g === 'lawn' ? 0.7 : g === 'wild' ? 1.2 : 1;
+    return 'stepStone';
   }
 
   /** A small arrow over each teammate, so sides never depend on colour. Walls hide it. */
@@ -5838,6 +5853,7 @@ export class GameEngine {
     this.accumulator = 0;
     this.resetLookAccumulator();
     this.sound.init();
+    if (this.night) void this.sound.startRain();
     this.sound.resume();
     this.sound.setAmbience(true);
     // Touch play has no pointer to lock; requesting it would only throw.
@@ -5913,6 +5929,7 @@ export class GameEngine {
     this.lastTime = 0;
     this.accumulator = 0;
     this.sound.init();
+    if (this.night) void this.sound.startRain();
     this.sound.resume();
     this.sound.setAmbience(true);
     if (!this.touchMode) this.requestLock();

@@ -10,10 +10,10 @@ import type { WeaponId } from '../types';
 import { WEAPON_3D_CONFIGS } from '../weapons/weapon-3d-config';
 import type { ResolvedGrip } from './hand-grips';
 
-const PULL_START = 0.17;
-const SWAP_OUT = 0.345;
+export const PULL_START = 0.17;
+export const SWAP_OUT = 0.345;
 const SWAP_IN = 0.375;
-const SEATED = 0.62;
+export const SEATED = 0.62;
 
 export function smoothstep(a: number, b: number, x: number): number {
   const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
