@@ -400,6 +400,7 @@ export class GameEngine {
   private keys = new Set<string>();
   private mouseDx = 0;
   private mouseDy = 0;
+  private aimScale = 1;
   private jumpQueued = false;
   private pointerLockAt = 0;
   private lastWheelAt = 0;
@@ -4158,6 +4159,13 @@ export class GameEngine {
   }
 
   /* --------------------------------------------------------------- tick */
+  private lookSensitivity(): number {
+    const zoomScale = this.scoped > 0
+      ? Math.tan(this.effectiveFov() * DEG / 2) / Math.tan(this.hipFov() * DEG / 2)
+      : 1;
+    return LOOK_UNIT * this.settings.sensitivity * (zoomScale * this.settings.zoomSensRatio) * this.aimScale;
+  }
+
   private fixedStep(dt: number): void {
     this.time += dt;
     if (this.replay) {
@@ -4171,13 +4179,8 @@ export class GameEngine {
 
     /* mouse look */
     if (this.alive) {
-      const spec = WEAPONS[this.weaponId];
-      const help = this.helpAim(dt);
-      const baseRad = this.hipFov() * DEG;
-      const curRad = this.effectiveFov() * DEG;
-      const zoomScale =
-        (Math.tan(curRad / 2) / Math.tan(baseRad / 2)) * this.settings.zoomSensRatio;
-      const sens = LOOK_UNIT * this.settings.sensitivity * zoomScale * help;
+      this.aimScale = this.helpAim(dt);
+      const sens = this.lookSensitivity();
       this.baseYaw -= this.mouseDx * sens;
       this.basePitch -= this.mouseDy * sens;
       this.basePitch = Math.max(-PITCH_LIMIT, Math.min(PITCH_LIMIT, this.basePitch));
@@ -4189,7 +4192,6 @@ export class GameEngine {
           Math.max(-36, Math.min(36, this.mouseDy * 0.45)),
         );
       }
-      void spec;
     }
     this.mouseDx = 0;
     this.mouseDy = 0;
@@ -4718,12 +4720,18 @@ export class GameEngine {
     const py = this.prevPos.y + (this.body.pos.y - this.prevPos.y) * a + this.stepLift;
     const pz = this.prevPos.z + (this.body.pos.z - this.prevPos.z) * a;
     this.camera.position.set(px, py + eye, pz);
-    this.camera.rotation.y = this.baseYaw + this.recoilYaw;
+    // Preview unconsumed input between 60 Hz ticks. Only fixedStep commits it
+    // to aim and weapon sway, so extra renders never multiply a turn.
+    const pending = this.alive && !this.replay && !this.paused && (this.mouseDx || this.mouseDy)
+      ? this.lookSensitivity() : 0;
+    const yaw = this.baseYaw - this.mouseDx * pending;
+    const pitch = Math.max(-PITCH_LIMIT, Math.min(PITCH_LIMIT, this.basePitch - this.mouseDy * pending));
+    this.camera.rotation.y = yaw + this.recoilYaw;
     this.camera.rotation.x = Math.max(
       -PITCH_LIMIT,
       Math.min(
         PITCH_LIMIT,
-        this.basePitch + this.recoilPitch + (this.alive ? this.hurtPunchPitch + this.flashSwayPitch : 0),
+        pitch + this.recoilPitch + (this.alive ? this.hurtPunchPitch + this.flashSwayPitch : 0),
       ),
     );
     this.camera.rotation.z = this.alive ? this.hurtPunchRoll + this.flashSwayRoll : 0;
@@ -4732,7 +4740,7 @@ export class GameEngine {
       this.camera.rotation.z += this.viewmodel.acts.tilt;
     }
     this.fallDown(dt, px, py, pz, eye);
-    this.mansion?.fleet.view(this.camera, a, dt, this.baseYaw, this.basePitch);
+    this.mansion?.fleet.view(this.camera, a, dt, yaw, pitch);
 
     if (this.quake > 0.004) {
       const t = this.time * 31;
@@ -4817,7 +4825,7 @@ export class GameEngine {
     vm.scoped = this.scoped > 0;
     vm.reloading = this.reloadTimer > 0;
     vm.view = this.camera;
-    vm.pitch = this.basePitch;
+    vm.pitch = pitch;
     // Hands on a ledge, the rope or swimming under water: the gun goes down.
     vm.wallDist = this.handsBusy() ? Math.min(wallDist, 0.06) : wallDist;
     if (this.stopwatchOut) this.viewmodel.spinClock(this.time * 0.9);
