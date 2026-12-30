@@ -35,39 +35,22 @@ function fmtTime(t: number): string {
 const hudRate = (compact: boolean) => compact ? 8 : 12;
 
 function GrenadeReticle({ snap, compact }: { snap: HudSnapshot; compact: boolean }) {
-  const size = compact ? 52 : 68;
-  if (snap.grenadeThrowing && snap.grenadeFuse === null) return null;
+  if (snap.grenadeFuse === null) return null;
+  const size = compact ? 42 : 48;
   return (
-    <div className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2">
-      <svg width={size} height={size} viewBox="0 0 64 64" className="block overflow-visible" fill="none">
-        {snap.grenadeFuse !== null && (
-          <g transform="rotate(-90 32 32)" strokeWidth="4">
-            <circle cx="32" cy="32" r="29" stroke="#0009" strokeWidth="6" />
-            <circle cx="32" cy="32" r="29" stroke="#ffffff50" />
-            <circle
-              cx="32" cy="32" r="29" pathLength="1" strokeDasharray="1"
-              strokeDashoffset={1 - snap.grenadeFuseProgress}
-              stroke={snap.grenadeFuse <= 1 ? '#ff5145' : '#ffbd52'}
-              style={{ transition: `stroke-dashoffset ${1000 / hudRate(compact)}ms linear` }}
-            />
-          </g>
-        )}
-      </svg>
-      <div className="absolute bottom-full left-1/2 mb-1 flex -translate-x-1/2 items-center gap-2 whitespace-nowrap rounded bg-black/70 px-2 py-1 font-heading text-[11px] font-bold tracking-wider text-white">
-        {snap.grenadeFuse !== null ? (
-          <span className={snap.grenadeFuse <= 1 ? 'text-red-400' : 'text-[#ffbd52]'}>
-            {(Math.ceil(snap.grenadeFuse * 10) / 10).toFixed(1)}s
-          </span>
-        ) : snap.grenadePriming ? 'PRIMING' : (
-          <span>HOLD {compact ? 'FIRE' : 'LMB'} · {snap.activeGrenade === 'fire' ? 'LIGHT RAG' : 'PULL THE PIN'}</span>
-        )}
-        {snap.grenadePriming && (
-          <span className="border-l border-white/30 pl-2">
-            {compact ? '✕' : snap.grenadePrimeMode === 'under' ? 'LMB' : 'RMB'} CANCEL
-          </span>
-        )}
-      </div>
-    </div>
+    <svg
+      width={size} height={size} viewBox="0 0 48 48" fill="none" aria-hidden="true"
+      className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2"
+    >
+      <circle cx="24" cy="24" r="22" stroke="#0006" strokeWidth="3" />
+      <circle
+        cx="24" cy="24" r="22" transform="rotate(-90 24 24)"
+        strokeWidth="2" strokeLinecap="round" pathLength="1" strokeDasharray="1"
+        strokeDashoffset={1 - snap.grenadeFuseProgress}
+        stroke={snap.grenadeFuse <= 1 ? '#ff594d' : '#ffca70'}
+        style={{ transition: `stroke-dashoffset ${1000 / hudRate(compact)}ms linear` }}
+      />
+    </svg>
   );
 }
 
@@ -379,9 +362,16 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
             )}
             {activeGrenadeMeta ? (
               <span className="font-heading text-[9px] tracking-[0.12em] text-[var(--orunk-muted)]">
-                {snap.grenadeThrowing ? 'THROWING' : snap.grenadePriming
-                  ? snap.grenadePrimeMode === 'under' ? 'RELEASE TO LOB' : 'RELEASE TO THROW'
-                  : compact ? 'FIRE THROW · ZOOM LOB' : 'LMB THROW · RMB LOB'}
+                {snap.grenadeThrowing ? 'THROWING' : snap.grenadePriming ? (
+                  <>
+                    RELEASE TO {snap.grenadePrimeMode === 'under' ? 'LOB' : 'THROW'} ·{' '}
+                    {compact ? '✕' : snap.grenadePrimeMode === 'under' ? 'LMB' : 'RMB'} CANCEL
+                  </>
+                ) : (
+                  <>
+                    {snap.activeGrenade === 'fire' ? 'LIGHT RAG' : 'PULL THE PIN'} · {compact ? 'FIRE' : 'LMB'} / {compact ? 'ZOOM' : 'RMB'}
+                  </>
+                )}
               </span>
             ) : (
               !compact && (
