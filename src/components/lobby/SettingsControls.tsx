@@ -16,7 +16,7 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { isTouchDevice } from '../../game/input/touch-input';
-import { MAX_COMBATANTS } from '../../game/constants';
+import { MAX_BOTS } from '../../game/constants';
 import type { BotDifficulty, MatchMode, MatchSettings, WeaponId } from '../../game/types';
 import { KNIFE, WEAPON_ORDER, WEAPONS } from '../../game/weapons/weapon-specs';
 import { SKINS, SKIN_ORDER, type SkinDef } from '../../game/renderer/skins';
@@ -59,6 +59,7 @@ export function Segmented<T extends string | number>({
         <button
           key={String(o.value)}
           type="button"
+          aria-pressed={o.value === value}
           data-active={o.value === value}
           onClick={() => onChange(o.value)}
           className="tactical-btn min-h-[30px] rounded-none border-0 border-r border-[rgba(255,255,255,0.06)] px-2.5 py-1.5 text-[10.5px] last:border-r-0"
@@ -91,6 +92,7 @@ export function Stepper({
         type="button"
         className="tactical-btn min-h-[30px] rounded-none border-0 px-2.5 py-1.5"
         onClick={() => onChange(Math.max(min, value - step))}
+        disabled={value <= min}
         aria-label="decrease"
       >
         <ChevronLeft size={13} />
@@ -103,6 +105,7 @@ export function Stepper({
         type="button"
         className="tactical-btn min-h-[30px] rounded-none border-0 px-2.5 py-1.5"
         onClick={() => onChange(Math.min(max, value + step))}
+        disabled={value >= max}
         aria-label="increase"
       >
         <ChevronRight size={13} />
@@ -182,6 +185,51 @@ export const TOUCH_BINDS: readonly [string, string][] = [
   ['RELOAD', 'Reload'],
   ['KNIFE', 'Knife, and back'],
 ];
+
+const levels: { label: string; value: BotDifficulty }[] = [
+  { label: 'EASY', value: 'low' },
+  { label: 'MED', value: 'medium' },
+  { label: 'HARD', value: 'high' },
+  { label: 'PRO', value: 'expert' },
+];
+
+export function BotControls({ settings, onChange }: {
+  settings: MatchSettings;
+  onChange: (next: MatchSettings) => void;
+}) {
+  const { mode, allyBots, enemyBots, botCount } = settings;
+  const ffa = mode === 'FFA';
+  const total = ffa ? botCount : allyBots + enemyBots;
+  function group(label: string, count: 'allyBots' | 'enemyBots' | 'botCount',
+    difficulty: 'allyDifficulty' | 'enemyDifficulty' | 'difficulty', min: number, max: number) {
+    return (
+      <div role="group" aria-label={label} className="pb-3">
+        <SettingRow label={label} hint={count === 'allyBots' ? 'Set to 0 to play solo' : undefined}>
+          <Stepper value={settings[count]} min={min} max={max}
+            onChange={(v) => onChange({ ...settings, [count]: v })} />
+        </SettingRow>
+        <div className="flex flex-wrap items-center justify-between gap-1">
+          <span className="text-[11px] text-[var(--orunk-muted)]">Difficulty</span>
+          <Segmented options={levels} value={settings[difficulty]}
+            onChange={(v) => onChange({ ...settings, [difficulty]: v })} />
+        </div>
+      </div>
+    );
+  }
+  return (
+    <>
+      <div aria-live="polite" className="py-2 text-xs text-[var(--orunk-accent)]">
+        {ffa ? `${total + 1} players` : `${allyBots + 1}v${enemyBots} including you`} · {total}/{MAX_BOTS} bots
+      </div>
+      {ffa ? group('Bots', 'botCount', 'difficulty', 1, MAX_BOTS) : (
+        <>
+          {group('Friendly bots', 'allyBots', 'allyDifficulty', 0, MAX_BOTS - enemyBots)}
+          {group('Enemy bots', 'enemyBots', 'enemyDifficulty', 1, MAX_BOTS - allyBots)}
+        </>
+      )}
+    </>
+  );
+}
 
 /* ------------------------------------------- PauseMenu-compatible panel */
 
@@ -381,33 +429,7 @@ export function SettingsPanel({
               ]}
             />
           </SettingRow>
-          <SettingRow label="Bot Difficulty">
-            <Segmented<BotDifficulty>
-              value={settings.difficulty}
-              onChange={(v) => set('difficulty', v)}
-              options={[
-                { label: 'EASY', value: 'low' },
-                { label: 'MED', value: 'medium' },
-                { label: 'HARD', value: 'high' },
-                { label: 'PRO', value: 'expert' },
-              ]}
-            />
-          </SettingRow>
-          <SettingRow
-            label="Bots"
-            hint={
-              settings.mode === 'FFA'
-                ? `${settings.botCount + 1} solo combatants (FFA)`
-                : `${Math.ceil((settings.botCount + 1) / 2)}v${Math.floor((settings.botCount + 1) / 2)} (${settings.botCount} bots + YOU)`
-            }
-          >
-            <Stepper
-              value={settings.botCount}
-              min={1}
-              max={MAX_COMBATANTS - 1}
-              onChange={(v) => set('botCount', v)}
-            />
-          </SettingRow>
+          <BotControls settings={settings} onChange={onChange} />
           {settings.mode === 'ELIMINATION' ? (
             <SettingRow label="Rounds to Win" hint="First squad to reach target rounds">
               <Stepper

@@ -21,7 +21,7 @@ import {
 import { ACTIVE_MAP, BOUNDS_CLAMP, deepSurface, inDanger, isWet, WAYPOINTS } from '../map/active-map';
 import { solidsNear } from '../map/solid-grid';
 import { freeSpot, solidUnder, STEP_HEIGHT, supportTop, wayOff } from '../map/walk';
-import type { AABB, BotDifficulty, BotState, MatchMode, Team, WeaponId } from '../types';
+import type { AABB, BotDifficulty, BotState, MatchMode, MatchSettings, Team, WeaponId } from '../types';
 import {
   NO_HIT,
   ZONE_HEAD,
@@ -224,11 +224,11 @@ export const DIFFICULTY: Record<BotDifficulty, BotParams> = {
    name, because the killfeed and both scoreboards identify operators by name. */
 const CT_NAMES = [
   'Sable', 'Viper', 'Kilo', 'Rook', 'Talon', 'Ironside', 'Cobalt', 'Havoc',
-  'Bishop', 'Mako', 'Onyx', 'Ranger',
+  'Bishop', 'Mako', 'Onyx', 'Ranger', 'Falcon', 'Wolf', 'Echo', 'Lynx', 'Bolt', 'Steel', 'Ace',
 ];
 const T_NAMES = [
   'Kestrel', 'Ravine', 'Nomad', 'Dagger', 'Ember', 'Husk', 'Marrow', 'Scorch',
-  'Vandal', 'Cinder', 'Rogue', 'Slate',
+  'Vandal', 'Cinder', 'Rogue', 'Slate', 'Fang', 'Ash', 'Blaze', 'Dust', 'Thorn', 'Venom', 'Ghost',
 ];
 
 export interface Bot {
@@ -658,7 +658,7 @@ export function createBot(
 /* ------------------------------------------------------------- controller */
 export class BotController {
   bots: Bot[] = [];
-  private params: BotParams = DIFFICULTY.medium;
+  private params: Record<Team, BotParams> = { CT: DIFFICULTY.medium, T: DIFFICULTY.medium };
   private scratchPath: number[] = [];
   private bestTargetScratch: {
     score: number;
@@ -682,9 +682,9 @@ export class BotController {
     chestVisible: true,
   };
 
-  setDifficulty(d: BotDifficulty): void {
-    // A level nobody has heard of must not stop the match.
-    this.params = DIFFICULTY[d] ?? DIFFICULTY.low;
+  setDifficulty(s: MatchSettings): void {
+    this.params.CT = DIFFICULTY[s.mode === 'FFA' ? s.difficulty : s.allyDifficulty];
+    this.params.T = DIFFICULTY[s.mode === 'FFA' ? s.difficulty : s.enemyDifficulty];
   }
 
   reset(): void {
@@ -743,7 +743,7 @@ export class BotController {
         const b = WAYPOINTS[this.scratchPath[i]];
         walk += Math.hypot(a.x - b.x, a.z - b.z, (a.y ?? 0) - (b.y ?? 0));
       }
-      walk /= Math.min(RUN_TOP, this.params.moveSpeed * RUN) * 0.92;
+      walk /= Math.min(RUN_TOP, this.params[bot.team].moveSpeed * RUN) * 0.92;
       bot.leaveAt = Math.random() < 0.2 ? walk * 0.95 : walk * 1.5 + 1 + Math.random() * 4;
     }
     return world.bombIn <= bot.leaveAt;
@@ -763,9 +763,9 @@ export class BotController {
     radiusMult = 1.0,
     y = 0,
   ): void {
-    const p = this.params;
-    const hearingRadius = p.hearing * radiusMult;
     for (const b of this.bots) {
+      const p = this.params[b.team];
+      const hearingRadius = p.hearing * radiusMult;
       if (!b.alive) continue;
       if (sourceTeam && world.mode !== 'FFA' && b.team === sourceTeam) continue;
       let d = Math.hypot(b.pos.x - x, b.pos.z - z, b.pos.y - y);
@@ -814,7 +814,7 @@ export class BotController {
     if (!bot.alive) return;
     bot.alerted = Math.max(bot.alerted, 2.5);
     if (!bot.hasTarget) {
-      const p = this.params;
+      const p = this.params[bot.team];
       const d = Math.hypot(fromX - bot.pos.x, fromZ - bot.pos.z);
       const err = Math.max(2, d * p.hearingErr);
       const ang = Math.random() * Math.PI * 2;
@@ -882,7 +882,7 @@ export class BotController {
       bot.targetIsPlayer = false;
       return;
     }
-    const p = this.params;
+    const p = this.params[bot.team];
     const cosFov = Math.cos((p.viewFov * Math.PI) / 360);
     const fx = -Math.sin(bot.yaw);
     const fz = -Math.cos(bot.yaw);
@@ -1010,7 +1010,7 @@ export class BotController {
     const dx = x - bot.pos.x;
     const dz = z - bot.pos.z;
     const dist = Math.hypot(dx, dz);
-    if (dist > Math.min(world.sight ?? 58, this.params.eyes)) return;
+    if (dist > Math.min(world.sight ?? 58, this.params[bot.team].eyes)) return;
 
     const isCurrent = (!isPlayer && other === bot.targetBot) || (isPlayer && bot.targetIsPlayer);
     const dot = (dx / (dist || 1)) * fx + (dz / (dist || 1)) * fz;
@@ -1119,7 +1119,7 @@ export class BotController {
    * no time to lose, a jog between, and a careful walk close to trouble.
    */
   private pace(bot: Bot, dt: number, hurry: boolean): number {
-    const full = this.params.moveSpeed;
+    const full = this.params[bot.team].moveSpeed;
     const end = bot.path.length > 0 ? WAYPOINTS[bot.path[bot.path.length - 1]] : null;
     const left = end ? Math.hypot(end.x - bot.pos.x, end.z - bot.pos.z) : 0;
     const searching = bot.state === 'FLANK';
@@ -1453,7 +1453,7 @@ export class BotController {
     world.pelletsFired?.(bot, shot, ox, oy, oz);
     for (const h of sumPellets(shot, spec)) {
       if (h.target.id === -1) {
-        world.damagePlayer(h.damage * this.params.hurtShare * (h.headshot ? (1 + this.params.headShare) / 2 : 1), h.headshot, h.leg, SHOTGUN, bot.name, bot.team, bot.id, ox, oz);
+        world.damagePlayer(h.damage * this.params[bot.team].hurtShare * (h.headshot ? (1 + this.params[bot.team].headShare) / 2 : 1), h.headshot, h.leg, SHOTGUN, bot.name, bot.team, bot.id, ox, oz);
         continue;
       }
       const o = this.bots.find((b) => b.id === h.target.id);
@@ -1467,7 +1467,7 @@ export class BotController {
   /** One trigger pull, along the bot's own facing. */
   private fireRound(bot: Bot, spec: WeaponSpec, cone: number, world: BotWorld): void {
     if (world.noGuns) return;
-    const p = this.params;
+    const p = this.params[bot.team];
     bot.mag--;
     bot.firing = 1;
     bot.spawnProtect = 0; // firing immediately drops spawn protection
@@ -1610,14 +1610,14 @@ export class BotController {
   /** Lost sight of someone behind a hedge or a door a moment ago: keep shooting at it. */
   private suppress(bot: Bot, spec: WeaponSpec, cone: number, world: BotWorld, dt: number): void {
     if (world.noGuns) return;
-    if (!ACTIVE_MAP.lively || bot.lastKnownT > 0.7 || this.params.discipline < 0.6 || bot.id % 2 === 1 || bot.reactionT > 0 || bot.reloadT > 0) return;
+    if (!ACTIVE_MAP.lively || bot.lastKnownT > 0.7 || this.params[bot.team].discipline < 0.6 || bot.id % 2 === 1 || bot.reactionT > 0 || bot.reloadT > 0) return;
     if (!bot.lastTargetIsPlayer && !bot.lastTargetBot) return;
     const dx = bot.lastKnownX - bot.pos.x;
     const dy = bot.lastKnownY + 1.1 - bot.pos.y - bot.eye;
     const dz = bot.lastKnownZ - bot.pos.z;
     const d = Math.hypot(dx, dy, dz);
     if (d < 1 || d > (spec.id === SHOTGUN ? BOT_FIRE_RANGE : 40)) return;
-    const turn = this.params.turnSpeed * DEG * dt;
+    const turn = this.params[bot.team].turnSpeed * DEG * dt;
     const off = angDelta(bot.yaw, Math.atan2(-dx, -dz));
     bot.yaw += Math.max(-turn, Math.min(turn, off));
     const pitch = Math.atan2(dy, Math.hypot(dx, dz));
@@ -1629,7 +1629,7 @@ export class BotController {
 
   /** Somebody went to ground out of sight: now and then, a grenade after them. */
   private lob(bot: Bot, world: BotWorld): void {
-    if (!world.throwFrag || world.noGuns || bot.fragWait > 0 || bot.reloadT > 0 || bot.state !== 'FLANK' || this.params.reaction > 0.9) return;
+    if (!world.throwFrag || world.noGuns || bot.fragWait > 0 || bot.reloadT > 0 || bot.state !== 'FLANK' || this.params[bot.team].reaction > 0.9) return;
     if (bot.lastKnownT < 0.9 || bot.lastKnownT > 3.5 || (!bot.lastTargetIsPlayer && !bot.lastTargetBot)) return;
     // Never a second one while another is out.
     if (world.frags && world.frags.length > 0) return;
@@ -1655,7 +1655,6 @@ export class BotController {
   update(dt: number, world: BotWorld): void {
     this.solidsRef = world.solids;
     this.worldRef = world;
-    const p = this.params;
 
     // Only so many aim their best at the player at once, nearest first.
     let onPlayer = 0;
@@ -1664,12 +1663,13 @@ export class BotController {
       if (!b.alive || !b.hasTarget || !b.targetIsPlayer) continue;
       let closer = 0;
       for (const o of this.bots) if (o !== b && o.alive && o.hasTarget && o.targetIsPlayer && (o.targetDist < b.targetDist || (o.targetDist === b.targetDist && o.id < b.id))) closer++;
-      b.crowded = closer >= p.duelists;
+      b.crowded = closer >= this.params[b.team].duelists;
       onPlayer++;
     }
 
     for (let i = 0; i < this.bots.length; i++) {
       const bot = this.bots[i];
+      const p = this.params[bot.team];
       bot.fragWait -= dt;
       bot.prevPos.x = bot.pos.x;
       bot.prevPos.y = bot.pos.y;

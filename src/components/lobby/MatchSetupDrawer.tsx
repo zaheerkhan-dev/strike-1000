@@ -6,12 +6,11 @@
  */
 import { useEffect } from 'react';
 import { X } from 'lucide-react';
-import { MAX_BOTS, MAX_COMBATANTS } from '../../game/constants';
 import { MAP_CARDS } from '../../game/map/map-list';
-import type { BotDifficulty, MatchMode, MatchSettings, SillyMode } from '../../game/types';
+import type { MatchMode, MatchSettings, SillyMode } from '../../game/types';
 import { WEAPONS } from '../../game/weapons/weapon-specs';
 import { Radar } from '../Radar';
-import { Segmented, SettingRow, Stepper } from './SettingsControls';
+import { BotControls, Segmented, SettingRow, Stepper } from './SettingsControls';
 
 const MODE_CARDS: readonly { id: MatchMode; title: string; desc: string }[] = [
   { id: 'TDM', title: 'Team Deathmatch', desc: 'Continuous combat with fast respawns. First squad to target score wins.' },
@@ -46,12 +45,6 @@ export function MatchSetupDrawer({
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
-
-  const totalPlayers = settings.botCount + 1;
-  const teamSummary =
-    settings.mode === 'FFA'
-      ? `${totalPlayers} Players`
-      : `${Math.ceil(totalPlayers / 2)}v${Math.floor(totalPlayers / 2)} (${totalPlayers} Players)`;
 
   return (
     <div
@@ -98,7 +91,7 @@ export function MatchSetupDrawer({
                       aria-checked={active}
                       data-testid={`map-${m.id}`}
                       // The estate is built for ten a side.
-                      onClick={() => onChange({ ...settings, map: m.id, botCount: m.id === 'long-second' ? MAX_BOTS : settings.botCount })}
+                      onClick={() => onChange({ ...settings, map: m.id })}
                       className={`relative h-[84px] overflow-hidden rounded-[6px] border bg-[#0b0e14] text-left transition-colors ${
                         active
                           ? 'border-[var(--orunk-accent)]'
@@ -190,28 +183,7 @@ export function MatchSetupDrawer({
 
           {/* Match Rules */}
           <div className="divide-y divide-[rgba(255,255,255,0.06)] rounded-[6px] border border-[var(--orunk-border)] bg-[rgba(0,0,0,0.22)] px-3.5">
-            <SettingRow label="Bot Difficulty" hint="AI reaction speed & aim precision">
-              <Segmented<BotDifficulty>
-                value={settings.difficulty}
-                onChange={(v) => set('difficulty', v)}
-                options={[
-                  { label: 'EASY', value: 'low' },
-                  { label: 'MED', value: 'medium' },
-                  { label: 'HARD', value: 'high' },
-                  { label: 'PRO', value: 'expert' },
-                ]}
-              />
-            </SettingRow>
-
-            <SettingRow label="AI Bots" hint={settings.map === 'long-second' ? `${teamSummary} · ${totalPlayers > 12 ? 'full map' : 'road and beach shut'}` : teamSummary}>
-              <Stepper
-                value={settings.botCount}
-                min={1}
-                max={MAX_COMBATANTS - 1}
-                onChange={(v) => set('botCount', v)}
-              />
-            </SettingRow>
-
+            <BotControls settings={settings} onChange={onChange} />
             {settings.mode === 'ELIMINATION' ? (
               <SettingRow label="Rounds to Win" hint="First squad to reach target rounds">
                 <Stepper

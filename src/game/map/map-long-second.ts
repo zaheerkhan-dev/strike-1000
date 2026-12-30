@@ -145,9 +145,10 @@ function spreadThing(boxes: Box[]): Box[] {
   for (let i = 0; i < boxes.length; i++) for (let j = 0; j < i; j++) if (near(boxes[i], boxes[j])) group[root(i)] = root(j);
   return boxes.map((b, i) => {
     const mates = boxes.filter((_, j) => root(j) === root(i));
-    const mid = (k: number): number => (Math.min(...mates.map((m) => m[k])) + Math.max(...mates.map((m) => m[k + 1]))) / 2;
-    const dx = spreadX(mid(0)) - mid(0);
-    const dz = spreadZ(mid(2)) - mid(2);
+    const mid = (lo: 0 | 2, hi: 1 | 3): number =>
+      (Math.min(...mates.map((m) => m[lo])) + Math.max(...mates.map((m) => m[hi]))) / 2;
+    const dx = spreadX(mid(0, 1)) - mid(0, 1);
+    const dz = spreadZ(mid(2, 3)) - mid(2, 3);
     return [b[0] + dx, b[1] + dx, b[2] + dz, b[3] + dz, b[4], b[5], b[6], b[7]];
   });
 }
@@ -415,6 +416,9 @@ const spawn = (x: number, z: number, y = 0, tx = 0, tz = -9): SpawnPoint => ({ x
 const WEST: [number, number][] = [
   [-26.4, -9.6], [-26.4, -7.4], [-26.4, -5.2], [-26.4, -3], [-26.4, -0.8],
   [-24.2, -8.5], [-24.2, -6.3], [-24.2, -4.1], [-24.2, -1.9], [-24.2, 0.3],
+  // Fill the gaps in each row for asymmetric teams up to 1v19.
+  [-26.4, -8.5], [-26.4, -6.3], [-26.4, -4.1], [-26.4, -1.9],
+  [-24.2, -7.4], [-24.2, -5.2], [-24.2, -3], [-24.2, -0.8], [-25.3, -4.1],
 ];
 const CT = WEST.map(([x, z]) => spawn(x, z, 0, 0, z));
 const T = WEST.map(([x, z]) => spawn(-x, z, 0, 0, z));

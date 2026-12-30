@@ -3,7 +3,8 @@ import type { GameEngine } from '../game/engine/game-engine';
 import { loadEarly } from '../game/engine/early';
 import { loadMatch } from '../game/engine/loading';
 import { LoadingScreen } from '../components/LoadingScreen';
-import { MAX_BOTS, PHONE_TUNE, TOUCH_FOV, TOUCH_FOV_MAX, TOUCH_FOV_MIN } from '../game/constants';
+import { botSettings } from '../game/roster';
+import { PHONE_TUNE, TOUCH_FOV, TOUCH_FOV_MAX, TOUCH_FOV_MIN } from '../game/constants';
 import { DEFAULT_SETTINGS, type CharacterLoadout, type MatchSettings, type OutfitSlotId } from '../game/types';
 import { DEFAULT_CT_LOADOUT, OUTFIT_ITEMS, OUTFIT_SLOTS } from '../game/renderer/character-catalog';
 import { Lobby } from '../components/Lobby';
@@ -27,7 +28,6 @@ import { Crosshair, RotateCw } from 'lucide-react';
 import { forgetTrouble, matchSettled, noteCrash } from '../game/engine/device';
 
 const STORAGE_KEY = 'strike1000.settings.v1';
-const BOT_LEVELS: MatchSettings['difficulty'][] = ['low', 'medium', 'high', 'expert'];
 const GRAPHICS: MatchSettings['graphics'][] = ['turbo', 'balanced', 'high', 'ultra'];
 
 function mobileDefaults(force = false): MatchSettings {
@@ -36,7 +36,7 @@ function mobileDefaults(force = false): MatchSettings {
     ...DEFAULT_SETTINGS,
     touchControls: true,
     graphics: 'turbo',
-    botCount: 5,
+    ...botSettings({ botCount: 5 }),
     sensitivity: 2.6,
     /* Thumb aiming is far less precise than a mouse — a little cone snap and a
        floating stick are what make this playable out of the box. */
@@ -79,11 +79,9 @@ function sanitizeSettings(s: MatchSettings): MatchSettings {
   let mode = s.mode === 'ELIMINATION' || s.mode === 'FFA' || s.mode === 'TDM' ? s.mode : 'TDM';
   // A silly mode is one long fight, never rounds.
   if (silly !== 'off' && mode === 'ELIMINATION') mode = 'TDM';
-  const botCount = Math.max(1, Math.min(MAX_BOTS, Math.round(Number(s.botCount) || DEFAULT_SETTINGS.botCount)));
   const scoreLimit = Math.max(5, Math.min(100, Math.round(Number(s.scoreLimit) || DEFAULT_SETTINGS.scoreLimit)));
   const roundLimit = Math.max(3, Math.min(30, Math.round(Number(s.roundLimit) || DEFAULT_SETTINGS.roundLimit)));
   const baseFov = Math.max(75, Math.min(105, Math.round(Number(s.baseFov) || DEFAULT_SETTINGS.baseFov)));
-  const difficulty = BOT_LEVELS.includes(s.difficulty) ? s.difficulty : 'low';
   const graphics = GRAPHICS.includes(s.graphics) ? s.graphics : DEFAULT_SETTINGS.graphics;
   const sw = Number(s.startWeapon);
   const startWeapon = sw === 1 || sw === 2 || sw === 3 || sw === 4 || sw === 5 || sw === 6 ? sw : DEFAULT_SETTINGS.startWeapon;
@@ -91,11 +89,9 @@ function sanitizeSettings(s: MatchSettings): MatchSettings {
     ...s,
     map,
     silly,
-    difficulty,
     graphics,
     night: map === 'long-second' && s.night === true,
     mode,
-    botCount,
     scoreLimit,
     roundLimit,
     baseFov,
@@ -118,7 +114,7 @@ function loadSettings(): MatchSettings {
     if (!raw) return base;
     const parsed = JSON.parse(raw) as Partial<MatchSettings>;
     // Merge & clamp so stale/edited localStorage schemas always stay valid.
-    const merged = { ...base, ...parsed };
+    const merged = { ...base, ...parsed, ...botSettings(parsed, base.botCount) };
     // Phone settings saved before the view and the aiming were redone: keep their match, take the new feel.
     if (base.touchControls && (parsed.phoneTune ?? 0) < PHONE_TUNE) {
       const { aimAssist, touchSens, touchAccel, touchFov, phoneTune, stickMode } = base;
@@ -197,11 +193,11 @@ export default function Home() {
   }, [settings, touchOverride]);
 
   // Download while they are still choosing, so that pressing play is quick.
-  const { map, graphics, botCount } = settings;
+  const { map, graphics, botCount, allyBots, enemyBots, mode } = settings;
   useEffect(() => {
     if (phase !== 'lobby') return undefined;
-    return loadEarly({ ...DEFAULT_SETTINGS, map, graphics, botCount });
-  }, [phase, map, graphics, botCount]);
+    return loadEarly({ ...DEFAULT_SETTINGS, map, graphics, botCount, allyBots, enemyBots, mode });
+  }, [phase, map, graphics, botCount, allyBots, enemyBots, mode]);
 
   const saveLayoutAndClose = (next: TouchLayout): void => {
     setLayout(persistLayout(next));

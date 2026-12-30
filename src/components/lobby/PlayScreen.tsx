@@ -20,10 +20,10 @@ const MODE_LABELS: Record<MatchMode, string> = {
 };
 
 const DIFF_LABELS: Record<MatchSettings['difficulty'], string> = {
-  low: 'Easy Bots',
-  medium: 'Medium Bots',
-  high: 'Hard Bots',
-  expert: 'Pro Bots',
+  low: 'Easy',
+  medium: 'Medium',
+  high: 'Hard',
+  expert: 'Pro',
 };
 
 /** Pre-baked GPU ember specs (pure CSS transforms — 0% JS per-frame cost). */
@@ -53,11 +53,9 @@ export function PlayScreen({
   const skin = SKINS[settings.skin] ?? SKINS.factory;
   const [c0, c1, c2] = skinTriPalette(skin);
 
-  const totalPlayers = settings.botCount + 1;
-  const squadTag =
-    settings.mode === 'FFA'
-      ? `${totalPlayers} Players`
-      : `${Math.ceil(totalPlayers / 2)}v${Math.floor(totalPlayers / 2)}`;
+  const squadTag = settings.mode === 'FFA'
+    ? `${settings.botCount + 1} Players · ${DIFF_LABELS[settings.difficulty]}`
+    : `${settings.allyBots + 1}v${settings.enemyBots} · ${settings.allyBots ? DIFF_LABELS[settings.allyDifficulty] : 'Solo'} vs ${DIFF_LABELS[settings.enemyDifficulty]}`;
 
   const hasOptic =
     (settings.startWeapon === 2 && (settings.m4Optic ?? true)) ||
@@ -132,7 +130,7 @@ export function PlayScreen({
                 {mapCard(settings.map).name}
               </div>
               <div className="mt-0.5 text-[11px] text-[#a6b1c2]">
-                {squadTag} · {DIFF_LABELS[settings.difficulty]} ·{' '}
+                {squadTag} ·{' '}
                 {settings.mode === 'ELIMINATION' ? `First to ${settings.roundLimit}` : `${settings.scoreLimit} Pts`}
               </div>
             </div>

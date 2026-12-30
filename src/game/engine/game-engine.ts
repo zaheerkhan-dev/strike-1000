@@ -2,6 +2,7 @@
  * STRIKE 1000 — game orchestrator.
  * Fixed 1/60 s simulation, interpolated render, pooled effects, match rules.
  */
+import { botSettings, roster } from '../roster';
 import * as THREE from '../three';
 import {
   AIM_CONE_LOW,
@@ -32,7 +33,6 @@ import {
   HE_PICKUP_BLAST_RADIUS,
   HE_WALL_BLAST_RADIUS,
   LOOK_UNIT,
-  MAX_COMBATANTS,
   MAX_DT,
   MAX_STEPS,
   PITCH_LIMIT,
@@ -631,7 +631,7 @@ export class GameEngine {
 
   constructor(opts: EngineOptions) {
     this.canvas = opts.canvas;
-    this.settings = opts.settings;
+    this.settings = { ...opts.settings, ...botSettings(opts.settings) };
     // Fail loudly on a broken floorplan instead of shipping an unplayable arena.
     assertMapValid();
     this.onPause = opts.onPause;
@@ -1169,14 +1169,9 @@ export class GameEngine {
     this.focus = null;
     this.spottedUntil.clear();
     this.bots.reset();
-    this.bots.setDifficulty(this.settings.difficulty);
-
-    const total = Math.max(1, Math.min(MAX_COMBATANTS - 1, this.settings.botCount));
+    this.bots.setDifficulty(this.settings);
     const forcedWeapon = this.settings.allWeapons ? undefined : this.settings.startWeapon;
-    // Human player occupies 1 CT slot, so floor(total / 2) CT bots + remaining T bots
-    // keeps teams evenly balanced (4v4 at 7 bots, 3v3 at 5 bots, 1v1 at 1 bot).
-    const ctCount = Math.floor(total / 2);
-    const tCount = total - ctCount;
+    const { CT: ctCount, T: tCount } = roster(this.settings);
     const ffa = this.settings.mode === 'FFA';
     // Distinct non-overlapping spawn indices (index 0 in CT_SPAWNS is reserved for the player).
     const ffaSlots = this.shuffleIndices(ALL_SPAWNS.length, 0);
@@ -5646,7 +5641,7 @@ export class GameEngine {
   applySettings(next: MatchSettings): void {
     const safeNext: MatchSettings = {
       ...next,
-      botCount: Math.max(1, Math.min(MAX_COMBATANTS - 1, Math.round(next.botCount))),
+      ...botSettings(next),
       scoreLimit: Math.max(5, Math.min(100, Math.round(next.scoreLimit))),
       roundLimit: Math.max(3, Math.min(30, Math.round(next.roundLimit))),
       baseFov: Math.max(75, Math.min(105, Math.round(next.baseFov))),
@@ -5656,6 +5651,8 @@ export class GameEngine {
     };
     const needsRebuild =
       safeNext.botCount !== this.settings.botCount ||
+      safeNext.allyBots !== this.settings.allyBots ||
+      safeNext.enemyBots !== this.settings.enemyBots ||
       safeNext.mode !== this.settings.mode ||
       safeNext.allWeapons !== this.settings.allWeapons ||
       (!safeNext.allWeapons && safeNext.startWeapon !== this.settings.startWeapon);
@@ -5682,7 +5679,7 @@ export class GameEngine {
     setWeaponWorldOptic(1, akOptic);
     setWeaponWorldOptic(2, m4Optic);
 
-    this.bots.setDifficulty(safeNext.difficulty);
+    this.bots.setDifficulty(safeNext);
     this.viewmodel.setSkin(safeNext.skin);
     if (safeNext.playerLoadout) {
       this.viewmodel.setLoadout(safeNext.playerLoadout);

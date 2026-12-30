@@ -4,6 +4,7 @@
  */
 import { openKit } from '../renderer/scenery';
 import { loadSkinnedCharacter } from '../renderer/skinned-bot';
+import { roster } from '../roster';
 import { looksFor } from './early';
 import { GameEngine, type EngineOptions } from './game-engine';
 import { breathe, type Report } from './loading-steps';
@@ -14,9 +15,9 @@ import { prepareMap } from '../map/active-map';
 export async function loadMatch(opts: EngineOptions, report: Report, stopped: () => boolean, built: (engine: GameEngine) => void): Promise<GameEngine | null> {
   matchOpens();
   report(0.02, 'Opening the gates');
-  const { map, botCount } = opts.settings;
+  const { map } = opts.settings;
   if (map === 'long-second') openKit('party').catch(() => undefined);
-  for (const [team, i] of looksFor(botCount)) loadSkinnedCharacter(team, i).catch(() => undefined);
+  for (const [team, i] of looksFor(roster(opts.settings))) loadSkinnedCharacter(team, i).catch(() => undefined);
   // Two turns, so the loading screen is really on the glass before the heavy work.
   await breathe();
   await new Promise((done) => setTimeout(done, 60));

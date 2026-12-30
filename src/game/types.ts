@@ -169,6 +169,11 @@ export interface MatchSettings {
   silly: SillyMode;
   /** The mansion after dark. */
   night: boolean;
+  allyBots: number;
+  enemyBots: number;
+  allyDifficulty: BotDifficulty;
+  enemyDifficulty: BotDifficulty;
+  /** Free-for-all settings. Also used when importing older saves. */
   difficulty: BotDifficulty;
   botCount: number;
   mode: MatchMode;
@@ -287,6 +292,10 @@ export const DEFAULT_SETTINGS: MatchSettings = {
   night: false,
   difficulty: 'medium',
   botCount: 7,
+  allyBots: 3,
+  enemyBots: 4,
+  allyDifficulty: 'medium',
+  enemyDifficulty: 'medium',
   mode: 'TDM',
   scoreLimit: 50,
   roundLimit: 10,
