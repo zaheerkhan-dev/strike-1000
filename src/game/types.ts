@@ -496,6 +496,8 @@ export interface HudSnapshot {
   activeGrenade: GrenadeKind | null;
   grenadePriming: boolean;
   grenadeFuse: number | null;
+  grenadeFuseProgress: number;
+  grenadeThrowing: boolean;
   grenadePrimeMode: 'over' | 'under';
   /** Recent floor pickup notification pulse (`'he' | 'flash' | 'smoke' | null`). */
   grenadePickupKind: GrenadeKind | null;

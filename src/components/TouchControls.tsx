@@ -33,6 +33,7 @@ import {
   SwitchCamera,
   Timer,
   VolumeX,
+  X,
   Zap,
 } from 'lucide-react';
 import type { GameEngine } from '../game/engine/game-engine';
@@ -588,6 +589,7 @@ export function TouchControls({
       case 'suppressor':
         return ts.weapon === 2 && !nade ? { active: ts.silenced, onTap: () => engine.touchToggleSuppressor() } : null;
       case 'grenade':
+        if (ts.priming) return { icon: X, name: 'Cancel throw', active: true, onDown: () => engine.cancelGrenade() };
         return nades === 0 ? null : {
           icon: NADES[nade ?? nextNade].icon,
           name: nade ? `${NADES[nade].name}. Tap for the next kind` : 'Grenades',

@@ -32,6 +32,45 @@ function fmtTime(t: number): string {
   return `${m}:${s.toString().padStart(2, '0')}`;
 }
 
+const hudRate = (compact: boolean) => compact ? 8 : 12;
+
+function GrenadeReticle({ snap, compact }: { snap: HudSnapshot; compact: boolean }) {
+  const size = compact ? 52 : 68;
+  if (snap.grenadeThrowing && snap.grenadeFuse === null) return null;
+  return (
+    <div className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2">
+      <svg width={size} height={size} viewBox="0 0 64 64" className="block overflow-visible" fill="none">
+        {snap.grenadeFuse !== null && (
+          <g transform="rotate(-90 32 32)" strokeWidth="4">
+            <circle cx="32" cy="32" r="29" stroke="#0009" strokeWidth="6" />
+            <circle cx="32" cy="32" r="29" stroke="#ffffff50" />
+            <circle
+              cx="32" cy="32" r="29" pathLength="1" strokeDasharray="1"
+              strokeDashoffset={1 - snap.grenadeFuseProgress}
+              stroke={snap.grenadeFuse <= 1 ? '#ff5145' : '#ffbd52'}
+              style={{ transition: `stroke-dashoffset ${1000 / hudRate(compact)}ms linear` }}
+            />
+          </g>
+        )}
+      </svg>
+      <div className="absolute bottom-full left-1/2 mb-1 flex -translate-x-1/2 items-center gap-2 whitespace-nowrap rounded bg-black/70 px-2 py-1 font-heading text-[11px] font-bold tracking-wider text-white">
+        {snap.grenadeFuse !== null ? (
+          <span className={snap.grenadeFuse <= 1 ? 'text-red-400' : 'text-[#ffbd52]'}>
+            {(Math.ceil(snap.grenadeFuse * 10) / 10).toFixed(1)}s
+          </span>
+        ) : snap.grenadePriming ? 'PRIMING' : (
+          <span>HOLD {compact ? 'FIRE' : 'LMB'} · {snap.activeGrenade === 'fire' ? 'LIGHT RAG' : 'PULL THE PIN'}</span>
+        )}
+        {snap.grenadePriming && (
+          <span className="border-l border-white/30 pl-2">
+            {compact ? '✕' : snap.grenadePrimeMode === 'under' ? 'LMB' : 'RMB'} CANCEL
+          </span>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function Hud({ engine, compact = false }: { engine: GameEngine; compact?: boolean }) {
   const [snap, setSnap] = useState<HudSnapshot>(() => engine.getSnapshot(false));
   const [showBoard, setShowBoard] = useState(false);
@@ -58,7 +97,7 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
       }
       wasPaused = isPaused;
       setSnap(engine.getSnapshot(showBoardRef.current));
-    }, 1000 / (compact ? 8 : 12));
+    }, 1000 / hudRate(compact));
     return () => window.clearInterval(id);
   }, [engine, compact]);
 
@@ -94,7 +133,7 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
   }, [engine]);
 
   // Pixels per radian: a phone is lower, but its view is much closer in.
-  const gap = Math.max(4, Math.min(46, 4 + snap.spread * (compact ? 470 : 620)));
+  const gap = snap.activeGrenade ? 6 : Math.max(4, Math.min(46, 4 + snap.spread * (compact ? 470 : 620)));
   const sniperScoped = snap.weapon === 5 && snap.scoped > 0;
   const rifleAds = snap.weapon !== 5 && snap.scoped > 0;
   const lowHp = snap.health <= 35;
@@ -340,13 +379,9 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
             )}
             {activeGrenadeMeta ? (
               <span className="font-heading text-[9px] tracking-[0.12em] text-[var(--orunk-muted)]">
-                {snap.grenadeFuse !== null ? (
-                  <span className={snap.grenadeFuse <= 1 ? 'text-red-400' : 'text-[#ffd08a]'}>
-                    {snap.grenadePrimeMode === 'under' ? 'LOB' : 'THROW'} · {(Math.ceil(snap.grenadeFuse * 10) / 10).toFixed(1)}s
-                  </span>
-                ) : snap.grenadePriming ? 'PRIMING' : compact
-                    ? 'FIRE THROW · ZOOM LOB'
-                    : 'LMB THROW · RMB LOB'}
+                {snap.grenadeThrowing ? 'THROWING' : snap.grenadePriming
+                  ? snap.grenadePrimeMode === 'under' ? 'RELEASE TO LOB' : 'RELEASE TO THROW'
+                  : compact ? 'FIRE THROW · ZOOM LOB' : 'LMB THROW · RMB LOB'}
               </span>
             ) : (
               !compact && (
@@ -639,6 +674,10 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
             style={{ width: 2, height: 2, left: -1, top: -1, boxShadow: '0 0 2px #000' }}
           />
         </div>
+      )}
+
+      {snap.alive && snap.activeGrenade && !snap.mansion?.car && (
+        <GrenadeReticle snap={snap} compact={compact} />
       )}
 
       {/* status callouts */}

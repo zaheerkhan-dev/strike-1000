@@ -1666,7 +1666,19 @@ export class GameEngine {
     this.sound.empty();
   }
 
+  cancelGrenade(): void {
+    if (this.paused || !this.alive || !this.grenadePriming) return;
+    this.grenadePriming = false;
+    this.grenadePrimeT = 0;
+    this.grenadeFuse = null;
+    this.vibrate(8);
+  }
+
   private startGrenadePrime(mode: 'over' | 'under'): void {
+    if (this.grenadePriming && mode !== this.grenadePrimeMode) {
+      this.cancelGrenade();
+      return;
+    }
     if (!this.alive || !this.activeGrenade || this.grenadeThrowing || this.grenadePriming) return;
     if (!this.combatLive || this.handsBusy()) return;
     if (this.grenadeCounts[this.activeGrenade] <= 0) return;
@@ -6085,6 +6097,10 @@ export class GameEngine {
       activeGrenade: this.activeGrenade,
       grenadePriming: this.grenadePriming,
       grenadeFuse: this.grenadeFuse,
+      grenadeFuseProgress: this.activeGrenade && this.grenadeFuse !== null
+        ? 1 - this.grenadeFuse / GRENADE_FUSES[this.activeGrenade]
+        : 0,
+      grenadeThrowing: this.grenadeThrowing,
       grenadePrimeMode: this.grenadePrimeMode,
       grenadePickupKind: this.grenadePickupKind,
       grenadePickupT: this.grenadePickupT,
