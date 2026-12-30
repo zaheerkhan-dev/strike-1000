@@ -575,6 +575,14 @@ export function Hud({ engine, compact = false }: { engine: GameEngine; compact?:
 
   return (
     <div className="hud-layer" data-compact={compact}>
+      {snap.spawnShield > 0 && (
+        <div className="pointer-events-none absolute inset-0" style={{ boxShadow: 'inset 0 0 6vmin #38dfff55' }}>
+          <div className="absolute left-1/2 top-[63%] flex -translate-x-1/2 items-center gap-2 whitespace-nowrap rounded-full border border-cyan-200/60 bg-slate-950/80 px-3 py-1 text-xs font-bold tracking-wider text-cyan-100">
+            <Shield size={15} /> PROTECTED
+            <span className="tabular-nums">{(Math.ceil(snap.spawnShield * 10) / 10).toFixed(1)}s</span>
+          </div>
+        </div>
+      )}
       {/* damage vignette */}
       {(lowHp || snap.hurtFlash > 0) && snap.alive && (
         <div

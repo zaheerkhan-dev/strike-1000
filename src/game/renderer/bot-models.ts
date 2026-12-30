@@ -2956,7 +2956,51 @@ export class BotModel {
     lower.position.set(0, -upperLen, 0);
   }
 
+  private shield?: THREE.Mesh<THREE.CapsuleGeometry, THREE.ShaderMaterial>;
+
+  /** A translucent, depth-tested shell follows the live body, including crouch and LOD changes. */
+  setSpawnShield(seconds: number, height: number): void {
+    if (seconds <= 0) {
+      if (this.shield) this.shield.visible = false;
+      return;
+    }
+    if (!this.shield) {
+      const material = new THREE.ShaderMaterial({
+        transparent: true,
+        depthWrite: false,
+        uniforms: { remaining: { value: seconds } },
+        vertexShader: `
+          varying float facing;
+          varying float level;
+          void main() {
+            vec4 view = modelViewMatrix * vec4(position, 1.0);
+            facing = dot(normalize(normalMatrix * normal), normalize(-view.xyz));
+            level = position.y;
+            gl_Position = projectionMatrix * view;
+          }`,
+        fragmentShader: `
+          uniform float remaining;
+          varying float facing;
+          varying float level;
+          void main() {
+            float rim = pow(1.0 - clamp(facing, 0.0, 1.0), 2.0);
+            float sweep = pow(max(0.0, cos(6.28 * (level + remaining * 1.6))), 16.0);
+            float alpha = 0.12 + 0.74 * rim + 0.19 * sweep;
+            gl_FragColor = vec4(mix(vec3(0.01, 0.63, 1.0), vec3(0.72, 1.0, 1.0), rim), alpha);
+            #include <colorspace_fragment>
+          }`,
+      });
+      this.shield = new THREE.Mesh(new THREE.CapsuleGeometry(0.52, 0.96, 6, 24), material);
+      this.root.add(this.shield);
+    }
+    this.shield.visible = true;
+    this.shield.position.y = height / 2;
+    this.shield.scale.y = height / 2 + 0.09;
+    this.shield.material.uniforms.remaining.value = seconds;
+  }
+
   reset(): void {
+    if (this.shield) this.shield.visible = false;
     this.restoreRigOffsets();
     this.root.rotation.set(0, 0, 0);
     this.root.position.set(0, 0, 0);
@@ -3008,6 +3052,8 @@ export class BotModel {
     this.skinned = null;
     this.gunGlbNodes.forEach((node, id) => unregisterWorldWeaponClone(id, node));
     this.gunGlbNodes.clear();
+    this.shield?.geometry.dispose();
+    this.shield?.material.dispose();
     this.flashMat.dispose();
     this.group.removeFromParent();
     this.group.clear();

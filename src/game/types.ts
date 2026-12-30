@@ -490,6 +490,7 @@ export interface HudSnapshot {
   killConfirm: number;
   hurtFlash: number;
   respawnIn: number;
+  spawnShield: number;
   boltProgress: number;
   unlockedWeapons: number[];
   grenades: GrenadeInventory;

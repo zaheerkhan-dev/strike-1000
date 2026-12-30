@@ -7,6 +7,7 @@
  * Difficulty tunes skill (reaction, tracking rate, recoil control, trigger
  * discipline) — never immunity to the simulation.
  */
+import { keepsSpawnShield, tickSpawnShield } from '../systems/spawn-protection';
 import {
   BOT_CROUCH_HEIGHT,
   BOT_EYE,
@@ -1470,7 +1471,7 @@ export class BotController {
     const p = this.params[bot.team];
     bot.mag--;
     bot.firing = 1;
-    bot.spawnProtect = 0; // firing immediately drops spawn protection
+    if (!keepsSpawnShield(world.mode, bot.deaths)) bot.spawnProtect = 0;
     bot.burstLeft--;
     bot.fireCooldown = Math.max(spec.interval, spec.boltTime);
     if (bot.burstLeft <= 0) {
@@ -1676,7 +1677,7 @@ export class BotController {
       bot.prevPos.z = bot.pos.z;
       bot.prevYaw = bot.yaw;
       bot.stateT += dt;
-      bot.spawnProtect = Math.max(0, bot.spawnProtect - dt);
+      bot.spawnProtect = tickSpawnShield(bot.spawnProtect, dt);
       bot.alerted = Math.max(0, bot.alerted - dt);
       bot.firing = Math.max(0, bot.firing - dt * 8);
       bot.hitFlinch = Math.max(0, bot.hitFlinch - dt * 6.5);
@@ -1739,7 +1740,7 @@ export class BotController {
           bot.blindFireT = 0.65 + Math.random() * 0.9;
           bot.mag--;
           bot.firing = 1;
-          bot.spawnProtect = 0;
+          if (!keepsSpawnShield(world.mode, bot.deaths)) bot.spawnProtect = 0;
           const wy = bot.yaw + (Math.random() - 0.5) * 0.65;
           const wp = (Math.random() - 0.5) * 0.25;
           const cp = Math.cos(wp);

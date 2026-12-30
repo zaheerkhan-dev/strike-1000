@@ -2,6 +2,7 @@
  * STRIKE 1000 — game orchestrator.
  * Fixed 1/60 s simulation, interpolated render, pooled effects, match rules.
  */
+import { keepsSpawnShield, tickSpawnShield } from '../systems/spawn-protection';
 import { botSettings, roster } from '../roster';
 import * as THREE from '../three';
 import {
@@ -168,8 +169,8 @@ const SHOVE_RANGE = 32;
 const STORY_SECONDS = 4;
 /** Half a frag's reach is left under water. */
 const HE_WATER_RADIUS = HE_BLAST_RADIUS / 2;
-/** Spawn protection on the big map, dropped early by shooting or walking off. */
-const LONG_PROTECT = 2;
+/** TDM respawns keep the full window even while moving or attacking. */
+const SPAWN_SHIELD_SECONDS = 2;
 const PROTECT_RANGE = 5;
 /** Gun picks on the death screen stay shut this long, so nobody picks by accident. */
 const PICK_AFTER = 0.8;
@@ -1096,6 +1097,14 @@ export class GameEngine {
     if (this.weapons[this.weaponId]) this.weapons[this.weaponId].reserve = v;
   }
 
+  private spawnProtection(respawn: boolean): number {
+    return ACTIVE_MAP.lively || (respawn && this.settings.mode === 'TDM') ? SPAWN_SHIELD_SECONDS : 0.85;
+  }
+
+  private cancelSpawnProtection(): void {
+    if (!keepsSpawnShield(this.settings.mode, this.playerDeaths)) this.playerSpawnProtect = 0;
+  }
+
   private spawnPlayer(fresh: boolean): void {
     const pool = this.settings.mode === 'FFA' ? ALL_SPAWNS : CT_SPAWNS;
     const s = fresh ? CT_SPAWNS[0] : this.pickSafeSpawn(pool, 'CT', PLAYER_REF);
@@ -1129,10 +1138,7 @@ export class GameEngine {
     this.alive = true;
     this.deathAge = 0;
     this.respawnIn = 0;
-    /* Bots get 0.8 s of spawn protection on every spawn; the player got 0 s on a
-       round start, so for the first 0.8 s of every round they could be shot but
-       could not shoot back. Same window for both sides now. */
-    this.playerSpawnProtect = ACTIVE_MAP.lively ? LONG_PROTECT : 0.85;
+    this.playerSpawnProtect = this.spawnProtection(!fresh);
     this.scoped = 0;
     this.pendingRescope = 0;
     this.zoomHeld = false;
@@ -1391,7 +1397,7 @@ export class GameEngine {
     const dz = -Math.cos(this.baseYaw) * cp;
     const p = this.body.pos;
     if (!s.fire(PLAYER_REF, p.x + dx * 0.3, p.y + this.body.eye + dy * 0.3, p.z + dz * 0.3, dx, dy, dz)) return;
-    this.playerSpawnProtect = 0;
+    this.cancelSpawnProtection();
     this.viewmodel.trigger(false, true);
     this.vibrate(12);
   }
@@ -1749,7 +1755,7 @@ export class GameEngine {
     // Clear before damage callbacks so a lethal self-hit cannot drop a second grenade.
     this.grenadeFuse = null;
     this.grenadeCounts[kind]--;
-    this.playerSpawnProtect = 0;
+    this.cancelSpawnProtection();
 
     const under = this.grenadePrimeMode === 'under';
     const cp = Math.cos(this.basePitch);
@@ -2224,10 +2230,11 @@ export class GameEngine {
       if (!bot) continue;
       const p = h.pellet;
       this.shotPath.passes = p.path.passes.slice();
-      this.damageBot(
+      const landed = this.damageBot(
         bot, h.damage, h.headshot, h.leg, SHOTGUN, 'YOU', 'CT', PLAYER_REF, true, ox, oz,
         undefined, undefined, ox + p.dx * p.t, oz + p.dz * p.t,
       );
+      if (!landed) continue;
       hit = true;
       head ||= h.headshot;
     }
@@ -2292,7 +2299,10 @@ export class GameEngine {
         if (!lamp.intact) room.kickBrazier(lamp.index, lamp.part, dx, dy, dz, spec.damage);
         else if (room.destroyBrazier(lamp.index, dx, dy, dz)) noise('lamp', x, z, (dist, pan) => this.sound.brazierDestroy(dist, pan));
       } else if (p.target) {
-        if (!p.target.friend) this.effects.spawnImpact(x, y, z, -dx, -dy, -dz, 'flesh', 0.6);
+        if (!p.target.friend) {
+          const shield = p.target.id === PLAYER_REF ? this.playerSpawnProtect : this.botById(p.target.id)?.spawnProtect;
+          this.effects.spawnImpact(x, y, z, -dx, -dy, -dz, shield ? 'metal' : 'flesh', 0.6);
+        }
       } else if (p.path.surface !== 'none') {
         const solid = p.path.surface === 'solid' && p.path.index >= 0 ? SOLIDS[p.path.index] : null;
         const kind = solid?.kind ?? 'stone';
@@ -2660,7 +2670,7 @@ export class GameEngine {
     if (!this.alive || this.paused || !this.combatLive || this.stopwatchOut || this.handsBusy() || this.fireCooldown > 0) return;
     const move = this.swing.start(stab);
     this.fireCooldown = blowOf(move).every;
-    this.playerSpawnProtect = 0;
+    this.cancelSpawnProtection();
     this.viewmodel.swingKnife(move);
     this.sound.knifeSwing(stab);
     this.vibrate(6);
@@ -2705,7 +2715,10 @@ export class GameEngine {
     this.hurtPunchRoll += side * (move === 'stab' ? 0.004 : 0.011);
     this.hurtPunchPitch -= move === 'stab' ? 0.012 : 0.004;
 
-    if (who) {
+    if (who?.spawnProtect) {
+      this.effects.spawnImpact(hx, hy, hz, -dx, -dy, -dz, 'metal');
+      this.viewmodel.knifeStruck('hard');
+    } else if (who) {
       this.effects.spawnImpact(hx, hy, hz, -dx, -dy, -dz, 'flesh', move === 'stab' || behind ? 1.5 : 1);
       this.damageBot(who, damage, false, false, KNIFE, 'YOU', 'CT', PLAYER_REF, true, ox, oz, undefined, undefined, hx, hz);
       this.hitmarkerT = 0.22;
@@ -2770,7 +2783,7 @@ export class GameEngine {
     }
 
     this.mag -= 1;
-    this.playerSpawnProtect = 0; // firing immediately drops spawn protection
+    this.cancelSpawnProtection();
     this.fireCooldown = spec.interval;
     const isSuppressed = this.silenced && spec.canSilence;
     this.sound.shot(spec.id, isSuppressed);
@@ -2924,6 +2937,8 @@ export class GameEngine {
         const sp = this.spatialOf(hx, hz);
         this.sound.stoneChip(sp.dist, sp.pan);
       }
+    } else if (bestBot?.spawnProtect && bestZone >= 0) {
+      this.effects.spawnImpact(hx, hy, hz, -dx, -dy, -dz, 'metal');
     } else if (bestBot && bestZone >= 0) {
       const zoneMult =
         bestZone === ZONE_HEAD ? spec.headMult : bestZone === ZONE_LEGS ? spec.legMult : 1;
@@ -3742,7 +3757,7 @@ export class GameEngine {
         const pool =
           this.settings.mode === 'FFA' ? ALL_SPAWNS : b.team === 'CT' ? CT_SPAWNS : T_SPAWNS;
         const s = this.pickSafeSpawn(pool, b.team, b.id);
-        this.resetBotAtSpawn(b, s, ACTIVE_MAP.lively ? LONG_PROTECT : 0.85);
+        this.resetBotAtSpawn(b, s, this.spawnProtection(true));
       }
     }
   }
@@ -3850,13 +3865,13 @@ export class GameEngine {
     this.shake(1);
     this.vibrate(220);
     if (this.alive && inDanger(this.body.pos.x, this.body.pos.y + 0.1, this.body.pos.z)) {
-      this.playerSpawnProtect = 0;
+      this.cancelSpawnProtection();
       this.damagePlayer(9999, false, false, this.weaponId, 'THE BOMB', 'T', BLAST_REF, BLAST.x, BLAST.z, 'BLAST', 1);
     }
     for (const b of this.bots.bots) {
       if (inDanger(b.pos.x, b.pos.y + 0.1, b.pos.z)) {
         if (b.alive) {
-          b.spawnProtect = 0;
+          if (!keepsSpawnShield(this.settings.mode, b.deaths)) b.spawnProtect = 0;
           this.damageBot(b, 9999, false, false, b.weapon, 'THE BOMB', 'T', BLAST_REF, false, BLAST.x, BLAST.z, 'BLAST', 1);
         }
         if (!b.alive) this.vaporised.add(b.id);
@@ -4197,8 +4212,8 @@ export class GameEngine {
     this.hurtFlashT = Math.max(0, this.hurtFlashT - dt);
     this.grenadePickupT = Math.max(0, this.grenadePickupT - dt);
     this.flashedConfirmT = Math.max(0, this.flashedConfirmT - dt);
-    this.playerSpawnProtect = Math.max(0, this.playerSpawnProtect - dt);
-    if (ACTIVE_MAP.lively && this.playerSpawnProtect > 0 && Math.hypot(this.body.pos.x - this.spawnAt.x, this.body.pos.z - this.spawnAt.z) > PROTECT_RANGE) this.playerSpawnProtect = 0;
+    this.playerSpawnProtect = tickSpawnShield(this.playerSpawnProtect, dt);
+    if (ACTIVE_MAP.lively && this.playerSpawnProtect > 0 && Math.hypot(this.body.pos.x - this.spawnAt.x, this.body.pos.z - this.spawnAt.z) > PROTECT_RANGE) this.cancelSpawnProtection();
     this.comboT = Math.max(0, this.comboT - dt);
     const punchDecay = Math.exp(-12 * dt);
     this.hurtPunchPitch *= punchDecay;
@@ -4900,6 +4915,7 @@ export class GameEngine {
       bp.simpleDist = this.perfProfile.simpleDist;
       bp.zoom = zoom;
       model.apply(bp);
+      model.setSpawnShield(this.settings.mode === 'TDM' && b.alive ? b.spawnProtect : 0, b.height);
     }
 
     if (this.bomb) this.staticScene.staged?.update(this.bomb, dt);
@@ -6091,6 +6107,7 @@ export class GameEngine {
       killConfirm: this.killConfirmT,
       hurtFlash: this.hurtFlashT,
       respawnIn: Math.max(0, this.respawnIn),
+      spawnShield: this.settings.mode === 'TDM' && this.alive ? this.playerSpawnProtect : 0,
       boltProgress: this.boltTimer > 0 ? 1 - this.boltTimer / (spec.boltTime || 1) : 0,
       unlockedWeapons,
       grenades: { ...this.grenadeCounts },
