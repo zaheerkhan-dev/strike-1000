@@ -7,7 +7,7 @@
  */
 import * as THREE from '../three';
 
-export type ActKind = 'open' | 'shut' | 'kick' | 'climb';
+export type ActKind = 'open' | 'shut' | 'kick' | 'climb' | 'dial';
 
 /** One hand's wish, in first-person camera space. */
 export interface Reach {
@@ -27,7 +27,7 @@ export interface ActSpots {
   seconds?: number;
 }
 
-const LENGTH: Record<ActKind, number> = { open: 0.74, shut: 0.7, kick: 0.95, climb: 0.5 };
+const LENGTH: Record<ActKind, number> = { dial: 10, open: 0.74, shut: 0.7, kick: 0.95, climb: 0.5 };
 /** Seconds from the key press until the handle is down, or the boot lands. */
 export const HANDLE_AT = 0.17;
 export const KICK_AT = 0.32;
@@ -52,6 +52,10 @@ export class BodyActs {
   /** How the head moves with it; the engine adds these to the camera. */
   nod = 0;
   tilt = 0;
+  dialAngle = 0;
+  releaseDial(): void {
+    if (this.kind === 'dial') this.seconds = Math.min(this.seconds, this.t + 0.35);
+  }
   private kind: ActKind | null = null;
   private t = 0;
   private seconds = 1;
@@ -101,6 +105,16 @@ export class BodyActs {
     spot.y *= lens;
     this.nod = this.tilt = 0;
 
+    if (this.kind === 'dial') {
+      const hold = smooth(0, 0.35, this.seconds - t);
+      this.stow = smooth(0, 0.3, t) * hold;
+      left.k = smooth(0.16, 0.78, t) * hold;
+      left.open = 0.65 * (1 - smooth(0.55, 0.82, t) * hold);
+      this.q.copy(PALM_DOWN);
+      this.lean.setFromEuler(this.e.set(-0.28, -0.15, this.dialAngle * 0.38));
+      this.place(left, spot.x, spot.y + 0.04, spot.z + 0.06);
+      return;
+    }
     if (this.kind === 'kick') {
       this.kick = u;
       // Weight back onto the left leg, all of it through the heel, a jolt, then a step in through the door.

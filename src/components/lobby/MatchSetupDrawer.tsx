@@ -10,7 +10,7 @@ import { MAP_CARDS } from '../../game/map/map-list';
 import type { MatchMode, MatchSettings, SillyMode } from '../../game/types';
 import { WEAPONS } from '../../game/weapons/weapon-specs';
 import { Radar } from '../Radar';
-import { BotControls, Segmented, SettingRow, Stepper } from './SettingsControls';
+import { EventSettings, BotControls, Segmented, SettingRow, Stepper } from './SettingsControls';
 
 const MODE_CARDS: readonly { id: MatchMode; title: string; desc: string }[] = [
   { id: 'TDM', title: 'Team Deathmatch', desc: 'Continuous combat with fast respawns. First squad to target score wins.' },
@@ -165,10 +165,11 @@ export function MatchSetupDrawer({
                   ]}
                 />
               </div>
+              <EventSettings settings={settings} onChange={onChange} />
               <div className="panel-title mb-1.5">Silly Mode</div>
               <Segmented<SillyMode>
                 value={settings.silly}
-                onChange={(v) => onChange({ ...settings, silly: v, mode: v !== 'off' && settings.mode === 'ELIMINATION' ? 'TDM' : settings.mode })}
+                onChange={(v) => onChange({ ...settings, nuclearEvent: settings.nuclearEvent || !['off','stopwatch'].includes(v), silly: v, mode: v !== 'off' && settings.mode === 'ELIMINATION' ? 'TDM' : settings.mode })}
                 options={[
                   { label: 'OFF', value: 'off' },
                   { label: 'STOPWATCH', value: 'stopwatch' },
@@ -177,7 +178,7 @@ export function MatchSetupDrawer({
                   { label: 'BOMB 1ST', value: 'bomb-first' },
                 ]}
               />
-              <div className="mt-1.5 text-[11px] text-[var(--orunk-muted)]">{SILLY_HINT[settings.silly]}</div>
+              <div className="mt-1.5 text-[11px] text-[var(--orunk-muted)]">{SILLY_HINT[settings.silly]}{!settings.nuclearEvent && ' · Moon, Broken and Bomb 1st turn the nuclear event on.'}</div>
             </div>
           )}
 

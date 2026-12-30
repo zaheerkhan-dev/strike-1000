@@ -15,6 +15,7 @@ import {
   SettingRow,
   Slider,
   TOUCH_BINDS,
+  EventSettings,
 } from './SettingsControls';
 
 type ModalTab = 'controls' | 'system' | 'mobile';
@@ -64,6 +65,8 @@ export function SettingsModal({
       showPerf: DEFAULT_SETTINGS.showPerf,
       reducedFx: DEFAULT_SETTINGS.reducedFx,
       calmHud: DEFAULT_SETTINGS.calmHud,
+      nuclearEvent: true,
+      timeMachine: true,
       fullScreen: DEFAULT_SETTINGS.fullScreen,
       gyro: DEFAULT_SETTINGS.gyro,
       gyroSens: DEFAULT_SETTINGS.gyroSens,
@@ -246,6 +249,7 @@ export function SettingsModal({
                     />
                   </div>
                 </SettingRow>
+                <EventSettings settings={settings} onChange={onChange} />
                 <SettingRow label="Reduced effects" hint="Softer explosion flash, no screen shake">
                   <Segmented<'on' | 'off'>
                     value={settings.reducedFx ? 'on' : 'off'}

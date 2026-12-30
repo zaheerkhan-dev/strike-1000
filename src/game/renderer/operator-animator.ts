@@ -28,6 +28,7 @@ import { WEAPONS } from '../weapons/weapon-specs';
 const MOVING_LOOP = /Walk|Run|Strafe/;
 
 export interface AnimatedPoseInput {
+  consoleHand?: THREE.Vector3;
   dt: number;
   yaw: number;
   pitch: number;
@@ -168,6 +169,8 @@ export class OperatorAnimator {
   private lastYaw: number | null = null;
   /** 1 = gun held low across the body, for running flat out. */
   private carry = 0;
+  private consoleBlend = 0;
+  private readonly consoleTarget = new THREE.Vector3();
   /** Clip-authored weapon socket under the right hand, before the grip is applied. */
   private readonly clipSocket = new THREE.Matrix4();
   private readonly reload = createReloadSample();
@@ -306,6 +309,7 @@ export class OperatorAnimator {
     this.gait.reset();
     this.lastYaw = null;
     this.carry = 0;
+    this.consoleBlend = 0;
     this.resetReloadMagazines();
     this.switchLower('Idle_Rifle', 0, 1);
     this.switchUpper('Idle_Rifle', 0, 1, false);
@@ -479,7 +483,10 @@ export class OperatorAnimator {
     if (!p.farDetail) this.operator.updateKneeCorrectives();
     const supportGoal = upperClipName === 'Blinded_Loop' ? 0 : 1;
     this.support += (supportGoal - this.support) * (dt > 1e-4 ? 1 - Math.exp(-14 * dt) : 1);
-    this.solveHands(p.weapon, p.reloading ? upperNormT : -1, this.support);
+    if (p.consoleHand) this.consoleTarget.copy(p.consoleHand);
+    this.consoleBlend += ((p.consoleHand ? 1 : 0) - this.consoleBlend) * (1 - Math.exp(-dt * 9));
+    this.solveHands(p.weapon, p.reloading ? upperNormT : -1, this.support,
+      this.consoleBlend > 0.01 ? this.consoleTarget : undefined);
   }
 
   /** The shotgun is pumped after every shot, and loaded shell by shell. */
@@ -499,7 +506,7 @@ export class OperatorAnimator {
    * Put both hands on the weapon where the clip carries it. The right hand's grip also
    * defines the socket, so the weapon stays welded to the palm even at full arm stretch.
    */
-  private solveHands(weapon: WeaponId, reloadU: number, support: number): void {
+  private solveHands(weapon: WeaponId, reloadU: number, support: number, consoleHand?: THREE.Vector3): void {
     const { root, handL, handR, gloved } = this.operator;
     mRootInv.copy(root.matrixWorld).invert();
     mClip.multiplyMatrices(mRootInv, this.leftHand.matrixWorld);
@@ -524,6 +531,10 @@ export class OperatorAnimator {
       mWeapon.compose(vA, qA, vS);
     }
 
+    if (consoleHand) {
+      mWeapon.elements[13] -= 0.24 * this.consoleBlend;
+      mWeapon.elements[12] += 0.08 * this.consoleBlend;
+    }
     const right = resolveGrip(weapon, 'right', gloved);
     if (weapon === KNIFE) this.knife.hold(mWeapon, right);
     handR.solve(mTarget.multiplyMatrices(mWeapon, right.hand), POLE_R, 'clamp');
@@ -532,6 +543,15 @@ export class OperatorAnimator {
     this.weaponSocket.updateMatrixWorld(true);
     mWeapon.multiplyMatrices(mRootInv, this.weaponSocket.matrixWorld);
 
+    if (consoleHand) {
+      this.resetReloadMagazines();
+      vA.copy(consoleHand).applyMatrix4(mRootInv);
+      vB.setFromMatrixPosition(mClip).lerp(vA, this.consoleBlend);
+      mTarget.copy(mClip).setPosition(vB);
+      handL.solve(mTarget, POLE_L, 'clamp');
+      handL.poseFingers(GUARD.fingers);
+      return;
+    }
     if (weapon === KNIFE) {
       this.resetReloadMagazines();
       const up = support > 0.5;

@@ -75,7 +75,7 @@ function sanitizeLoadout(raw: Partial<CharacterLoadout> | undefined): CharacterL
 
 function sanitizeSettings(s: MatchSettings): MatchSettings {
   const map = s.map === 'long-second' ? s.map : 'vault';
-  const silly = map === 'long-second' && ['stopwatch', 'moon', 'broken', 'bomb-first'].includes(s.silly) ? s.silly : 'off';
+  const silly = map === 'long-second' && (s.nuclearEvent !== false || s.silly === 'stopwatch') && ['stopwatch', 'moon', 'broken', 'bomb-first'].includes(s.silly) ? s.silly : 'off';
   let mode = s.mode === 'ELIMINATION' || s.mode === 'FFA' || s.mode === 'TDM' ? s.mode : 'TDM';
   // A silly mode is one long fight, never rounds.
   if (silly !== 'off' && mode === 'ELIMINATION') mode = 'TDM';
@@ -90,6 +90,8 @@ function sanitizeSettings(s: MatchSettings): MatchSettings {
     map,
     silly,
     graphics,
+    nuclearEvent: s.nuclearEvent !== false,
+    timeMachine: s.timeMachine !== false,
     night: map === 'long-second' && s.night === true,
     mode,
     scoreLimit,

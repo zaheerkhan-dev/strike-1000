@@ -37,6 +37,7 @@ import {
   MAX_DT,
   MAX_STEPS,
   PITCH_LIMIT,
+  BOT_RADIUS,
   PLAYER_RADIUS,
   RESPAWN_TIME,
   TOUCH_FOV,
@@ -64,10 +65,12 @@ import {
 import type { SpawnPoint } from '../map/map-def';
 import { solidsNear } from '../map/solid-grid';
 import { placeName } from '../map/places';
-import { freeSpot, STEP_HEIGHT, supportTop } from '../map/walk';
+import { bodyFree, freeSpot, STEP_HEIGHT, supportTop } from '../map/walk';
 import { BLAST } from '../renderer/bomb-visuals';
 import { groundKind } from '../renderer/estate-blocks';
 import { BY_NOBODY, type Host } from '../systems/host';
+import { Temporal, inReach } from '../systems/temporal';
+import { TemporalConsole } from '../renderer/temporal-console';
 import { Mansion } from '../systems/mansion';
 import { HANDLE_AT, KICK_AT } from '../renderer/body-acts';
 import { BombEvent, FINALE_SECONDS, REWIND_AT, SLIP_WARNING, type BombCue, type MatchProgress } from '../systems/bomb-event';
@@ -450,7 +453,7 @@ export class GameEngine {
   /* bots */
   private bots: BotController = new BotController();
   private botModels = new Map<number, BotModel>();
-  private readonly silly: SillyMode;
+  private silly: SillyMode;
   private readonly night: boolean;
   private fireworksIn = 8;
   private rimIn = 0;
@@ -645,7 +648,8 @@ export class GameEngine {
     setActiveMap(opts.settings.map);
     this.silly = ACTIVE_MAP.lastStage > 0 ? this.settings.silly : 'off';
     this.night = ACTIVE_MAP.lastStage > 0 && this.settings.night;
-    if (ACTIVE_MAP.lastStage > 0) this.bomb = new BombEvent((cue, slip) => this.onBombCue(cue, slip), this.silly === 'broken' ? 'broken' : this.silly === 'bomb-first' ? 'reversed' : 'normal');
+    if (ACTIVE_MAP.lastStage > 0) this.bomb = this.createTimeline();
+
     this.perfProfile = this.profileFor(opts.settings.graphics);
     this.drsGovernor = new DynamicResolutionGovernor(
       this.perfProfile,
@@ -781,6 +785,10 @@ export class GameEngine {
       noiseZ: 0,
       noiseT: 0,
       bombIn: -1,
+      hasEcho: (bot) => {
+        const t = this.temporal;
+        return t?.effect === 3 && t.friendly(bot?.id ?? PLAYER_REF, bot?.team ?? 'CT');
+      },
       isSmokeBlocked: (x1, y1, z1, x2, y2, z2) =>
         this.grenades.isSegmentBlockedBySmoke(x1, y1, z1, x2, y2, z2) || (this.mansion?.hides(x1, y1, z1, x2, y2, z2) ?? false),
       shotTravelled: (bot, path, x, y, z, dx, dy, dz, end) => {
@@ -805,6 +813,7 @@ export class GameEngine {
       fires: this.fires,
     };
     this.applySilly();
+    this.resetTemporal();
 
     this.resize();
     window.addEventListener('resize', this.resize);
@@ -882,6 +891,7 @@ export class GameEngine {
       },
       scoped: () => this.weaponId === 5 && this.scoped > 0 && !this.stopwatchOut && this.activeGrenade === null,
       party: this.silly === 'stopwatch',
+      machineReady: () => this.powered && !!this.temporal?.ready,
       refillGrenades: () => {
         this.grenadeCounts.he = this.grenadeCounts.flash = this.grenadeCounts.smoke = this.grenadeCounts.fire = GRENADE_MAX_COUNT;
       },
@@ -1255,6 +1265,7 @@ export class GameEngine {
       return;
     }
     if (this.paused) return;
+    if (this.temporal?.selecting && e.code === 'Escape') return this.cancelDial();
     if (e.code === 'Escape') {
       this.pause();
       return;
@@ -1272,7 +1283,11 @@ export class GameEngine {
       else if (e.code === 'Space' || e.code === 'KeyQ') this.watchNext();
       return;
     }
-    if (e.code === 'KeyE') this.useThing();
+    if (e.code === 'KeyE') return this.useThing();
+    if (this.temporal?.selecting) {
+      if (e.code === 'ArrowLeft' || e.code === 'ArrowRight') this.turnDial(e.code === 'ArrowLeft' ? -1 : 1);
+      return;
+    }
     if (this.driving()) {
       if (e.code === 'KeyV') this.toggleCarView();
       return;
@@ -1314,10 +1329,194 @@ export class GameEngine {
     this.watchId = mates[(i + 1) % mates.length].id;
   }
 
-  /** Open or close a door quietly, grab the zip line, or get in and out of a car. */
+  private temporal: Temporal | null = null;
+  private consoleRig?: TemporalConsole;
+
+  private resetTemporal(): void {
+    if (this.temporal?.selecting) this.viewmodel.acts.stop();
+    this.temporal = this.bomb && this.settings.timeMachine ? new Temporal(this.settings.mode === 'FFA') : null;
+    this.consoleRig?.dispose();
+    this.consoleRig = this.temporal ? new TemporalConsole(this.scene) : undefined;
+    for (const b of this.bots.bots) {
+      b.operating = false;
+      b.handling = b.timeSpeed = 1;
+    }
+  }
+
+  private get powered() {
+    return !!this.temporal && this.combatLive && (!this.settings.nuclearEvent || this.bomb?.phase === 'frozen');
+  }
+
+  private get atDial() {
+    return (
+      !!this.temporal &&
+      this.alive &&
+      this.combatLive &&
+      !this.driving() &&
+      !this.body.climb &&
+      inReach(this.body.pos, this.baseYaw)
+    );
+  }
+
+  cancelDial(): void {
+    if (!this.temporal?.selecting) return;
+    this.temporal.cancel();
+    this.viewmodel.acts.releaseDial();
+  }
+
+  turnDial(step: -1 | 1): void {
+    if (!this.temporal?.selecting || this.paused) return;
+    this.temporal.choose(step);
+    this.sound.clockTick(0.45);
+  }
+
+  private useDial(t: Temporal): void {
+    if (!this.powered || this.reloadTimer > 0 || this.grenadeThrowing) return;
+    if (this.activeGrenade) this.switchWeapon(this.weaponId);
+    if (t.selecting) {
+      if (t.engage('CT')) {
+        this.viewmodel.acts.releaseDial();
+        this.sound.chime(0, 0);
+      }
+    } else if (t.begin(PLAYER_REF)) {
+      this.scoped = this.pendingRescope = 0;
+      this.fireHeld = this.zoomHeld = this.rmbHeld = false;
+      this.viewmodel.acts.start('dial', {
+        at: (out) => {
+          if (this.consoleRig) out.copy(this.consoleRig.hand);
+        },
+      });
+      this.sound.clockTick(0.5);
+    }
+  }
+
+  private stepTemporal(t: Temporal, dt: number): void {
+    if (
+      t.selecting &&
+      (!this.atDial ||
+        t.elapsed >= 9 ||
+        this.touchMoveActive ||
+        this.jumpQueued ||
+        ['KeyW', 'KeyA', 'KeyS', 'KeyD'].some((k) => this.keys.has(k)))
+    )
+      this.cancelDial();
+    if (!this.powered) return;
+    const started = t.tick(dt);
+    if (started) this.sound.clockTick(1);
+    else if (t.remaining > 0 && t.remaining <= dt) this.sound.clockTick(0.38);
+    const player = this.body;
+    if (!this.alive || this.driving() || player.climb || this.mansion!.reactive.zip >= 0)
+      t.history.delete(PLAYER_REF);
+    else {
+      if (t.sampling && t.effect !== 2)
+        t.record(PLAYER_REF, {
+          ...player.pos,
+          yaw: this.baseYaw,
+          pitch: this.basePitch,
+          health: this.health,
+          crouch: player.crouching ? 1 : 0,
+          phase: this.playerPhase,
+          speed: horizSpeed(player.vel),
+          weapon: this.weaponId,
+        });
+      if (started && t.effect === 2 && t.friendly(PLAYER_REF, 'CT'))
+        this.health = t.restored(PLAYER_REF, this.health);
+    }
+
+    // Send one idle patrol per side. Combat and evacuation retain priority.
+    if (t.ready && t.seekIn <= 0) {
+      t.seekIn = 3;
+      for (const side of ['CT', 'T'] as const) {
+        const b = this.bots.bots.find((b) => b.team === side && b.alive && !b.hasTarget && b.state === 'PATROL');
+        if (b) this.bots.sendTo(b, 0, 0, -9.6);
+      }
+    }
+    for (const b of this.bots.bots) {
+      b.timeSpeed = t.speed(b.id, b.team);
+      b.handling = t.handling(b.id, b.team);
+      const eligible = b.alive && !b.hasTarget && b.blindedT <= 0 && b.reloadT <= 0 && inReach(b.pos);
+      if (t.operator === b.id && !eligible) t.cancel();
+      if (eligible && t.ready && t.begin(b.id)) {
+        const close = this.bots.bots.some(
+          (o) => o.alive && o.team !== b.team && Math.hypot(o.pos.x - b.pos.x, o.pos.z - b.pos.z) < 9,
+        );
+        const choice =
+          t.restored(b.id, b.health) > b.health
+            ? 2
+            : close
+              ? 4
+              : b.mag < WEAPONS[b.weapon].mag / 2
+                ? 1
+                : b.id % 2
+                  ? 3
+                  : 0;
+        if (choice !== t.last) t.index = choice;
+      }
+      if (t.operator === b.id && t.elapsed >= 2 && t.engage(b.team)) this.sound.chime(0, 0);
+      b.operating = t.operator === b.id;
+      if (!b.alive) {
+        t.history.delete(b.id);
+        continue;
+      }
+      if (t.sampling && t.effect !== 2)
+        t.record(b.id, {
+          ...b.pos,
+          yaw: b.yaw,
+          pitch: b.pitch,
+          health: b.health,
+          crouch: b.crouch,
+          phase: b.phase,
+          speed: horizSpeed(b.vel),
+          weapon: b.weapon,
+        });
+      if (started && t.effect === 2 && t.friendly(b.id, b.team)) b.health = t.restored(b.id, b.health);
+    }
+  }
+
+  private rewindPositions(t: Temporal): void {
+    const seconds = Math.min(3, (0.6 - t.remaining + FIXED_DT) * 5);
+    const rewind = (id: number, pos: { x: number; y: number; z: number }, height: number) => {
+      const p = t.past(id, seconds);
+      if (
+        !p ||
+        !bodyFree(
+          solidsNear(SOLIDS, p.x, p.z),
+          p.x,
+          p.y + 0.02,
+          p.z,
+          id === PLAYER_REF ? PLAYER_RADIUS : BOT_RADIUS,
+          height,
+        )
+      )
+        return;
+      pos.x = p.x;
+      pos.y = p.y;
+      pos.z = p.z;
+    };
+    if (this.alive && !t.friendly(PLAYER_REF, 'CT') && !this.driving() && !this.body.climb) {
+      rewind(PLAYER_REF, this.body.pos, this.body.height);
+      this.body.vel.x = this.body.vel.y = this.body.vel.z = 0;
+    }
+    for (const b of this.bots.bots) if (b.alive && !t.friendly(b.id, b.team)) rewind(b.id, b.pos, b.height);
+  }
+
+  private drawTemporal(dt: number): void {
+    const t = this.temporal,
+      rig = this.consoleRig;
+    if (!rig || !t) return;
+    this.viewmodel.acts.dialAngle = rig.update(t, this.powered, dt, this.bomb?.phase === 'siren');
+    if (!this.powered || t.effect !== 3 || this.replay) return;
+    const dim = t.friendly(PLAYER_REF, 'CT');
+    const self = t.past(PLAYER_REF, 2);
+    if (this.alive && self && Math.hypot(self.x - this.body.pos.x, self.z - this.body.pos.z) > 0.8)
+      rig.echo(t, PLAYER_REF, 'CT', dt, dim);
+    for (const b of this.bots.bots) if (b.alive) rig.echo(t, b.id, b.team, dt, dim);
+  }
+
   useThing(): void {
     if (this.paused || !this.alive || this.body.climb || this.finaleWinner || !this.mansion) return;
     if (this.grenadeFuse !== null) return;
+    if (this.atDial && this.temporal) return this.useDial(this.temporal);
     const was = this.driving();
     this.mansion.use();
     // Out of the car is a new place, not a very fast walk.
@@ -1381,7 +1580,11 @@ export class GameEngine {
 
   /** Hands full or head under water: no shooting, no throwing. */
   private handsBusy(): boolean {
-    return this.body.climb !== null || (this.mansion !== null && (this.mansion.underwater || this.mansion.reactive.zip >= 0 || this.driving()));
+    return (
+      !!this.temporal?.selecting ||
+      this.body.climb !== null ||
+      (this.mansion !== null && (this.mansion.underwater || this.mansion.reactive.zip >= 0 || this.driving()))
+    );
   }
 
   private fireBolt(): void {
@@ -1421,6 +1624,7 @@ export class GameEngine {
       this.requestLock();
       return;
     }
+    if (this.temporal?.selecting) return;
     if (!this.alive && !this.finaleWinner) this.watchNext();
     if (!this.alive || this.finaleWinner) return;
     if (this.stopwatchOut) {
@@ -1495,6 +1699,7 @@ export class GameEngine {
     const now = performance.now();
     if (now - this.lastWheelAt < WHEEL_DEBOUNCE_MS) return;
     this.lastWheelAt = now;
+    if (this.temporal?.selecting) return this.turnDial(e.deltaY > 0 ? 1 : -1);
     if (this.weaponId === KNIFE) {
       this.switchWeapon(this.gunInHand());
       return;
@@ -1536,7 +1741,14 @@ export class GameEngine {
   }
 
   private switchWeapon(id: WeaponId): void {
-    if (!this.alive || this.grenadeFuse !== null || this.grenadeThrowing || this.silly === 'stopwatch') return;
+    if (
+      this.temporal?.selecting ||
+      !this.alive ||
+      this.grenadeFuse !== null ||
+      this.grenadeThrowing ||
+      this.silly === 'stopwatch'
+    )
+      return;
     const leavingGrenade = this.activeGrenade !== null || this.stopwatchOut;
     if (this.stopwatchOut && !this.canUse(id)) return;
     this.stopwatchOut = false;
@@ -1565,7 +1777,8 @@ export class GameEngine {
     this.boltTimer = 0;
     this.reloadTimer = 0;
     this.viewmodel.cancelReload();
-    this.fireCooldown = Math.max(0.22, WEAPONS[id].drawTime * 0.55);
+    this.fireCooldown =
+      Math.max(0.22, WEAPONS[id].drawTime * 0.55) / (this.temporal?.handling(PLAYER_REF, 'CT') ?? 1);
     this.shotIndex = 0;
     this.recoilHeat = 0;
     this.viewmodel.setWeapon(id, this.silenced);
@@ -1630,7 +1843,14 @@ export class GameEngine {
 
   /** Equip a specific grenade (`'he' | 'flash' | 'smoke' | 'fire'`) if the player carries >= 1. */
   equipGrenade(kind: GrenadeKind): boolean {
-    if (!this.alive || this.grenadeFuse !== null || this.grenadeThrowing || this.silly === 'stopwatch') return false;
+    if (
+      this.temporal?.selecting ||
+      !this.alive ||
+      this.grenadeFuse !== null ||
+      this.grenadeThrowing ||
+      this.silly === 'stopwatch'
+    )
+      return false;
     if (this.grenadeCounts[kind] <= 0) return false;
     if (this.activeGrenade === kind) return true;
     this.keepShell();
@@ -2087,6 +2307,7 @@ export class GameEngine {
   }
 
   private startReload(): void {
+    if (this.temporal?.selecting) return;
     if (!this.alive || this.activeGrenade !== null || this.grenadeThrowing) return;
     const spec = WEAPONS[this.weaponId];
     if (this.reloadTimer > 0) return;
@@ -3157,6 +3378,7 @@ export class GameEngine {
     const { hpLoss, armorLoss } = computeArmorDamage(amount, this.armor, pen, isLeg);
     this.armor = Math.max(0, this.armor - armorLoss);
     const before = this.health;
+    if (hpLoss > 0) this.cancelDial();
     this.health -= hpLoss;
     /* Your own frag is neither a kill credit nor an assist: crediting it inflated
        DMG, and logging it wrote YOU into your own hurt list — so a bot that
@@ -3263,6 +3485,10 @@ export class GameEngine {
     const { hpLoss, armorLoss } = computeArmorDamage(amount, target.armor, pen, isLeg);
     target.armor = Math.max(0, target.armor - armorLoss);
     const before = target.health;
+    if (hpLoss > 0 && this.temporal?.operator === target.id) {
+      this.temporal.cancel();
+      target.operating = false;
+    }
     target.health -= hpLoss;
     target.hitFlinch = headshot || (!isBlast && spec.id === 5) ? 1.0 : 0.72;
     /* A body cannot damage-credit or assist itself. */
@@ -3679,7 +3905,7 @@ export class GameEngine {
 
     if (this.roundState === 'ROUND_OVER') {
       this.roundOverT -= dt;
-      this.bomb?.updateBreak(dt, this.matchProgress());
+      if (this.settings.nuclearEvent) this.bomb?.updateBreak(dt, this.matchProgress());
       if (this.roundOverT <= 0) this.beginNextRound();
       return;
     }
@@ -3716,7 +3942,10 @@ export class GameEngine {
           this.sound.roundBell(false);
         }
         this.roundState = 'ROUND_OVER';
-        this.roundOverT = Math.max(ROUND_BREAK, this.bomb?.roundDecided(this.matchProgress()) ?? 0);
+        this.roundOverT = Math.max(
+          ROUND_BREAK,
+          this.settings.nuclearEvent ? (this.bomb?.roundDecided(this.matchProgress()) ?? 0) : 0,
+        );
       }
       return;
     }
@@ -3741,7 +3970,7 @@ export class GameEngine {
       return;
     }
 
-    this.bomb?.update(dt, this.matchProgress());
+    if (this.settings.nuclearEvent) this.bomb?.update(dt, this.matchProgress());
 
     if (!this.alive) {
       this.respawnIn -= dt;
@@ -3889,6 +4118,7 @@ export class GameEngine {
     const before = ACTIVE_MAP;
     setMapStage(stage);
     if (ACTIVE_MAP === before) return;
+    this.temporal?.history.clear();
     // The ground they burned on may be gone.
     this.fires.clear();
     this.world.solids = SOLIDS;
@@ -3939,6 +4169,12 @@ export class GameEngine {
     this.pendingRescope = 0;
     this.clearPlayerFlash();
     this.onFinale?.();
+    if (this.bomb && !this.settings.nuclearEvent) {
+      // Preserve the best-play replay even when the mansion stays intact.
+      this.bomb.phase = 'over';
+      if (!this.startReplay()) this.endMatch(winner);
+      return;
+    }
     this.bomb?.startFinale(this.silly === 'bomb-first' || (this.mansion?.secrets.rewindDue ?? false));
   }
 
@@ -3956,11 +4192,16 @@ export class GameEngine {
 
   /** Bomb first: the house is already gone when the match opens. */
   private applySilly(): void {
-    if (this.silly !== 'bomb-first') return;
+    if (!this.settings.nuclearEvent || this.silly !== 'bomb-first') return;
     this.changeStage(4);
     this.spawnPlayer(true);
     this.buildBots();
     this.tell('BOMB FIRST', 'Time runs backwards. The match ends with the house whole.', 8);
+  }
+
+  private createTimeline(): BombEvent {
+    const mode = this.silly === 'broken' ? 'broken' : this.silly === 'bomb-first' ? 'reversed' : 'normal';
+    return new BombEvent((cue, slip) => this.onBombCue(cue, slip), mode);
   }
 
   private resetBomb(): void {
@@ -4123,6 +4364,7 @@ export class GameEngine {
   }
 
   private startNewRound(): void {
+    this.resetTemporal();
     this.spawnPlayer(true);
     this.refillAll();
     this.killfeed.length = 0;
@@ -4172,6 +4414,7 @@ export class GameEngine {
       this.stepReplay(dt);
       return;
     }
+    if (this.temporal) this.stepTemporal(this.temporal, dt);
     const after = this.bomb?.phase === 'blast' || this.bomb?.phase === 'frozen' || this.bomb?.phase === 'finale';
     this.body.floaty = this.silly === 'moon' && after;
     if (this.silly === 'stopwatch' && this.alive && !this.stopwatchOut && !this.finaleWinner) this.drawStopwatch();
@@ -4244,9 +4487,10 @@ export class GameEngine {
       this.pendingRescope = 0;
     }
 
-    this.stepShotgun(dt);
+    const handling = this.temporal?.handling(PLAYER_REF, 'CT') ?? 1;
+    this.stepShotgun(this.viewmodel.shotgun.loading ? dt * handling : dt);
     if (this.reloadTimer > 0 && spec.id !== SHOTGUN) {
-      this.reloadTimer -= dt;
+      this.reloadTimer -= dt * handling;
       if (this.reloadTimer <= 0) {
         const need = spec.mag - this.mag;
         const take = Math.min(need, this.reserve);
@@ -4303,12 +4547,13 @@ export class GameEngine {
       mi.wishX = wishX;
       mi.wishZ = wishZ;
       const wading = this.body.grounded && isWet(this.body.pos.x, this.body.pos.y, this.body.pos.z);
-      mi.wishSpeed = spec.maxSpeed * analog * stunSlow * (wading ? WADE_SPEED : 1);
+      const timeSpeed = this.temporal?.speed(PLAYER_REF, 'CT') ?? 1;
+      mi.wishSpeed = spec.maxSpeed * timeSpeed * analog * stunSlow * (wading ? WADE_SPEED : 1);
       mi.jump = this.jumpQueued;
       mi.crouch = crouch;
       mi.walk = walk;
       mi.scoped = this.scoped > 0;
-      mi.maxSpeed = spec.maxSpeed;
+      mi.maxSpeed = spec.maxSpeed * timeSpeed;
       const pos = this.body.pos;
       mi.agile = ACTIVE_MAP.lively;
       mi.grab = this.keys.has('Space');
@@ -4482,6 +4727,7 @@ export class GameEngine {
     w.frags = this.grenades.liveFrags();
     if (this.combatLive) {
       this.bots.update(dt, w);
+      if (this.temporal?.effect === 2) this.rewindPositions(this.temporal);
     } else {
       /* Round break: the fight is frozen, but downed bodies still finish falling. */
       for (let i = 0; i < this.bots.bots.length; i++) {
@@ -4752,8 +4998,22 @@ export class GameEngine {
     else if (this.finaleWinner) this.finaleCamera();
     else this.watchCamera();
 
-    const targetFov = this.finaleWinner ? 62 : this.driving() ? (this.touchMode ? this.hipFov() + 8 : Math.max(68, this.settings.baseFov - 6)) + (this.mansion?.vehicles.kmh() ?? 0) * 0.09 : this.effectiveFov();
-    this.currentFov += (targetFov - this.currentFov) * (1 - Math.exp(-(this.mansion?.fleet.gliding ? 5 : 22) * dt));
+    const boost =
+      !this.settings.reducedFx &&
+      !this.settings.calmHud &&
+      !this.scoped &&
+      this.temporal?.speed(PLAYER_REF, 'CT') === 1.2 &&
+      horizSpeed(this.body.vel) > 2
+        ? 2
+        : 0;
+    const targetFov = this.finaleWinner
+      ? 62
+      : this.driving()
+        ? (this.touchMode ? this.hipFov() + 8 : Math.max(68, this.settings.baseFov - 6)) +
+          (this.mansion?.vehicles.kmh() ?? 0) * 0.09
+        : this.effectiveFov() + boost;
+    this.currentFov +=
+      (targetFov - this.currentFov) * (1 - Math.exp(-(this.mansion?.fleet.gliding ? 5 : 22) * dt));
     if (Math.abs(this.currentFov - this.camera.fov) > 0.01) {
       this.camera.fov = this.currentFov;
       this.camera.updateProjectionMatrix();
@@ -4816,7 +5076,9 @@ export class GameEngine {
         this.grenadeThrowing ? Math.min(1, this.grenadeThrowT / GRENADE_THROW_TIME) : 0,
       );
     }
+    this.drawTemporal(dt);
     const vm = this.vmStateScratch;
+    vm.handling = this.temporal?.handling(PLAYER_REF, 'CT') ?? 1;
     vm.speed = horizSpeed(this.body.vel);
     vm.grounded = this.body.grounded;
     vm.crouching = this.body.crouching;
@@ -4886,6 +5148,10 @@ export class GameEngine {
       }
       const camDist = Math.hypot(bx - px, bz - pz);
 
+      bp.consoleHand =
+        b.operating || (this.temporal?.owner === b.id && this.temporal.warning > 1.75)
+          ? this.consoleRig?.hand
+          : undefined;
       bp.x = bx;
       bp.y = b.viewY;
       bp.z = bz;
@@ -5548,6 +5814,7 @@ export class GameEngine {
   }
 
   pause(): void {
+    this.cancelDial();
     if (this.paused) return;
     this.paused = true;
     this.pausedRenderDirty = true;
@@ -5637,6 +5904,7 @@ export class GameEngine {
     this.buildBots();
     this.viewmodel.setWeapon(this.weaponId, this.silenced);
     this.applySilly();
+    this.resetTemporal();
   }
 
   restart(): void {
@@ -5686,6 +5954,7 @@ export class GameEngine {
       sprintAid: false,
     };
     const needsRebuild =
+      safeNext.nuclearEvent !== this.settings.nuclearEvent ||
       safeNext.botCount !== this.settings.botCount ||
       safeNext.allyBots !== this.settings.allyBots ||
       safeNext.enemyBots !== this.settings.enemyBots ||
@@ -5698,7 +5967,13 @@ export class GameEngine {
       safeNext.startWeapon !== this.settings.startWeapon;
 
     if (safeNext.graphics !== this.settings.graphics) this.eased = 0;
+    const machineChanged = this.settings.timeMachine !== safeNext.timeMachine;
+    if (this.bomb && safeNext.nuclearEvent !== this.settings.nuclearEvent) {
+      this.silly = safeNext.silly;
+      this.bomb = this.createTimeline();
+    }
     this.settings = safeNext;
+    if (machineChanged && !needsRebuild) this.resetTemporal();
     this.perfProfile = this.profileFor(safeNext.graphics);
     const aniso = Math.min(
       this.perfProfile.anisotropyCap,
@@ -5974,7 +6249,10 @@ export class GameEngine {
     t.reloadTime = this.reloadTotal;
     const m = this.mansion;
     t.inside = m?.vehicles.inside ?? false;
-    t.use = m?.prompt() ?? null;
+    t.use =
+      this.atDial && this.powered && (this.temporal?.ready || this.temporal?.selecting)
+        ? 'machine'
+        : (m?.prompt() ?? null);
     t.ledge = m ? m.ledge() !== null : false;
     t.watch = m?.stopwatch.heldByPlayer && !this.stopwatchOut ? m.stopwatch.bolts : 0;
     return t;
@@ -5984,6 +6262,10 @@ export class GameEngine {
   getSnapshot(includeScoreboard = false): HudSnapshot {
     const spec = WEAPONS[this.weaponId];
     const mansion = this.mansion?.hud(this.stopwatchOut) ?? null;
+    if (mansion && this.temporal && !this.replay && this.combatLive) {
+      mansion.temporal = this.temporal.hud(this.atDial, this.powered);
+      if (this.atDial) mansion.prompt = null;
+    }
     const sw = mansion?.stopwatch?.out ? mansion.stopwatch : null;
     const radar: RadarBlip[] = [];
     radar.push({
@@ -6186,6 +6468,7 @@ export class GameEngine {
     this.grenades.dispose();
     this.fragWarning.dispose();
     this.still?.dispose();
+    this.consoleRig?.dispose();
     this.mansion?.dispose();
     disposeGrenadeTemplates();
     this.screenFxListeners.clear();

@@ -235,6 +235,54 @@ export function BotControls({ settings, onChange }: {
 
 type PauseSettingsTab = 'match' | 'controls' | 'system' | 'mobile';
 
+export function EventSettings({
+  settings,
+  onChange,
+  paused = false,
+}: {
+  settings: MatchSettings;
+  onChange: (s: MatchSettings) => void;
+  paused?: boolean;
+}) {
+  if (settings.map !== 'long-second') return null;
+  return (
+    <>
+      <SettingRow
+        label="Nuclear event"
+        hint={paused ? 'Changing this restarts the match' : 'Siren, detonation and frozen mansion'}
+      >
+        <Segmented<'on' | 'off'>
+          value={settings.nuclearEvent ? 'on' : 'off'}
+          onChange={(v) =>
+            onChange({
+              ...settings,
+              nuclearEvent: v === 'on',
+              silly: v === 'off' && settings.silly !== 'stopwatch' ? 'off' : settings.silly,
+            })
+          }
+          options={[
+            { label: 'ON', value: 'on' },
+            { label: 'OFF', value: 'off' },
+          ]}
+        />
+      </SettingRow>
+      <SettingRow
+        label="Time machine"
+        hint={settings.nuclearEvent ? 'Available after the blast' : 'Available from the start'}
+      >
+        <Segmented<'on' | 'off'>
+          value={settings.timeMachine ? 'on' : 'off'}
+          onChange={(v) => onChange({ ...settings, timeMachine: v === 'on' })}
+          options={[
+            { label: 'ON', value: 'on' },
+            { label: 'OFF', value: 'off' },
+          ]}
+        />
+      </SettingRow>
+    </>
+  );
+}
+
 /**
  * Compact tabbed settings panel used inside the in-match `PauseMenu`.
  * Preserves live in-match weapon finish, optic, aim, graphics, audio & touch controls.
@@ -418,6 +466,7 @@ export function SettingsPanel({
 
       {activeTab === 'match' && (
         <div className="divide-y divide-[rgba(255,255,255,0.05)]">
+          <EventSettings settings={settings} onChange={onChange} paused />
           <SettingRow label="Mode">
             <Segmented<MatchMode>
               value={settings.mode}

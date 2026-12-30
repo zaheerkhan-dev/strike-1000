@@ -233,6 +233,9 @@ const T_NAMES = [
 ];
 
 export interface Bot {
+  timeSpeed?: number;
+  handling?: number;
+  operating?: boolean;
   id: number;
   name: string;
   team: Team;
@@ -386,6 +389,7 @@ export interface Bot {
 }
 
 export interface BotWorld {
+  hasEcho?: (target: Bot | null) => boolean;
   solids: AABB[];
   playerPos: V3;
   playerHeight: number;
@@ -975,6 +979,8 @@ export class BotController {
       const off = Math.abs(angDelta(bot.yaw, Math.atan2(bot.pos.x - best.x, bot.pos.z - best.z)));
       const small = best.height < BOT_HEIGHT * 0.85 || !best.chestVisible ? 0.3 : 0;
       bot.reactionT = p.reaction * (0.8 + Math.random() * 0.45) * (1 + Math.min(1, best.dist / 45) * 0.7 + Math.min(1, off) * 0.4 + small);
+      // A delayed double costs a moment to identify on first sight.
+      if (world.hasEcho?.(best.bot)) bot.reactionT += 0.38;
       if (bot.weapon === 5) bot.reactionT += p.reaction * 0.8;
       bot.aimT = 0;
       bot.aimWay = Math.random() * Math.PI * 2;
@@ -1136,7 +1142,7 @@ export class BotController {
   }
 
   private moveTowards(bot: Bot, tx: number, tz: number, wanted: number, dt: number): boolean {
-    const speed = isWet(bot.pos.x, bot.pos.y, bot.pos.z) ? wanted * WADE_SPEED : wanted;
+    const speed = wanted * (bot.timeSpeed ?? 1) * (isWet(bot.pos.x, bot.pos.y, bot.pos.z) ? WADE_SPEED : 1);
     const dx = tx - bot.pos.x;
     const dz = tz - bot.pos.z;
     const d = Math.hypot(dx, dz);
@@ -1690,6 +1696,13 @@ export class BotController {
         continue;
       }
 
+      if (bot.operating) {
+        bot.vel.x = bot.vel.z = bot.moveAmt = 0;
+        const settle = 1 - Math.exp(-dt * 9);
+        bot.yaw += angDelta(bot.yaw, Math.atan2(bot.pos.x, bot.pos.z + 11)) * settle;
+        bot.pitch += (-0.38 - bot.pitch) * settle;
+        continue;
+      }
       /* -------------------------------------------- flashed / blinded AI */
       if (bot.blindedT > 0.12) {
         const specBlind = WEAPONS[bot.weapon];
@@ -1710,7 +1723,7 @@ export class BotController {
         bot.recoilHeat = Math.max(0, bot.recoilHeat - dt * 0.9);
         if (world.time - bot.lastShotAt > 0.32) bot.shotIndex = 0;
         if (bot.reloadT > 0) {
-          bot.reloadT -= dt;
+          bot.reloadT -= dt * (bot.handling ?? 1);
           if (bot.reloadT <= 0) {
             const need = specBlind.mag - bot.mag;
             const take = Math.min(need, bot.reserve);
@@ -1891,7 +1904,7 @@ export class BotController {
 
       /* ---------------------------------------------------- reload timer */
       if (bot.reloadT > 0) {
-        bot.reloadT -= dt;
+        bot.reloadT -= dt * (bot.handling ?? 1);
         if (bot.reloadT <= 0) {
           const need = spec.mag - bot.mag;
           const take = Math.min(need, bot.reserve);

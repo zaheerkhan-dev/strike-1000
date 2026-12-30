@@ -2,6 +2,7 @@
  * HUD of the mansion map: the marker that says where the action is, dares and
  * event lines, breath, the use key, the Stopwatch, and the death screen.
  */
+import { abilities, type TemporalHud } from '../game/systems/temporal';
 import { useEffect, useRef, type CSSProperties } from 'react';
 import type { GameEngine } from '../game/engine/game-engine';
 import type { HudSnapshot, WeaponId } from '../game/types';
@@ -62,7 +63,61 @@ function Key({ children }: { children: string }) {
   return <span className="rounded-[3px] bg-[rgba(255,255,255,0.16)] px-1.5 py-[1px] font-mono-t text-[11px] font-semibold text-white">{children}</span>;
 }
 
-const USES = { door: 'Open', close: 'Close', zip: 'Zip line', drive: 'Drive', crate: 'Open supply crate' } as const;
+function MachineStatus({ state: s, compact }: { state: TemporalHud; compact: boolean }) {
+  const a = abilities[s.index];
+  const selecting = s.mode === 'select';
+  const live = s.mode === 'warning' || s.mode === 'active';
+  const color = live && !s.friendly ? '#efab85' : '#94dfcb';
+  const remaining = Math.ceil(s.seconds);
+  const title = live || selecting ? a.name : 'Time machine';
+  const side = s.friendly ? (s.ffa ? 'Yours' : 'Allied') : 'Enemy';
+  const label = live
+    ? `${side} · ${s.friendly ? a.ally : a.enemy} · ${s.mode === 'warning' ? 'in ' : ''}${remaining}s`
+    : s.mode === 'waiting'
+      ? 'Offline until detonation'
+      : s.mode === 'busy'
+        ? 'In use'
+        : s.mode === 'charging'
+          ? `Charging · ${remaining}s`
+          : selecting
+            ? `${s.ffa ? 'You' : 'Allies'} · ${a.ally}    /    Enemies · ${a.enemy}`
+            : compact
+              ? 'Tap the clock to operate'
+              : 'E  ·  Operate';
+  return (
+    <div
+      className="absolute left-1/2 -translate-x-1/2 rounded-md bg-[#0c1518]/80 px-5 py-2 text-center text-[12px] text-stone-100 backdrop-blur-sm"
+      style={{ top: compact ? '21%' : '17%', width: 'max-content', maxWidth: '88vw' }}
+    >
+      <div className="text-[11px] font-semibold uppercase tracking-[0.17em]" style={{ color }}>
+        {title}
+        {selecting && (s.index === 2 ? ' · Instant' : ` · ${a.duration}s`)}
+      </div>
+      <div className="mt-0.5 whitespace-pre-wrap">{label}</div>
+      {selecting && (
+        <div className="mt-1 text-[11px] text-stone-300">
+          {compact
+            ? 'Next · Clock to engage · Move to cancel'
+            : 'Scroll or ← → to choose   ·   E to engage   ·   Move to cancel'}
+        </div>
+      )}
+      {(live || selecting) && (
+        <div className="mt-1.5 h-px bg-white/15">
+          <div
+            style={{
+              background: color,
+              height: 1,
+              width:
+                100 * Math.min(1, s.seconds / (selecting ? 0.8 : s.mode === 'warning' ? 2 : a.duration)) + '%',
+            }}
+          />
+        </div>
+      )}
+    </div>
+  );
+}
+
+const USES = { machine: 'Operate', door: 'Open', close: 'Close', zip: 'Zip line', drive: 'Drive', crate: 'Open supply crate' } as const;
 const LEDGES = { up: 'Climb', over: 'Jump over' } as const;
 
 export function MansionHud({ snap, engine, compact }: { snap: HudSnapshot; engine: GameEngine; compact: boolean }) {
@@ -78,7 +133,8 @@ export function MansionHud({ snap, engine, compact }: { snap: HudSnapshot; engin
           style={{ background: 'radial-gradient(circle at 50% 42%, rgba(28,132,146,0.34), rgba(5,42,58,0.82) 100%)' }}
         />
       )}
-      <Marker engine={engine} />
+      {!m.temporal && <Marker engine={engine} />}
+      {m.temporal && <MachineStatus state={m.temporal} compact={compact} />}
 
       {/* breath: only when it matters */}
       {m.breath < 1 && snap.alive && (
@@ -91,7 +147,7 @@ export function MansionHud({ snap, engine, compact }: { snap: HudSnapshot; engin
       )}
 
       {/* events and rewards: one line at a time */}
-      {m.line && (
+      {m.line && !m.temporal && (
         <div role="status" className={`absolute left-1/2 -translate-x-1/2 text-center ${compact ? 'top-[64px]' : 'top-[84px]'}`} style={SHADOW}>
           <div className={`font-heading whitespace-nowrap font-bold leading-tight ${compact ? 'text-[15px]' : 'text-[20px]'}`} style={{ color: m.line.reward ? '#ffd166' : '#ffffff' }}>
             {m.line.title}
@@ -147,7 +203,7 @@ export function MansionHud({ snap, engine, compact }: { snap: HudSnapshot; engin
           {use && <span className="flex items-center gap-1.5"><Key>E</Key>{USES[use]}</span>}
           {ledge && !use && <span className="flex items-center gap-1.5"><Key>Space</Key>{LEDGES[ledge]}</span>}
           {use === 'door' && <span className="flex items-center gap-1.5"><Key>F</Key>Kick in</span>}
-          {m.stopwatch && !m.stopwatch.out && m.stopwatch.bolts > 0 && use !== 'door' && (
+          {!m.temporal && m.stopwatch && !m.stopwatch.out && m.stopwatch.bolts > 0 && use !== 'door' && (
             <span className="flex items-center gap-1.5"><Key>F</Key>Stopwatch ({m.stopwatch.bolts})</span>
           )}
         </div>

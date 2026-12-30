@@ -44,6 +44,7 @@ interface Build {
 const WEAPON_IDS: readonly WeaponId[] = WEAPON_ORDER;
 
 export interface VmState {
+  handling?: number;
   speed: number;
   grounded: boolean;
   crouching: boolean;
@@ -608,7 +609,7 @@ export class ViewModel {
     if (this.fireRecentT > 0) this.fireRecentT = Math.max(0, this.fireRecentT - dt);
 
     /* draw with natural wrist roll settle */
-    if (this.drawT < 1) this.drawT = Math.min(1, this.drawT + dt / Math.max(0.05, this.drawDur));
+    if (this.drawT < 1) this.drawT = Math.min(1, this.drawT + dt * (s.handling ?? 1) / Math.max(0.05, this.drawDur));
     const drawEase = 1 - Math.pow(1 - this.drawT, 3);
     const drawRem = 1 - drawEase;
     const drawDrop = drawRem * 0.38;
@@ -627,7 +628,7 @@ export class ViewModel {
     const isReloading = this.reloadT > 0 || (pump !== null && pump.raise > 0);
 
     if (this.reloadT > 0) {
-      this.reloadT += dt;
+      this.reloadT += dt * (s.handling ?? 1);
       const p = Math.min(1, this.reloadT / Math.max(0.1, this.reloadDur));
       activeReloadP = p;
 
@@ -839,7 +840,7 @@ export class ViewModel {
     const rig = this.ensureGrenadeRig(kind);
     this.solveWallTuck(dt, s.wallDist, this.grenadeBase.z, GRENADE_TIP);
 
-    if (this.drawT < 1) this.drawT = Math.min(1, this.drawT + dt / Math.max(0.05, this.drawDur));
+    if (this.drawT < 1) this.drawT = Math.min(1, this.drawT + dt * (s.handling ?? 1) / Math.max(0.05, this.drawDur));
     const drawEase = 1 - Math.pow(1 - this.drawT, 3);
     const drawDrop = (1 - drawEase) * 0.32;
 

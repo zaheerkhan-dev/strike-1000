@@ -279,7 +279,7 @@ export class Stopwatch {
 
   /** Bots hang two or three across the line to their target, then let go. */
   private botUse(dt: number, bot: Bot | undefined): void {
-    if (!bot || !bot.alive) return;
+    if (!bot || !bot.alive || bot.operating) return;
     const wait = (this.botWait.get(bot.id) ?? 0) - dt;
     this.botWait.set(bot.id, wait);
     if (wait > 0) return;

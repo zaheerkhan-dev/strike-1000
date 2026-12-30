@@ -69,6 +69,7 @@ const USES: Record<NonNullable<TouchState['use']>, { icon: Icon; name: string }>
   close: { icon: DoorClosed, name: 'Close the door' },
   zip: { icon: CableCar, name: 'Take the zip line' },
   drive: { icon: Car, name: 'Drive' },
+  machine: { icon: Timer, name: 'Operate the time machine' },
   crate: { icon: PackageOpen, name: 'Open the supply crate' },
 };
 
@@ -107,7 +108,7 @@ interface PadProps {
   /** Asks to be pressed. */
   urgent?: boolean;
   /** A small number in the corner. */
-  count?: number;
+  count?: number | string;
   onDown?: () => void;
   onUp?: () => void;
   onTap?: () => void;
@@ -611,7 +612,8 @@ export function TouchControls({
     <>
       {ts.use && <Pad key={`use-${ts.use}`} id="use" {...spot(0)} tone="use" icon={USES[ts.use].icon} name={USES[ts.use].name} onDown={() => engine.useThing()} onDrag={drag} />}
       {ts.use === 'door' && <Pad id="kick" {...spot(1)} tone="use" icon={KickIcon} name="Kick the door in" onDown={() => engine.kickOrStopwatch()} onDrag={drag} />}
-      {ts.use !== 'door' && ts.watch > 0 && <Pad id="stopwatch" {...spot(1)} tone="use" icon={Timer} name="Stopwatch" count={ts.watch} onDown={() => engine.toggleStopwatch()} onDrag={drag} />}
+      {ts.use === 'machine' && <Pad id="kick" {...spot(1)} tone="use" icon={ChevronRight} name="Next ability" count="Next" onDown={() => engine.turnDial(1)} onDrag={drag} />}
+      {ts.use !== 'machine' && ts.use !== 'door' && ts.watch > 0 && <Pad id="stopwatch" {...spot(1)} tone="use" icon={Timer} name="Stopwatch" count={ts.watch} onDown={() => engine.toggleStopwatch()} onDrag={drag} />}
     </>
   );
 

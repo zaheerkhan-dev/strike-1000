@@ -57,6 +57,7 @@ export interface MansionOptions extends SupplyOptions {
   scoped: () => boolean;
   /** Stopwatch party: everyone has one. */
   party?: boolean;
+  machineReady: () => boolean;
 }
 
 export class Mansion {
@@ -332,7 +333,10 @@ export class Mansion {
     if (this.phase === 'siren') return null;
     const s = this.stopwatch.spot();
     if (s) return { ...s, name: 'Stopwatch' };
-    return this.supplies.spot() ?? ACTIVE_MAP.hotspot;
+    const drop = this.supplies.spot();
+    if (drop) return drop;
+    if (this.opt.machineReady()) return { x: 0, y: 1.06, z: -10.33, name: 'Time machine' };
+    return ACTIVE_MAP.hotspot?.name === 'Time machine' ? null : ACTIVE_MAP.hotspot;
   }
 
   /** What the one marker points at. */

@@ -1464,6 +1464,7 @@ function gaitLeg(
 /* ---------------------------------------------------------------- model */
 
 export interface BotPose {
+  consoleHand?: THREE.Vector3;
   x: number;
   /** Feet height; 0 when left out. */
   y?: number;
@@ -1654,7 +1655,7 @@ export class BotModel {
   }
 
   /** `look`: which of the team's outfits this one wears. */
-  constructor(team: Team, initialWeapon: WeaponId = team === 'CT' ? 2 : 1, look = 0) {
+  constructor(team: Team, initialWeapon: WeaponId = team === 'CT' ? 2 : 1, look = 0, private readonly echo = false) {
     const mats = ensureMaterials();
     const tm = mats.teams[team];
     const geos = getTeamGeos(team);
@@ -1750,6 +1751,11 @@ export class BotModel {
 
     this.captureRigBase();
 
+    if (echo) {
+      this.shadow.visible = false;
+      this.ready = Promise.resolve();
+      return;
+    }
     // Stream high-detail rigged PBR character & GLB weapon asynchronously (instant procedural fallback)
     const pChar = loadSkinnedCharacter(team, look).then((cached) => {
       if (this.disposed || !cached) return;
@@ -1901,7 +1907,7 @@ export class BotModel {
     this.gunProcMesh.geometry = this.weaponSpec.geo;
     this.syncSocketWeaponOffsets();
     this.refreshWeaponVisual();
-    void this.ensureWeaponGlb(id);
+    if (!this.echo) void this.ensureWeaponGlb(id);
   }
 
   /** One piece from afar, all his parts close up. */
@@ -2020,7 +2026,7 @@ export class BotModel {
       return;
     }
     this.root.visible = true;
-    this.shadow.visible = true;
+    this.shadow.visible = !this.echo;
     this.lastSkipDetail = false;
     this.setSimple(p);
 
@@ -2031,6 +2037,7 @@ export class BotModel {
       this.skinned.setFarDetail(isFar);
 
       const ai = this.animInputScratch;
+      ai.consoleHand = p.consoleHand;
       ai.dt = p.dt ?? 0;
       ai.yaw = p.yaw;
       ai.pitch = p.pitch;
