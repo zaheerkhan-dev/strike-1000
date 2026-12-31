@@ -3,6 +3,7 @@
  * played from memory); this decides when, how loud, and from where. The bomb's
  * long story sounds and the few interface notes are still shaped live.
  */
+import type { Direction, stepPath } from './footfalls';
 import { Foley, type Play, type Sound, type Footing } from './foley';
 import { EngineVoice, type EngineState } from './engine-voice';
 import { FireVoice, type FireState } from './fire-voice';
@@ -372,23 +373,37 @@ export class SoundEngine {
     this.play('breath', 0.11, 0, { delay: 0.045, rate: 1.24, room: 0 });
   }
 
-  footstep(surface: Footing, gain: number, speed: number): void {
+  private contact(surface: Footing, direction: Direction, gain: number, pan: number, how: Play): void {
+    const climbing = direction === 'up';
+    const descending = direction === 'down';
+    const rate = (how.rate ?? 1) * (climbing ? 1.09 : descending ? 0.92 : 1);
+    const room = (how.room ?? 0) + (surface === 'stepStair' ? 0.12 : 0);
+    this.play(surface, gain * (climbing ? 0.85 : 1), pan, { ...how, rate, room });
+    if (surface === 'stepWet') return;
+    if (climbing) this.play('toeBrush', gain * 0.36, pan, { ...how, rate, delay: 0.035 });
+    if (descending) this.play('heel', gain * 0.72, pan, { ...how, rate });
+  }
+
+  footstep(surface: Footing, gain: number, speed: number, direction: Direction): void {
     this.left = !this.left;
     const side = this.left ? -1 : 1;
     const rate = 0.88 + Math.min(1, speed / 7) * 0.18 + side * 0.018;
-    this.play(surface, gain * (surface === 'stepWet' ? 0.24 : 0.21) * (0.89 + Math.random() * 0.2),
-      side * 0.105, { rate, room: this.sheltered ? 0.2 : 0.065 });
+    const level = gain * (surface === 'stepWet' ? 0.24 : 0.21) * (0.89 + Math.random() * 0.2);
+    this.contact(surface, direction, level, side * 0.105, { rate, room: this.sheltered ? 0.25 : 0.065 });
     this.play('cloth', gain * 0.031, side * 0.16, { rate, delay: 0.045, room: 0 });
   }
 
-  footstepAt(dist: number, pan: number, surface: Footing): void {
-    const gain = this.atten(dist, 4.5, 18) * 1.15;
+  footstepAt(path: ReturnType<typeof stepPath>, surface: Footing, direction: Direction): void {
+    const { dist, pan, far } = path;
+    const gain = this.atten(dist, 4.5, 18) * 1.15 * path.gain;
     if (gain <= 0.02) return;
     const nowMs = performance.now();
     if (nowMs - this.lastFootAtMs < 35 && dist > 6) return;
     this.lastFootAtMs = nowMs;
     const level = surface === 'stepWet' ? 0.36 : surface === 'stepGrass' ? 0.16 : 0.23;
-    this.play(surface, gain * level, pan, { far: dist / 21, room: 0.12 + dist * 0.012 });
+    const how = { far, room: 0.12 + dist * 0.012 };
+    this.contact(surface, direction, gain * level, pan, how);
+    if (path.overhead) this.play('overhead', gain * 0.16, pan, how);
   }
 
   land(intensity: number, surface: Footing): void {

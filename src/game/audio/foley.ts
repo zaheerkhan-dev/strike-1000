@@ -130,7 +130,7 @@ const gun = (o: Gun) => (): Cut => {
 const quietGun = (): Cut =>
   clack(clack(cut(0.35).hiss(0, 0.05, 0.75, 180, 3000, { to: 700 }).thump(0, 190, 80, 0.05, 0.35).drive(1.5), 0.022, 0.26), 0.05, 0.2, 0.7).hiss(0.02, 0.2, 0.05, 200, 1400);
 
-export type Footing = 'stepStone' | 'stepGrass' | 'stepGravel' | 'stepWood' | 'stepGlass' | 'stepWet';
+export type Footing = 'stepStair' | 'stepMetal' | 'stepStone' | 'stepGrass' | 'stepGravel' | 'stepWood' | 'stepGlass' | 'stepWet';
 
 const step = (surface: Footing) => (): Cut => {
   const soft = surface === 'stepGrass';
@@ -141,7 +141,21 @@ const step = (surface: Footing) => (): Cut => {
     .hiss(roll, 0.09, 0.32, 170, soft ? 920 : 2100, { attack: 0.009 })
     .hiss(roll + 0.026, 0.14, 0.095, 570, 3200, { attack: 0.018 });
   if (soft) return c.many(26, 0, 0.15, t => c.hiss(t, rnd(0.016, 0.05), rnd(0.03, 0.11), 950, 4700, { attack: 0.004 }));
-  if (surface === 'stepWood') return c.ring(0.005, 0.18, [[134, 0.14, 1], [268, 0.09, 0.55], [470, 0.05, 0.35]]).ring(roll, 0.08, WOOD);
+  if (surface === 'stepStair') {
+    // Hard sole on marble, with a short return from the riser.
+    return c.hiss(0.002, 0.024, 0.53, 650, 4800)
+      .hiss(0.026, 0.045, 0.25, 340, 2400)
+      .hiss(roll, 0.065, 0.2, 700, 3100, { to: 950 });
+  }
+  if (surface === 'stepMetal') return c.ring(0.002, 0.24, HEAVY_STEEL).ring(roll, 0.07, STEEL);
+  if (surface === 'stepWood') {
+    c.ring(0.005, 0.21, [[116, 0.19, 1], [268, 0.12, 0.55], [470, 0.05, 0.35]]).ring(roll, 0.09, WOOD);
+    // A board flexes under the toe as the weight rolls forward.
+    const pitch = rnd(310, 490);
+    for (let t = roll; t < roll + 0.075; t += rnd(0.009, 0.019)) {
+      c.ring(t, 0.031, [[pitch * (1 + t), 0.035, 1], [pitch * 2, 0.022, 0.4]]);
+    }
+  }
   if (surface === 'stepGlass') shards(c, 7, 0.01, 0.13, 0.075);
   if (surface === 'stepGravel' || surface === 'stepGlass') {
     c.many(22, 0, 0.14, t => c.hiss(t, rnd(0.008, 0.025), rnd(0.08, 0.26), 460, rnd(2100, 6500)));
@@ -211,6 +225,13 @@ const RECIPES = {
   thud: () => cut(0.25).thump(0, 120, 45, 0.11, 0.9).hiss(0, 0.05, 0.7, 90, 1100),
   flesh: () => cut(0.2).hiss(0, 0.035, 0.9, 200, 2400).thump(0, 180, 70, 0.06, 0.7).hiss(0.012, 0.05, 0.3, 700, 4200),
   helmet: () => cut(0.55).hiss(0, 0.008, 0.9, 1500, 12000).ring(0, 0.42, [[2140, 0.32, 1], [3390, 0.24, 0.7], [5020, 0.13, 0.5], [7100, 0.07, 0.3]]).thump(0, 210, 100, 0.04, 0.4),
+  stepStair: step('stepStair'),
+  stepMetal: step('stepMetal'),
+  toeBrush: () => cut(0.18).hiss(0, 0.12, 0.5, 550, 3200, { attack: 0.018, to: 1150 }),
+  heel: () => cut(0.25).hiss(0, 0.06, 0.8, 120, 1300).thump(0.002, 145, 62, 0.105, 0.46)
+    .hiss(0.035, 0.13, 0.34, 100, 660, { attack: 0.01 }),
+  overhead: () => cut(0.38).hiss(0, 0.18, 1, 50, 580, { attack: 0.009, to: 210 })
+    .ring(0.008, 0.11, [[84, 0.22, 1], [159, 0.14, 0.8], [263, 0.1, 0.5]]),
   stepStone: step('stepStone'),
   stepGrass: step('stepGrass'),
   stepGlass: step('stepGlass'),
@@ -377,7 +398,7 @@ export class Foley {
     const back = ctx.createGain();
     back.gain.value = 0.55;
     this.room.connect(back).connect(out);
-    void this.loadLayers('boots', 0.3, 8, ['stepStone', 'stepGrass', 'stepWood', 'stepGlass', 'stepGravel']);
+    void this.loadLayers('boots', 0.3, 8, ['stepStair', 'stepMetal', 'stepStone', 'stepGrass', 'stepWood', 'stepGlass', 'stepGravel']);
     void this.loadLayers('door', 0.75, 2, ['latch', 'shut']);
   }
 

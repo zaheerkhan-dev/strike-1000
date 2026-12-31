@@ -136,6 +136,7 @@ import { ViewModel, type VmState } from '../renderer/viewmodel';
 import { GRENADE_FUSES, GrenadeSystem } from '../systems/grenade-system';
 import { FireBombs } from '../systems/fire-bomb';
 import { PULL_START, SWAP_OUT, SEATED } from '../renderer/reload-timeline';
+import { Gait, stepPath, supportSound, type Direction } from '../audio/footfalls';
 import type { Footing } from '../audio/foley';
 import { SoundEngine } from '../audio/sound-engine';
 import {
@@ -323,8 +324,7 @@ export class GameEngine {
   private playerAssists = 0;
   private playerDamage = 0;
   private playerSpawnProtect = 0;
-  private playerStepDist = 0;
-  private stride = 1.95;
+  private readonly gait = new Gait();
   private coverCheck = 0;
   private hurtPunchPitch = 0;
   private hurtPunchRoll = 0;
@@ -806,7 +806,7 @@ export class GameEngine {
       botFired: (bot, tx, ty, tz, hitWorld, nx, ny, nz) =>
         this.onBotFired(bot, tx, ty, tz, hitWorld, nx, ny, nz),
       pelletsFired: (bot, shot, x, y, z) => this.onBotPellets(bot, shot, x, y, z),
-      botStep: (bot) => this.onBotStep(bot),
+      botStep: (bot, direction) => this.onBotStep(bot, direction),
       noGuns: this.silly === 'stopwatch',
       throwFrag: (bot, vx, vy, vz) => {
         const d = Math.hypot(vx, vz) || 1;
@@ -1143,7 +1143,7 @@ export class GameEngine {
     this.hurtPunchPitch = 0;
     this.hurtPunchRoll = 0;
     this.hurtFlashT = 0;
-    this.playerStepDist = 0;
+    this.gait.reset();
     this.prevPos.x = this.body.pos.x;
     this.prevPos.y = this.body.pos.y;
     this.prevPos.z = this.body.pos.z;
@@ -2024,7 +2024,7 @@ export class GameEngine {
     this.grenades.spawnThrow(kind, ox, oy, oz, vx, vy, vz, rx, rz, true, undefined, fuse);
   }
 
-  private hasBlastLos(x1: number, y1: number, z1: number, x2: number, y2: number, z2: number): boolean {
+  private hasClearPath(x1: number, y1: number, z1: number, x2: number, y2: number, z2: number): boolean {
     const dx = x2 - x1;
     const dy = y2 - y1;
     const dz = z2 - z1;
@@ -2081,7 +2081,7 @@ export class GameEngine {
     // Player self-damage / blast damage (LOS checked against SOLIDS cover)
     if (this.alive && pDist < reach && !(sides && thrower?.team === 'CT')) {
       const chestY = this.body.pos.y + this.body.height * 0.58;
-      if (this.hasBlastLos(x, by + 0.22, z, this.body.pos.x, chestY, this.body.pos.z)) {
+      if (this.hasClearPath(x, by + 0.22, z, this.body.pos.x, chestY, this.body.pos.z)) {
         const dmg = blastFalloff(pDist);
         if (dmg >= 2) {
           this.damagePlayer(
@@ -2109,7 +2109,7 @@ export class GameEngine {
       if (sides && (ownerIsPlayer ? b.team === 'CT' : thrower !== undefined && thrower !== b && b.team === thrower.team)) continue;
       const d = Math.hypot(b.pos.x - x, b.pos.y + b.height * 0.55 - by, b.pos.z - z);
       if (d >= reach) continue;
-      if (!this.hasBlastLos(x, by + 0.22, z, b.pos.x, b.pos.y + b.height * 0.58, b.pos.z)) continue;
+      if (!this.hasClearPath(x, by + 0.22, z, b.pos.x, b.pos.y + b.height * 0.58, b.pos.z)) continue;
       const dmg = blastFalloff(d);
       if (dmg < 2) continue;
       const applied = this.damageBot(
@@ -2160,7 +2160,7 @@ export class GameEngine {
       const cx = hasRag ? this.corpsePosScratch.x : b.pos.x;
       const cy = hasRag ? Math.max(0.35, this.corpsePosScratch.y) : b.pos.y + 0.45;
       const cz = hasRag ? this.corpsePosScratch.z : b.pos.z;
-      if (!this.hasBlastLos(x, by + 0.3, z, cx, cy, cz)) continue;
+      if (!this.hasClearPath(x, by + 0.3, z, cx, cy, cz)) continue;
       model.blastKick(x, by + 0.3, z, HE_BLAST_RADIUS, 8.2);
     }
     // Last, so whatever it sets off comes after its own damage.
@@ -2185,7 +2185,7 @@ export class GameEngine {
       const dy = fy + 0.16 - py;
       const dz = z - pz;
       const dist = Math.hypot(dx, dy, dz);
-      if (dist < FLASH_MAX_RANGE && this.hasBlastLos(px, py, pz, x, fy + 0.16, z)) {
+      if (dist < FLASH_MAX_RANGE && this.hasClearPath(px, py, pz, x, fy + 0.16, z)) {
         const cp = Math.cos(this.basePitch);
         const fwx = -Math.sin(this.baseYaw) * cp;
         const fwy = Math.sin(this.basePitch);
@@ -2230,7 +2230,7 @@ export class GameEngine {
       const dz = z - bz;
       const dist = Math.hypot(dx, dy, dz);
       if (dist >= FLASH_MAX_RANGE) continue;
-      if (!this.hasBlastLos(bx, by, bz, x, fy + 0.16, z)) continue;
+      if (!this.hasClearPath(bx, by, bz, x, fy + 0.16, z)) continue;
 
       const fx = -Math.sin(b.yaw);
       const fz = -Math.cos(b.yaw);
@@ -3797,10 +3797,14 @@ export class GameEngine {
     this.bots.alertBots(x, z, this.world, bot.team, 1.0, bot.pos.y);
   }
 
-  private onBotStep(bot: Bot): void {
-    if (bot.crouch > 0.5) return; // crouched movement stays silent
-    const sp = this.spatialOf(bot.pos.x, bot.pos.z);
-    if (sp.dist < 18 && !this.mansion?.reactive.noisyAt(bot.pos.x, bot.pos.z)) this.sound.footstepAt(sp.dist, sp.pan, this.footing(bot.pos));
+  private onBotStep(bot: Bot, direction: Direction): void {
+    const { x, y, z } = bot.pos;
+    const sp = this.spatialOf(x, z);
+    if (sp.dist >= 18 || this.mansion?.reactive.noisyAt(x, z)) return;
+    const listener = this.body.pos;
+    const blocked = !this.hasClearPath(listener.x, listener.y + this.body.eye, listener.z, x, y + 0.24, z);
+    const path = stepPath(sp.dist, sp.pan, y - listener.y, blocked);
+    this.sound.footstepAt(path, this.footing(bot.pos, BOT_RADIUS), direction);
   }
 
   /* -------------------------------------------------------------- match */
@@ -4582,6 +4586,8 @@ export class GameEngine {
       if (ACTIVE_MAP.lively && pos.y < 0.6 && pos.z > SEA_EDGE) this.body.vel.z -= (pos.z - SEA_EDGE) * 26 * dt;
       const wasSliding = this.body.slideT > 0;
       const wasClimbing = this.body.climb !== null;
+      const feetX = pos.x;
+      const feetZ = pos.z;
       const feetY = this.body.pos.y;
       const wasGrounded = this.body.grounded;
       stepPlayer(this.body, mi, SOLIDS, dt);
@@ -4610,20 +4616,19 @@ export class GameEngine {
       // Stride-synced player footsteps (silent while walking with Alt or crouching!)
       const spd = horizSpeed(this.body.vel);
       if (this.body.grounded && !climb && this.body.slideT <= 0 && this.body.landedSpeed <= 1.8 && !crouch && !walk && spd > 1.3) {
-        this.playerStepDist += spd * dt;
-        if (this.playerStepDist >= this.stride) {
-          this.playerStepDist -= this.stride;
-          this.stride = 1.88 + Math.random() * 0.14;
+        const travel = Math.hypot(pos.x - feetX, pos.z - feetZ);
+        const direction = this.gait.advance(travel, wasGrounded ? rise : 0, spd);
+        if (direction) {
           const surface = this.footing(pos);
           const ground = surface === 'stepGrass' ? 0.7 : surface === 'stepGravel' ? 1.2 : surface === 'stepGlass' ? 1.5 : 1;
-          this.sound.footstep(surface, wading ? 0.8 : 0.75 * ground, spd);
+          this.sound.footstep(surface, wading ? 0.8 : 0.75 * ground, spd, direction);
           // Running footsteps alert nearby enemies within ~45% of gunfire hearing radius
           if (!this.mansion?.reactive.noisyAt(this.body.pos.x, this.body.pos.z)) {
             this.bots.alertBots(this.body.pos.x, this.body.pos.z, this.world, 'CT', wading ? 0.7 : 0.45 * ground, this.body.pos.y);
           }
         }
-      } else if (!this.body.grounded || spd < 0.4) {
-        this.playerStepDist = Math.min(this.playerStepDist, 1.1);
+      } else {
+        this.gait.reset();
       }
 
       // Long drops hurt: free up to 4.8 m, about 12 health per extra m/s.
@@ -4638,7 +4643,7 @@ export class GameEngine {
       // Landing thud + viewmodel dip
       if (this.body.landedSpeed > 1.8) {
         const landAmt = Math.min(1, this.body.landedSpeed / 7.5);
-        this.playerStepDist = 0;
+        this.gait.reset();
         this.sound.land(landAmt, this.footing(pos));
         this.viewmodel.addLandingDip(this.body.landedSpeed);
         if (this.body.landedSpeed > 3.6 && !crouch) {
@@ -4785,16 +4790,13 @@ export class GameEngine {
     }
   }
 
-  private footing({ x, y, z }: { x: number; y: number; z: number }): Footing {
+  private footing(pos: { x: number; y: number; z: number }, radius = PLAYER_RADIUS): Footing {
+    const { x, y, z } = pos;
     if (isWet(x, y, z)) return 'stepWet';
-    if (this.mansion?.reactive.onGlassUnderfoot(x, z)) return 'stepGlass';
+    if (this.mansion?.reactive.onGlassUnderfoot(x, y, z)) return 'stepGlass';
     if (!ACTIVE_MAP.outdoor) return 'stepStone';
-    if (Math.abs(y - ACTIVE_MAP.levels[1].floor) <= 0.1) return groundFooting(x, z);
-    for (const b of solidsNear(SOLIDS, x, z)) {
-      if (b.name === 'floor' && Math.abs(b.maxY - y) < 0.1 &&
-        x >= b.minX && x <= b.maxX && z >= b.minZ && z <= b.maxZ) return 'stepWood';
-    }
-    return 'stepStone';
+    const ground = Math.abs(y - ACTIVE_MAP.levels[1].floor) <= 0.1 ? groundFooting(x, z) : 'stepStone';
+    return supportSound(solidsNear(SOLIDS, x, z), pos, radius, ground);
   }
 
   /** A small arrow over each teammate, so sides never depend on colour. Walls hide it. */

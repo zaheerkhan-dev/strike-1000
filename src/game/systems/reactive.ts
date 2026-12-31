@@ -7,6 +7,7 @@
  * out of the way, so bullets, bodies and bots all agree about it.
  */
 import type { Bot } from '../ai/bot-controller';
+import { supportTop } from '../map/walk';
 import { ACTIVE_MAP, SOLIDS } from '../map/active-map';
 import { isSunk, setSunk, type Spot3 } from '../map/map-def';
 import { CHANDELIER, FIRE_RADIUS, LIFT, ZIP } from '../map/map-long-second';
@@ -101,7 +102,7 @@ export class Reactive {
   bottles: Bottles[] = [];
   private burning: { x: number; z: number; left: number }[] = [];
   /** Panes broken so far, by solid. */
-  broken = new Set<AABB>();
+  broken = new Map<AABB, number>();
   /** Seconds since the chandelier was cut loose, or -1. */
   lampT = -1;
   lampDown = false;
@@ -177,7 +178,7 @@ export class Reactive {
 
   reset(): void {
     // The boxes are shared by every match on this map, so put them all back.
-    for (const p of this.broken) setSunk(p, false);
+    for (const p of this.broken.keys()) setSunk(p, false);
     this.broken.clear();
     for (const s of ACTIVE_MAP.solids) {
       if (s.name === 'door' || s.name === 'Gas bottles') setSunk(s, false);
@@ -477,7 +478,8 @@ export class Reactive {
 
   private breakGlass(s: AABB, hit: GlassHit): void {
     if (this.broken.has(s)) return;
-    this.broken.add(s);
+    const floor = supportTop(SOLIDS, (s.minX + s.maxX) / 2, (s.minZ + s.maxZ) / 2, 0.04, s.minY);
+    this.broken.set(s, floor);
     const n = this.host.near((s.minX + s.maxX) / 2, (s.minZ + s.maxZ) / 2);
     this.host.sound.glassBreak(n.dist, n.pan);
     this.onGlass?.(s, hit);
@@ -485,8 +487,10 @@ export class Reactive {
   }
 
   /** Crunching over a broken pane? */
-  onGlassUnderfoot(x: number, z: number): boolean {
-    for (const s of this.broken) if (x > s.minX - 1 && x < s.maxX + 1 && z > s.minZ - 1 && z < s.maxZ + 1) return true;
+  onGlassUnderfoot(x: number, y: number, z: number): boolean {
+    for (const [s, floor] of this.broken) {
+      if (Math.abs(y - floor) < 0.38 && x > s.minX - 1 && x < s.maxX + 1 && z > s.minZ - 1 && z < s.maxZ + 1) return true;
+    }
     return false;
   }
 

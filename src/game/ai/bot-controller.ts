@@ -7,6 +7,7 @@
  * Difficulty tunes skill (reaction, tracking rate, recoil control, trigger
  * discipline) — never immunity to the simulation.
  */
+import { Gait, type Direction } from '../audio/footfalls';
 import { keepsSpawnShield, tickSpawnShield } from '../systems/spawn-protection';
 import {
   BOT_CROUCH_HEIGHT,
@@ -328,7 +329,7 @@ export interface Bot {
   deaths: number;
   assists: number;
   damage: number;
-  stepDist: number;
+  gait: Gait;
   /** Running flat out, and how much breath is left for it, 0..1. */
   running: boolean;
   breath: number;
@@ -464,7 +465,7 @@ export interface BotWorld {
   ): void;
   /** A shotgun goes off: every pellet, from the eye at (ox, oy, oz). */
   pelletsFired?(bot: Bot, shot: readonly Pellet[], ox: number, oy: number, oz: number): void;
-  botStep(bot: Bot): void;
+  botStep(bot: Bot, direction: Direction): void;
   /** Where the fight should gather right now. */
   hotspot?: { x: number; y: number; z: number } | null;
   /** A round left a bot's gun; `end` is how far it got. */
@@ -622,7 +623,7 @@ export function createBot(
     deaths: 0,
     assists: 0,
     damage: 0,
-    stepDist: 0,
+    gait: new Gait(),
     running: false,
     breath: 1,
     stroll: false,
@@ -1269,7 +1270,6 @@ export class BotController {
     const stepLen = 0.3 + 0.21 * sp;
     const cadence = sp > 0.15 ? sp / stepLen : 1.2;
     bot.phase += dt * cadence * Math.PI;
-    bot.stepDist += sp * dt;
     return false;
   }
 
@@ -1741,10 +1741,6 @@ export class BotController {
           p.moveSpeed * 0.44,
           dt,
         );
-        if (bot.stepDist > 2.0) {
-          bot.stepDist = 0;
-          world.botStep(bot);
-        }
         bot.yaw += Math.sin(world.time * 4.2 + bot.id * 1.7) * 0.85 * dt;
         bot.pitch += (-0.12 - bot.pitch) * (1 - Math.exp(-6 * dt));
         // Occasional panicked wild shot while blind (real hitscan — dangerous only point-blank!)
@@ -2037,10 +2033,6 @@ export class BotController {
         if (!fleeing) bot.path.length = 0;
         bot.state = fleeing ? 'FLANK' : 'PATROL';
         bot.stuckT = 0;
-        if (bot.stepDist > 1.6) {
-          bot.stepDist = 0;
-          world.botStep(bot);
-        }
         continue;
       }
 
@@ -2239,12 +2231,7 @@ export class BotController {
         }
       }
 
-      /* footstep audio */
       if (!bot.running) bot.breath = Math.min(1, bot.breath + dt / 5);
-      if (bot.stepDist > (bot.running ? 1.6 : 2.0)) {
-        bot.stepDist = 0;
-        world.botStep(bot);
-      }
 
       /* ------------------------------------------------------------- aiming */
       if (bot.hasTarget) {
@@ -2309,7 +2296,20 @@ export class BotController {
        consistent set of positions rather than a half-updated list. */
     this.separateBodies(world);
     for (let i = 0; i < this.bots.length; i++) {
-      if (this.bots[i].alive) this.settleHeight(this.bots[i], dt);
+      const bot = this.bots[i];
+      if (!bot.alive) {
+        bot.gait.reset();
+        continue;
+      }
+      this.settleHeight(bot, dt);
+      if (bot.vel.y !== 0 || bot.crouch > 0.5) {
+        bot.gait.reset();
+        continue;
+      }
+      const { pos, prevPos, vel } = bot;
+      const travel = Math.hypot(pos.x - prevPos.x, pos.z - prevPos.z);
+      const contact = bot.gait.advance(travel, pos.y - prevPos.y, Math.hypot(vel.x, vel.z));
+      if (contact) world.botStep(bot, contact);
     }
   }
 }
